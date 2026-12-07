@@ -1,0 +1,1 @@
+# DisplayGrid Agent ProGuard rules

@@ -1,0 +1,3049 @@
+import dotenv from 'dotenv';
+import { execFile } from 'child_process';
+import crypto from 'crypto';
+import express from 'express';
+import fs from 'fs';
+import http from 'http';
+import multer from 'multer';
+import net from 'net';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { promisify } from 'util';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  getApp as getAdminApp,
+  getApps as getAdminApps,
+  initializeApp as initializeAdminApp,
+} from 'firebase-admin/app';
+import {
+  getAuth as getAdminAuth,
+  type Auth as FirebaseAdminAuth,
+} from 'firebase-admin/auth';
+import { fleetStore, isForceLogoutExcludedPackage } from './server/fleetStore.ts';
+import {
+  UPLOADS_DIR,
+  createEvent,
+  createScreen,
+  deleteEvent,
+  deleteScreen,
+  getPublicScreenPayload,
+  getSignageState,
+  registerSseClient,
+  safeDeleteUnreferencedUploads,
+  unregisterSseClient,
+  updateEvent,
+  updateScreen,
+} from './server/signageStore.ts';
+import { buildZipBuffer, collectDirectoryEntries } from './server/zipArchive.ts';
+import {
+  OWNER_ADMIN_EMAIL,
+  normalizeEmail,
+  sanitizePermissions,
+  usersStore,
+  type MenuPermissionKey,
+} from './server/usersStore.ts';
+import { attachAstonRemote } from './server/astonRemoteServer.ts';
+import type { SignageMediaItem, SignageTransitionType } from './src/types';
+
+const execFileAsync = promisify(execFile);
+
+const PROVISION_SCRIPT = `#!/usr/bin/env bash
+# DisplayGrid Hotel Google TV Bulk Provisioning Script (ADB over LAN)
+# Usage: ./provision-hotel-tv.sh <TV_IP_ADDRESS> <PAIRING_CODE>
+# Example: ./provision-hotel-tv.sh 192.168.50.101 A8K2P9
+
+set -e
+TV_IP="$1"
+PAIRING_CODE="$2"
+APK_PATH="./DisplayGridAgent.apk"
+
+if [ -z "$TV_IP" ]; then
+  echo "Usage: $0 <TV_IP_ADDRESS> [PAIRING_CODE]"
+  exit 1
+fi
+
+echo "[1/4] Connecting to Google TV via ADB ($TV_IP:5555)..."
+adb connect "\${TV_IP}:5555"
+
+echo "[2/4] Installing DisplayGrid TV Agent APK..."
+if [ -f "$APK_PATH" ]; then
+  adb -s "\${TV_IP}:5555" install -r "$APK_PATH"
+else
+  echo "Notice: Place compiled DisplayGridAgent.apk next to this script for APK install."
+fi
+
+echo "[3/4] Granting Device Owner privilege (enables silent uninstall, Wi-Fi lock, settings lock)..."
+adb -s "\${TV_IP}:5555" shell dpm set-device-owner com.displaygrid.agent/.DisplayGridDeviceAdmin || true
+
+echo "[4/4] Launching DisplayGrid Kiosk Player..."
+adb -s "\${TV_IP}:5555" shell am start -n com.displaygrid.agent/.MainActivity --es pairingCode "$PAIRING_CODE"
+echo "Done. Check DisplayGrid Console to verify live heartbeat."
+`;
+
+function parseValidIpv4Target(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?$/);
+  if (!match) return null;
+  for (let i = 1; i <= 4; i++) {
+    const octet = Number(match[i]);
+    if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null;
+  }
+  const port = match[5] ? Number(match[5]) : 5555;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}.${Number(match[4])}:${port}`;
+}
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+dotenv.config();
+const keyEnvPath = path.resolve(__dirname, 'Key.env');
+if (fs.existsSync(keyEnvPath)) {
+  dotenv.config({ path: keyEnvPath });
+}
+
+const PORT = Number(process.env.PORT) || 3000;
+const PMS_HOST = 'apse1.pms.sentec.io';
+const PMS_URL = `https://${PMS_HOST}`;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} melebihi batas waktu (${ms}ms).`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+// Allowlisted languages mapped to human-readable English names and Google TTS codes
+const ALLOWED_LANGUAGES: Record<string, { name: string; ttsCode: string }> = {
+  id: { name: 'Indonesian', ttsCode: 'id' },
+  en: { name: 'English', ttsCode: 'en' },
+  ja: { name: 'Japanese', ttsCode: 'ja' },
+  ko: { name: 'Korean', ttsCode: 'ko' },
+  'zh-CN': { name: 'Simplified Chinese (Mandarin)', ttsCode: 'zh-CN' },
+  ar: { name: 'Arabic', ttsCode: 'ar' },
+  nl: { name: 'Dutch', ttsCode: 'nl' },
+  fr: { name: 'French', ttsCode: 'fr' },
+  de: { name: 'German', ttsCode: 'de' },
+  es: { name: 'Spanish', ttsCode: 'es' },
+  ru: { name: 'Russian', ttsCode: 'ru' },
+  ms: { name: 'Malay', ttsCode: 'ms' },
+  th: { name: 'Thai', ttsCode: 'th' },
+  vi: { name: 'Vietnamese', ttsCode: 'vi' },
+  it: { name: 'Italian', ttsCode: 'it' },
+  pt: { name: 'Portuguese', ttsCode: 'pt' },
+  hi: { name: 'Hindi', ttsCode: 'hi' },
+  tr: { name: 'Turkish', ttsCode: 'tr' },
+};
+
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/webm',
+  'audio/webm;codecs=opus',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/ogg;codecs=opus',
+  'audio/wav',
+  'audio/mpeg',
+]);
+
+// Bounded in-memory translation cache for instant repeat responses
+const translationCache = new Map<string, { translatedText: string; engine: string }>();
+const MAX_CACHE_ENTRIES = 500;
+
+function setCache(key: string, value: { translatedText: string; engine: string }) {
+  if (translationCache.size >= MAX_CACHE_ENTRIES) {
+    const firstKey = translationCache.keys().next().value;
+    if (firstKey) translationCache.delete(firstKey);
+  }
+  translationCache.set(key, value);
+}
+
+// Track Google public gtx cooldown when egress IP is rate-limited (429)
+let googlePublicBlockedUntil = 0;
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function measureTcpLatency(host: string, port: number, timeoutMs = 4500): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const start = performance.now();
+    const socket = net.createConnection({ host, port });
+
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error('TCP connection timeout'));
+    }, timeoutMs);
+
+    socket.once('connect', () => {
+      const elapsed = Math.max(1, Math.round(performance.now() - start));
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(elapsed);
+    });
+
+    socket.once('error', (err) => {
+      clearTimeout(timer);
+      socket.destroy();
+      reject(err);
+    });
+  });
+}
+
+async function translateWithOfficialGoogleApi(
+  text: string,
+  sourceLang: string,
+  targetLang: string,
+  apiKey: string
+): Promise<{ translatedText: string; detectedSourceLang?: string }> {
+  const params = new URLSearchParams({
+    key: apiKey,
+    q: text,
+    target: targetLang,
+    format: 'text',
+  });
+  if (sourceLang !== 'auto') {
+    params.set('source', sourceLang);
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3500);
+  try {
+    const response = await fetch(
+      'https://translation.googleapis.com/language/translate/v2',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+        signal: controller.signal,
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`Google Cloud Translation status ${response.status}`);
+    }
+    const json = (await response.json()) as {
+      data?: {
+        translations?: Array<{
+          translatedText?: string;
+          detectedSourceLanguage?: string;
+        }>;
+      };
+    };
+    const item = json.data?.translations?.[0];
+    if (!item?.translatedText) {
+      throw new Error('Empty translation payload from Google Cloud Translation');
+    }
+    return {
+      translatedText: item.translatedText,
+      detectedSourceLang: item.detectedSourceLanguage,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function translateWithGooglePublic(
+  text: string,
+  sourceLang: string,
+  targetLang: string
+): Promise<{ translatedText: string; detectedSourceLang?: string }> {
+  const url = new URL('https://translate.googleapis.com/translate_a/single');
+  url.searchParams.set('client', 'gtx');
+  url.searchParams.set('sl', sourceLang);
+  url.searchParams.set('tl', targetLang);
+  url.searchParams.set('dt', 't');
+  url.searchParams.set('q', text);
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3500);
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+      },
+      signal: controller.signal,
+    });
+    if (response.status === 429 || response.status === 403) {
+      googlePublicBlockedUntil = Date.now() + 5 * 60 * 1000;
+      throw new Error(`Google Translate rate limited (${response.status})`);
+    }
+    if (!response.ok) {
+      throw new Error(`Google Translate HTTP ${response.status}`);
+    }
+    const data = (await response.json()) as unknown[];
+    const segments = Array.isArray(data?.[0]) ? (data[0] as unknown[][]) : [];
+    const translatedText = segments
+      .map((seg) => (typeof seg?.[0] === 'string' ? seg[0] : ''))
+      .join('')
+      .trim();
+    if (!translatedText) {
+      throw new Error('Empty Google Translate response');
+    }
+    const detectedSourceLang =
+      typeof data?.[2] === 'string' ? data[2] : undefined;
+    return { translatedText, detectedSourceLang };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function formatGeminiErrorMessage(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  if (!raw) return fallback;
+  if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.includes('high demand')) {
+    return 'Server AI sedang sibuk sementara. Silakan coba lagi beberapa detik lagi.';
+  }
+  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
+    return 'Batas permintaan layanan tercapai sementara. Silakan coba beberapa saat lagi.';
+  }
+  return raw;
+}
+
+async function generateContentWithFallback(
+  ai: GoogleGenAI,
+  request: {
+    contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
+    systemInstruction?: string;
+    responseMimeType?: string;
+    responseSchema?: NonNullable<
+      Parameters<GoogleGenAI['models']['generateContent']>[0]['config']
+    >['responseSchema'];
+  },
+  timeoutMs: number,
+  label: string
+) {
+  const buildConfig = (thinkingLevel: ThinkingLevel) => ({
+    thinkingConfig: { thinkingLevel },
+    ...(request.systemInstruction ? { systemInstruction: request.systemInstruction } : {}),
+    ...(request.responseMimeType ? { responseMimeType: request.responseMimeType } : {}),
+    ...(request.responseSchema ? { responseSchema: request.responseSchema } : {}),
+  });
+
+  try {
+    return await withTimeout(
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: request.contents,
+        config: buildConfig(ThinkingLevel.LOW),
+      }),
+      timeoutMs,
+      label
+    );
+  } catch (primaryErr) {
+    try {
+      return await withTimeout(
+        ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: request.contents,
+          config: buildConfig(ThinkingLevel.MINIMAL),
+        }),
+        timeoutMs,
+        label
+      );
+    } catch {
+      throw new Error(formatGeminiErrorMessage(primaryErr, `${label} gagal diproses.`));
+    }
+  }
+}
+
+async function translateWithGeminiFast(
+  text: string,
+  sourceLang: string,
+  targetLang: string
+): Promise<string> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error('Translation service unavailable: missing GEMINI_API_KEY');
+  }
+
+  const targetName = ALLOWED_LANGUAGES[targetLang]?.name ?? targetLang;
+  const sourceName =
+    sourceLang === 'auto'
+      ? 'the detected source language'
+      : (ALLOWED_LANGUAGES[sourceLang]?.name ?? sourceLang);
+
+  const response = await generateContentWithFallback(
+    ai,
+    {
+      contents: `Translate from ${sourceName} into ${targetName}:\n${text}`,
+      systemInstruction:
+        'You are a real-time professional voice translator for Aston Inn Mataram hotel. Translate the input accurately, naturally, and idiomatically into the target language. Output ONLY the final translated text with proper punctuation and zero commentary, quotes, or markdown.',
+    },
+    9000,
+    'Terjemahan AI'
+  );
+
+  const translated = response.text?.trim();
+  if (!translated) {
+    throw new Error('Empty translation returned from Gemini');
+  }
+  return translated;
+}
+
+function normalizeServerLangCode(raw?: string | null): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower === 'auto') return 'auto';
+  if (lower === 'in' || lower.startsWith('id-') || lower.startsWith('in-')) {
+    return 'id';
+  }
+  if (lower === 'zh' || lower.startsWith('zh-')) {
+    return 'zh-CN';
+  }
+  if (ALLOWED_LANGUAGES[trimmed]) return trimmed;
+  const base = lower.split('-')[0];
+  const matchedKey = Object.keys(ALLOWED_LANGUAGES).find(
+    (k) => k.toLowerCase() === lower || k.toLowerCase().split('-')[0] === base
+  );
+  return matchedKey ?? trimmed;
+}
+
+function resolveOppositeTarget(
+  detectedLang: string,
+  primaryTarget: string,
+  fallbackTarget?: string
+): string {
+  const normDetected = normalizeServerLangCode(detectedLang) || 'en';
+  const normPrimary = normalizeServerLangCode(primaryTarget) || 'id';
+  const normFallback = normalizeServerLangCode(fallbackTarget);
+
+  if (normDetected !== normPrimary) {
+    return normPrimary;
+  }
+  if (normFallback && normFallback !== normDetected && ALLOWED_LANGUAGES[normFallback]) {
+    return normFallback;
+  }
+  return normDetected === 'id' ? 'en' : 'id';
+}
+
+async function detectAnyAndTranslateSmart(
+  text: string,
+  sourceLang: string,
+  targetLang: string,
+  fallbackTargetLang?: string
+): Promise<{
+  detectedLang: string;
+  targetLang: string;
+  translatedText: string;
+  engine: string;
+}> {
+  const normSource = normalizeServerLangCode(sourceLang) || 'auto';
+  const normPrimaryTarget = normalizeServerLangCode(targetLang) || 'id';
+  const normFallback = normalizeServerLangCode(fallbackTargetLang);
+
+  // If fixed source language matches primary target, switch target so we never echo same language
+  if (normSource !== 'auto') {
+    const finalTarget = resolveOppositeTarget(
+      normSource,
+      normPrimaryTarget,
+      normFallback
+    );
+    const officialKey = process.env.GOOGLE_TRANSLATE_API_KEY?.trim();
+    if (officialKey) {
+      try {
+        const res = await translateWithOfficialGoogleApi(
+          text,
+          normSource,
+          finalTarget,
+          officialKey
+        );
+        return {
+          detectedLang: normSource,
+          targetLang: finalTarget,
+          translatedText: res.translatedText,
+          engine: 'google-translate',
+        };
+      } catch {
+        // Fallback below
+      }
+    }
+    if (Date.now() >= googlePublicBlockedUntil) {
+      try {
+        const res = await translateWithGooglePublic(text, normSource, finalTarget);
+        return {
+          detectedLang: normSource,
+          targetLang: finalTarget,
+          translatedText: res.translatedText,
+          engine: 'google-translate',
+        };
+      } catch {
+        // Fallback below
+      }
+    }
+    const translated = await translateWithGeminiFast(text, normSource, finalTarget);
+    return {
+      detectedLang: normSource,
+      targetLang: finalTarget,
+      translatedText: translated,
+      engine: 'google-neural',
+    };
+  }
+
+  // Auto-detect source language cleanly across ALL languages
+  const officialKey = process.env.GOOGLE_TRANSLATE_API_KEY?.trim();
+  if (officialKey || Date.now() >= googlePublicBlockedUntil) {
+    try {
+      const probe = officialKey
+        ? await translateWithOfficialGoogleApi(text, 'auto', normPrimaryTarget, officialKey)
+        : await translateWithGooglePublic(text, 'auto', normPrimaryTarget);
+
+      const detected = normalizeServerLangCode(probe.detectedSourceLang) || '';
+      if (detected) {
+        const finalTarget = resolveOppositeTarget(
+          detected,
+          normPrimaryTarget,
+          normFallback
+        );
+        if (finalTarget !== normPrimaryTarget) {
+          const flipped = officialKey
+            ? await translateWithOfficialGoogleApi(text, detected, finalTarget, officialKey)
+            : await translateWithGooglePublic(text, detected, finalTarget);
+          return {
+            detectedLang: detected,
+            targetLang: finalTarget,
+            translatedText: flipped.translatedText,
+            engine: 'google-translate',
+          };
+        }
+        return {
+          detectedLang: detected,
+          targetLang: normPrimaryTarget,
+          translatedText: probe.translatedText,
+          engine: 'google-translate',
+        };
+      }
+    } catch {
+      // Fall through to Gemini universal detector
+    }
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error('Translation service unavailable: missing GEMINI_API_KEY');
+  }
+
+  const primaryName = ALLOWED_LANGUAGES[normPrimaryTarget]?.name ?? normPrimaryTarget;
+  const altTarget = resolveOppositeTarget(normPrimaryTarget, normPrimaryTarget, normFallback);
+  const altName = ALLOWED_LANGUAGES[altTarget]?.name ?? altTarget;
+  const supportedList = Object.entries(ALLOWED_LANGUAGES)
+    .map(([code, meta]) => `${code} (${meta.name})`)
+    .join(', ');
+
+  const response = await generateContentWithFallback(
+    ai,
+    {
+      contents: `Supported language codes: ${supportedList}\nPrimary Target: ${primaryName} (${normPrimaryTarget})\nFallback Target (ONLY if input is already ${primaryName}): ${altName} (${altTarget})\n\nInput text:\n${text}`,
+      systemInstruction:
+        'Detect the exact language of the input text and return its code in "detectedLang". Choose targetLang: use Primary Target UNLESS the input is already in Primary Target, in which case use Fallback Target. NEVER set targetLang equal to detectedLang. Translate the input naturally into targetLang. Output ONLY valid JSON.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          detectedLang: { type: Type.STRING },
+          targetLang: { type: Type.STRING },
+          translatedText: { type: Type.STRING },
+        },
+        required: ['detectedLang', 'targetLang', 'translatedText'],
+      },
+    },
+    9000,
+    'Deteksi bahasa'
+  );
+
+  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+    detectedLang?: string;
+    targetLang?: string;
+    translatedText?: string;
+  };
+  const detectedLang = normalizeServerLangCode(parsed.detectedLang) || 'en';
+  const expectedTarget = resolveOppositeTarget(
+    detectedLang,
+    normPrimaryTarget,
+    altTarget
+  );
+
+  let translatedText = parsed.translatedText?.trim() ?? '';
+  if (
+    !translatedText ||
+    normalizeServerLangCode(parsed.targetLang) !== expectedTarget ||
+    detectedLang === normalizeServerLangCode(parsed.targetLang)
+  ) {
+    translatedText = await translateWithGeminiFast(text, detectedLang, expectedTarget);
+  }
+
+  return {
+    detectedLang,
+    targetLang: expectedTarget,
+    translatedText,
+    engine: 'google-neural',
+  };
+}
+
+async function detectPairAndTranslateText(
+  text: string,
+  langA: string,
+  langB: string
+): Promise<{
+  detectedLang: string;
+  targetLang: string;
+  translatedText: string;
+  engine: string;
+}> {
+  if (langA === 'auto') {
+    return detectAnyAndTranslateSmart(text, 'auto', langB);
+  }
+  return detectAnyAndTranslateSmart(text, 'auto', langB, langA);
+}
+
+// ============================================================================
+// Firebase Auth ID Token Verification, HMAC Sessions & Per-Menu Access Control
+// ============================================================================
+const SESSION_COOKIE_NAME = 'aston_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const OAUTH_EXCHANGE_TTL_MS = 2 * 60 * 1000;
+const SESSION_SECRET =
+  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+
+interface FirebaseAppletConfig {
+  projectId?: string;
+  firestoreDatabaseId?: string;
+}
+
+let firebaseConfigData: FirebaseAppletConfig | null = null;
+let firebaseAdminAuth: FirebaseAdminAuth | null = null;
+
+try {
+  const fbConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(fbConfigPath)) {
+    const parsed = JSON.parse(
+      fs.readFileSync(fbConfigPath, 'utf-8')
+    ) as FirebaseAppletConfig;
+    if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
+      firebaseConfigData = parsed;
+      const adminApp =
+        getAdminApps().length > 0
+          ? getAdminApp()
+          : initializeAdminApp({ projectId: parsed.projectId });
+      firebaseAdminAuth = getAdminAuth(adminApp);
+    }
+  }
+} catch (err) {
+  console.error('Failed to initialize Firebase Admin Auth:', err);
+}
+
+interface FirestoreRestValue {
+  stringValue?: string;
+  booleanValue?: boolean;
+  arrayValue?: {
+    values?: FirestoreRestValue[];
+  };
+}
+
+interface FirestoreRestDoc {
+  fields?: Record<string, FirestoreRestValue>;
+}
+
+async function syncUserAccessFromFirestore(
+  email: string,
+  idToken: string,
+  profile: { name?: string; picture?: string }
+): Promise<void> {
+  const cleanEmail = normalizeEmail(email);
+  const projectId = firebaseConfigData?.projectId;
+  const databaseId = firebaseConfigData?.firestoreDatabaseId || '(default)';
+  if (!cleanEmail || !projectId || !idToken) return;
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(
+    databaseId
+  )}/documents/userAccess/${encodeURIComponent(cleanEmail)}`;
+
+  try {
+    const res = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+
+    if (res.status === 404) {
+      if (cleanEmail === OWNER_ADMIN_EMAIL) {
+        usersStore.recordUserLogin(cleanEmail, profile);
+      } else {
+        usersStore.deleteUserByEmail(cleanEmail);
+      }
+      return;
+    }
+
+    if (!res.ok) {
+      return;
+    }
+
+    const docJson = (await res.json()) as FirestoreRestDoc;
+    const fields = docJson.fields ?? {};
+    const displayName =
+      typeof fields.displayName?.stringValue === 'string' &&
+      fields.displayName.stringValue.trim()
+        ? fields.displayName.stringValue.trim()
+        : profile.name || cleanEmail.split('@')[0];
+    const isActive = Boolean(fields.isActive?.booleanValue);
+    const rawPerms =
+      fields.permissions?.arrayValue?.values
+        ?.map((v) => v.stringValue)
+        .filter((v): v is string => typeof v === 'string') ?? [];
+    const permissions = sanitizePermissions(rawPerms);
+
+    usersStore.upsertUser({
+      email: cleanEmail,
+      displayName,
+      permissions,
+      isActive,
+    });
+    usersStore.recordUserLogin(cleanEmail, {
+      name: profile.name || displayName,
+      picture:
+        typeof fields.avatarUrl?.stringValue === 'string' &&
+        fields.avatarUrl.stringValue
+          ? fields.avatarUrl.stringValue
+          : profile.picture,
+    });
+  } catch {
+    // Non-fatal: fall back gracefully to existing local cache if offline/timeout
+  }
+}
+
+const KNOWN_CLOUD_RUN_CALLBACKS = [
+  'https://ais-dev-cb4fcvtl6blaf5kzpqn76d-272287348708.asia-east1.run.app/auth/callback',
+  'https://ais-pre-cb4fcvtl6blaf5kzpqn76d-272287348708.asia-east1.run.app/auth/callback',
+];
+
+interface SessionTokenPayload {
+  email: string;
+  name: string;
+  picture?: string;
+  exp: number;
+}
+
+const oauthStates = new Map<string, { createdAt: number; redirectUri: string }>();
+const oauthExchangeCodes = new Map<
+  string,
+  {
+    createdAt: number;
+    token: string;
+    email: string;
+    name: string;
+    picture?: string;
+  }
+>();
+
+function cleanupOAuthMaps(): void {
+  const now = Date.now();
+  for (const [k, v] of oauthStates.entries()) {
+    if (now - v.createdAt > OAUTH_STATE_TTL_MS) oauthStates.delete(k);
+  }
+  for (const [k, v] of oauthExchangeCodes.entries()) {
+    if (now - v.createdAt > OAUTH_EXCHANGE_TTL_MS) oauthExchangeCodes.delete(k);
+  }
+}
+
+function escapeHtmlText(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isGoogleOAuthConfigured(): boolean {
+  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  return Boolean(
+    clientId &&
+      clientSecret &&
+      clientId !== 'MY_GOOGLE_CLIENT_ID' &&
+      clientSecret !== 'MY_GOOGLE_CLIENT_SECRET'
+  );
+}
+
+function resolveRequestOrigin(req: express.Request): string {
+  const envUrl = (process.env.APP_URL || '').trim();
+  if (envUrl && envUrl !== 'MY_APP_URL') {
+    try {
+      const parsed = new URL(envUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      // fall through to request headers
+    }
+  }
+  const forwardedHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : undefined;
+  const host = forwardedHost || req.get('host') || `localhost:${PORT}`;
+  const forwardedProto =
+    typeof req.headers['x-forwarded-proto'] === 'string'
+      ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+      : req.protocol || 'https';
+  const proto = host.startsWith('localhost') || host.startsWith('127.0.0.1') ? forwardedProto : 'https';
+  return `${proto}://${host}`;
+}
+
+function getCallbackUrls(req: express.Request): string[] {
+  const current = `${resolveRequestOrigin(req)}/auth/callback`;
+  const all = [current, ...KNOWN_CLOUD_RUN_CALLBACKS];
+  return Array.from(new Set(all));
+}
+
+function signSessionToken(payload: SessionTokenPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${signature}`;
+}
+
+function verifySessionToken(token: string): SessionTokenPayload | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, signature] = parts;
+  if (!encoded || !signature) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as Partial<SessionTokenPayload>;
+    if (
+      typeof parsed.email !== 'string' ||
+      !parsed.email ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return {
+      email: normalizeEmail(parsed.email),
+      name: typeof parsed.name === 'string' && parsed.name ? parsed.name : parsed.email,
+      picture: typeof parsed.picture === 'string' ? parsed.picture : undefined,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseCookieHeader(raw: string | undefined): Record<string, string> {
+  if (!raw) return {};
+  const result: Record<string, string> = {};
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function parseCookies(req: express.Request): Record<string, string> {
+  return parseCookieHeader(req.headers.cookie);
+}
+
+function extractSessionAuth(req: express.Request): {
+  payload: SessionTokenPayload | null;
+  viaCookie: boolean;
+} {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const verified = verifySessionToken(token);
+    if (verified) {
+      return { payload: verified, viaCookie: false };
+    }
+  }
+  const cookies = parseCookies(req);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    const verified = verifySessionToken(cookieToken);
+    if (verified) {
+      return { payload: verified, viaCookie: true };
+    }
+  }
+  return { payload: null, viaCookie: false };
+}
+
+async function verifyRemoteWsAuth(
+  req: http.IncomingMessage,
+  explicitToken?: string
+): Promise<boolean> {
+  const tryToken = async (rawToken: string): Promise<boolean> => {
+    const hmacPayload = verifySessionToken(rawToken);
+    if (hmacPayload) {
+      const user = resolveSessionUser(hmacPayload);
+      return Boolean(
+        user.isRegistered && user.isActive && user.permissions.includes('remote')
+      );
+    }
+    if (firebaseAdminAuth && rawToken.split('.').length === 3) {
+      try {
+        const decoded = await firebaseAdminAuth.verifyIdToken(rawToken);
+        if (decoded.email && decoded.email_verified === true) {
+          const cleanEmail = normalizeEmail(decoded.email);
+          await syncUserAccessFromFirestore(cleanEmail, rawToken, {
+            name: typeof decoded.name === 'string' ? decoded.name : undefined,
+            picture:
+              typeof decoded.picture === 'string' ? decoded.picture : undefined,
+          });
+          const user = resolveSessionUser({
+            email: cleanEmail,
+            name: typeof decoded.name === 'string' ? decoded.name : cleanEmail,
+            exp: Date.now() + SESSION_TTL_MS,
+          });
+          return Boolean(
+            user.isRegistered &&
+              user.isActive &&
+              user.permissions.includes('remote')
+          );
+        }
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  if (explicitToken && (await tryToken(explicitToken))) {
+    return true;
+  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken && (await tryToken(cookieToken))) {
+    return true;
+  }
+  return false;
+}
+
+async function extractSessionAuthWithFirebaseFallback(req: express.Request): Promise<{
+  payload: SessionTokenPayload | null;
+  viaCookie: boolean;
+}> {
+  const syncResult = extractSessionAuth(req);
+  if (syncResult.payload) {
+    return syncResult;
+  }
+
+  const authHeader = req.headers.authorization;
+  if (
+    firebaseAdminAuth &&
+    typeof authHeader === 'string' &&
+    authHeader.startsWith('Bearer ')
+  ) {
+    const idToken = authHeader.slice(7).trim();
+    if (idToken.split('.').length === 3) {
+      try {
+        const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+        if (decoded.email && decoded.email_verified === true) {
+          const cleanEmail = normalizeEmail(decoded.email);
+          const displayName =
+            typeof decoded.name === 'string' && decoded.name.trim()
+              ? decoded.name.trim()
+              : cleanEmail.split('@')[0];
+          const picture =
+            typeof decoded.picture === 'string' ? decoded.picture : undefined;
+          await syncUserAccessFromFirestore(cleanEmail, idToken, {
+            name: displayName,
+            picture,
+          });
+          return {
+            payload: {
+              email: cleanEmail,
+              name: displayName,
+              picture,
+              exp: Date.now() + SESSION_TTL_MS,
+            },
+            viaCookie: false,
+          };
+        }
+      } catch {
+        return { payload: null, viaCookie: false };
+      }
+    }
+  }
+
+  return { payload: null, viaCookie: false };
+}
+
+function setSessionCookie(res: express.Response, token: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSec}`
+  );
+}
+
+function clearSessionCookie(res: express.Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+  );
+}
+
+function passesCsrfCheck(req: express.Request): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return true;
+  }
+  const xRequestedWith = req.headers['x-requested-with'];
+  if (typeof xRequestedWith === 'string' && xRequestedWith.trim().length > 0) {
+    return true;
+  }
+  const expectedHost =
+    (typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : req.get('host')) || '';
+  const origin = req.get('origin') || req.get('referer');
+  if (!origin) return false;
+  try {
+    return new URL(origin).host === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+interface ResolvedSessionUser {
+  email: string;
+  name: string;
+  picture?: string;
+  isRegistered: boolean;
+  isActive: boolean;
+  isOwner: boolean;
+  permissions: MenuPermissionKey[];
+}
+
+function resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
+  const dbUser = usersStore.findUserByEmail(payload.email);
+  if (!dbUser) {
+    return {
+      email: payload.email,
+      name: payload.name,
+      picture: payload.picture,
+      isRegistered: false,
+      isActive: false,
+      isOwner: false,
+      permissions: [],
+    };
+  }
+  const activePerms = dbUser.isActive ? dbUser.permissions : [];
+  return {
+    email: dbUser.email,
+    name: dbUser.displayName || payload.name,
+    picture: dbUser.avatarUrl || payload.picture,
+    isRegistered: true,
+    isActive: dbUser.isActive,
+    isOwner: dbUser.isOwner,
+    permissions: activePerms,
+  };
+}
+
+function requireMenuPermission(permission: MenuPermissionKey): express.RequestHandler {
+  return async (req, res, next) => {
+    const { payload, viaCookie } = await extractSessionAuthWithFirebaseFallback(req);
+    if (!payload) {
+      res.status(401).json({ error: 'Silakan login dengan Google terlebih dahulu.' });
+      return;
+    }
+    if (viaCookie && !passesCsrfCheck(req)) {
+      res.status(403).json({ error: 'Validasi keamanan permintaan gagal.' });
+      return;
+    }
+    const user = resolveSessionUser(payload);
+    if (!user.isRegistered || !user.isActive) {
+      res.status(403).json({
+        error: 'Akun Google Anda belum terdaftar atau sedang dinonaktifkan oleh admin.',
+      });
+      return;
+    }
+    if (!user.permissions.includes(permission)) {
+      res.status(403).json({
+        error: `Anda tidak memiliki izin akses untuk menu ${permission}.`,
+      });
+      return;
+    }
+    (req as express.Request & { authUser?: ResolvedSessionUser }).authUser = user;
+    next();
+  };
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '20mb' }));
+
+  // Real-time PMS connection latency check to apse1.pms.sentec.io
+  app.get('/api/pms-status', async (_req, res) => {
+    const checkedAt = new Date().toISOString();
+    let tcpLatencyMs: number | null = null;
+    let httpLatencyMs: number | null = null;
+    let httpStatus: number | null = null;
+    let errorMsg: string | undefined;
+
+    try {
+      tcpLatencyMs = await measureTcpLatency(PMS_HOST, 443, 4500);
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'TCP connection failed';
+    }
+
+    try {
+      const httpStart = performance.now();
+      const headRes = await fetch(PMS_URL, {
+        method: 'HEAD',
+        signal: AbortSignal.timeout(5000),
+      });
+      httpLatencyMs = Math.max(1, Math.round(performance.now() - httpStart));
+      httpStatus = headRes.status;
+    } catch (err) {
+      if (!errorMsg) {
+        errorMsg = err instanceof Error ? err.message : 'HTTPS request failed';
+      }
+    }
+
+    const effectiveLatency = tcpLatencyMs ?? httpLatencyMs;
+    const isReachable = effectiveLatency !== null && (httpStatus === null || httpStatus < 500);
+
+    let status: 'online' | 'degraded' | 'offline' = 'offline';
+    if (isReachable && effectiveLatency !== null) {
+      status = effectiveLatency <= 220 ? 'online' : 'degraded';
+    }
+
+    res.json({
+      ok: status !== 'offline',
+      host: PMS_HOST,
+      status,
+      latencyMs: effectiveLatency,
+      httpLatencyMs,
+      httpStatus,
+      checkedAt,
+      ...(status === 'offline' && errorMsg ? { error: errorMsg } : {}),
+    });
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  // ============================================================================
+  // Firebase Authentication & Users Access Control API
+  // ============================================================================
+  app.get('/api/auth/session', async (req, res) => {
+    const { payload } = await extractSessionAuthWithFirebaseFallback(req);
+    const user = payload ? resolveSessionUser(payload) : null;
+    res.json({
+      authenticated: Boolean(user),
+      firebaseAuthEnabled: Boolean(firebaseAdminAuth),
+      googleOAuthConfigured: Boolean(firebaseAdminAuth) || isGoogleOAuthConfigured(),
+      callbackUrls: getCallbackUrls(req),
+      user,
+    });
+  });
+
+  app.post('/api/auth/firebase-session', async (req, res) => {
+    if (!firebaseAdminAuth) {
+      res.status(503).json({
+        error: 'Firebase Authentication belum dikonfigurasi di server.',
+      });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    const headerToken =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+    const bodyToken =
+      typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    const idToken = bodyToken || headerToken;
+
+    if (!idToken) {
+      res.status(400).json({ error: 'Token Firebase tidak ditemukan.' });
+      return;
+    }
+
+    try {
+      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
+      if (!decoded.email || decoded.email_verified !== true) {
+        res.status(403).json({
+          error: 'Akun Google Anda belum memiliki email terverifikasi.',
+        });
+        return;
+      }
+
+      const cleanEmail = normalizeEmail(decoded.email);
+      const displayName = (
+        (typeof decoded.name === 'string' && decoded.name.trim()) ||
+        cleanEmail.split('@')[0]
+      ).slice(0, 120);
+      const picture =
+        typeof decoded.picture === 'string' ? decoded.picture : undefined;
+
+      await syncUserAccessFromFirestore(cleanEmail, idToken, {
+        name: displayName,
+        picture,
+      });
+
+      const sessionToken = signSessionToken({
+        email: cleanEmail,
+        name: displayName,
+        picture,
+        exp: Date.now() + SESSION_TTL_MS,
+      });
+
+      setSessionCookie(res, sessionToken);
+      const user = resolveSessionUser({
+        email: cleanEmail,
+        name: displayName,
+        picture,
+        exp: Date.now() + SESSION_TTL_MS,
+      });
+
+      res.json({
+        authenticated: true,
+        firebaseAuthEnabled: true,
+        googleOAuthConfigured: true,
+        callbackUrls: getCallbackUrls(req),
+        token: sessionToken,
+        user,
+      });
+    } catch (err) {
+      console.error('Firebase ID token verification failed:', err);
+      res.status(401).json({
+        error: 'Sesi Google Firebase tidak valid atau sudah kedaluwarsa. Silakan login ulang.',
+      });
+    }
+  });
+
+  app.get('/api/auth/google/url', (req, res) => {
+    cleanupOAuthMaps();
+    const callbackUrls = getCallbackUrls(req);
+    if (!isGoogleOAuthConfigured()) {
+      res.status(503).json({
+        missingConfig: true,
+        callbackUrls,
+        error:
+          'Google Sign-In belum dikonfigurasi. Tambahkan GOOGLE_CLIENT_ID dan GOOGLE_CLIENT_SECRET di panel Secrets.',
+      });
+      return;
+    }
+
+    const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+    const redirectUri = `${resolveRequestOrigin(req)}/auth/callback`;
+    const state = crypto.randomBytes(24).toString('hex');
+    oauthStates.set(state, { createdAt: Date.now(), redirectUri });
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'openid email profile',
+      access_type: 'online',
+      prompt: 'select_account',
+      state,
+    });
+
+    res.json({
+      url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+      callbackUrls,
+    });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    cleanupOAuthMaps();
+
+    const renderPopupResult = (htmlBody: string, statusCode = 200) => {
+      res.status(statusCode);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(htmlBody);
+    };
+
+    const rawError = typeof req.query.error === 'string' ? req.query.error : '';
+    if (rawError) {
+      renderPopupResult(
+        `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Dibatalkan</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Login Google Dibatalkan</h2><p style="margin:0 0 16px;color:#475569;">${escapeHtmlText(rawError)}</p><script>if(window.opener){window.opener.postMessage({type:'GOOGLE_OAUTH_ERROR',error:${JSON.stringify(rawError).replace(/</g, '\\u003c')}},'*');}setTimeout(function(){window.close();},1200);</script></body></html>`,
+        400
+      );
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const storedState = state ? oauthStates.get(state) : undefined;
+    if (state) oauthStates.delete(state);
+
+    if (!code || !storedState || Date.now() - storedState.createdAt > OAUTH_STATE_TTL_MS) {
+      renderPopupResult(
+        `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Sesi OAuth Kedaluwarsa</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Sesi Login Tidak Valid</h2><p style="margin:0;color:#475569;">Silakan tutup jendela ini dan ulangi proses Login dengan Google.</p></body></html>`,
+        400
+      );
+      return;
+    }
+
+    if (!isGoogleOAuthConfigured()) {
+      renderPopupResult(
+        `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Konfigurasi Belum Lengkap</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Konfigurasi Google OAuth Belum Tersedia</h2><p style="margin:0;color:#475569;">GOOGLE_CLIENT_ID atau GOOGLE_CLIENT_SECRET belum diatur di server.</p></body></html>`,
+        503
+      );
+      return;
+    }
+
+    try {
+      const tokenParams = new URLSearchParams({
+        code,
+        client_id: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+        client_secret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
+        redirect_uri: storedState.redirectUri,
+        grant_type: 'authorization_code',
+      });
+
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: tokenParams.toString(),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const tokenJson = (await tokenRes.json()) as {
+        access_token?: string;
+        error_description?: string;
+        error?: string;
+      };
+
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        throw new Error(
+          tokenJson.error_description || tokenJson.error || 'Gagal menukar kode otorisasi Google.'
+        );
+      }
+
+      const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      const profile = (await profileRes.json()) as {
+        email?: string;
+        email_verified?: boolean;
+        name?: string;
+        picture?: string;
+      };
+
+      if (!profileRes.ok || !profile.email || profile.email_verified !== true) {
+        throw new Error('Akun Google tidak memiliki email terverifikasi.');
+      }
+
+      const cleanEmail = normalizeEmail(profile.email);
+      const displayName = (profile.name || cleanEmail.split('@')[0]).slice(0, 120);
+      const picture = typeof profile.picture === 'string' ? profile.picture : undefined;
+
+      usersStore.recordUserLogin(cleanEmail, { name: displayName, picture });
+
+      const sessionToken = signSessionToken({
+        email: cleanEmail,
+        name: displayName,
+        picture,
+        exp: Date.now() + SESSION_TTL_MS,
+      });
+
+      setSessionCookie(res, sessionToken);
+
+      const exchangeCode = crypto.randomBytes(24).toString('hex');
+      oauthExchangeCodes.set(exchangeCode, {
+        createdAt: Date.now(),
+        token: sessionToken,
+        email: cleanEmail,
+        name: displayName,
+        picture,
+      });
+
+      const payloadScript = JSON.stringify({
+        type: 'GOOGLE_OAUTH_SUCCESS',
+        exchangeCode,
+      }).replace(/</g, '\\u003c');
+
+      renderPopupResult(`<!doctype html>
+<html lang="id">
+<head><meta charset="utf-8"><title>Login Berhasil — Aston Inn Mataram - Dashboard</title></head>
+<body style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#faf8f4;color:#14213d;text-align:center;padding:24px;">
+  <div style="background:#fff;border:1px solid #e8e3d9;border-radius:16px;padding:24px 28px;max-width:360px;box-shadow:0 10px 25px rgba(15,23,42,.08);">
+    <h2 style="margin:0 0 8px;font-size:18px;">Login Google Berhasil</h2>
+    <p style="margin:0;font-size:13px;color:#475569;">Jendela ini akan tertutup otomatis...</p>
+  </div>
+  <script>
+    (function() {
+      var msg = ${payloadScript};
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(msg, '*');
+        }
+      } catch (e) {}
+      setTimeout(function() { window.close(); }, 350);
+    })();
+  </script>
+</body>
+</html>`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Autentikasi Google gagal.';
+      renderPopupResult(
+        `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Gagal</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Login Google Gagal</h2><p style="margin:0;color:#b91c1c;">${escapeHtmlText(message)}</p><script>if(window.opener){window.opener.postMessage({type:'GOOGLE_OAUTH_ERROR',error:${JSON.stringify(message).replace(/</g, '\\u003c')}},'*');}</script></body></html>`,
+        400
+      );
+    }
+  });
+
+  app.post('/api/auth/exchange', (req, res) => {
+    cleanupOAuthMaps();
+    const exchangeCode =
+      typeof req.body?.exchangeCode === 'string' ? req.body.exchangeCode.trim() : '';
+    if (!exchangeCode) {
+      res.status(400).json({ error: 'Kode pertukaran sesi tidak valid.' });
+      return;
+    }
+
+    const entry = oauthExchangeCodes.get(exchangeCode);
+    oauthExchangeCodes.delete(exchangeCode);
+    if (!entry || Date.now() - entry.createdAt > OAUTH_EXCHANGE_TTL_MS) {
+      res.status(401).json({ error: 'Kode sesi Google sudah kedaluwarsa. Silakan login ulang.' });
+      return;
+    }
+
+    const payload = verifySessionToken(entry.token);
+    if (!payload) {
+      res.status(401).json({ error: 'Token sesi tidak valid.' });
+      return;
+    }
+
+    setSessionCookie(res, entry.token);
+    const user = resolveSessionUser(payload);
+
+    res.json({
+      authenticated: true,
+      googleOAuthConfigured: isGoogleOAuthConfigured(),
+      callbackUrls: getCallbackUrls(req),
+      token: entry.token,
+      user,
+    });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  // Users Management CRUD (protected by 'users' menu permission)
+  app.get('/api/users', requireMenuPermission('users'), (_req, res) => {
+    res.json({
+      ownerEmail: OWNER_ADMIN_EMAIL,
+      users: usersStore.listUsers(),
+    });
+  });
+
+  app.post('/api/users', requireMenuPermission('users'), (req, res) => {
+    try {
+      const email = typeof req.body?.email === 'string' ? req.body.email : '';
+      const displayName =
+        typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+      const permissions = sanitizePermissions(req.body?.permissions);
+      const isActive = req.body?.isActive !== false;
+
+      const user = usersStore.upsertUser({
+        email,
+        displayName,
+        permissions,
+        isActive,
+      });
+      res.status(201).json({ ok: true, user });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan data pengguna.',
+      });
+    }
+  });
+
+  app.put('/api/users/:id', requireMenuPermission('users'), (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const patch: {
+      displayName?: string;
+      permissions?: MenuPermissionKey[];
+      isActive?: boolean;
+    } = {};
+
+    if (typeof req.body?.displayName === 'string') {
+      patch.displayName = req.body.displayName;
+    }
+    if (req.body?.permissions !== undefined) {
+      patch.permissions = sanitizePermissions(req.body.permissions);
+    }
+    if (req.body?.isActive !== undefined) {
+      patch.isActive = Boolean(req.body.isActive);
+    }
+
+    const updated = usersStore.updateUser(id, patch);
+    if (!updated) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, user: updated });
+  });
+
+  app.delete('/api/users/:id', requireMenuPermission('users'), (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const authUser = (req as express.Request & { authUser?: ResolvedSessionUser }).authUser;
+    const existing = usersStore.listUsers().find((u) => u.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+    if (authUser && normalizeEmail(existing.email) === normalizeEmail(authUser.email)) {
+      res.status(400).json({ error: 'Anda tidak dapat menghapus akun yang sedang digunakan.' });
+      return;
+    }
+    try {
+      const removed = usersStore.deleteUser(id);
+      if (!removed) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus pengguna.',
+      });
+    }
+  });
+
+  // Universal auto-detect & smart 2-way text translation endpoint
+  app.post('/api/translate-auto', async (req, res) => {
+    try {
+      const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      const sourceLang = normalizeServerLangCode(
+        typeof req.body?.sourceLang === 'string'
+          ? req.body.sourceLang
+          : typeof req.body?.langA === 'string'
+          ? req.body.langA
+          : 'auto'
+      ) || 'auto';
+      const targetLang = normalizeServerLangCode(
+        typeof req.body?.targetLang === 'string'
+          ? req.body.targetLang
+          : typeof req.body?.langB === 'string'
+          ? req.body.langB
+          : 'id'
+      ) || 'id';
+      const fallbackTargetLang = normalizeServerLangCode(
+        typeof req.body?.fallbackTargetLang === 'string'
+          ? req.body.fallbackTargetLang
+          : typeof req.body?.langA === 'string' && req.body.langA !== 'auto'
+          ? req.body.langA
+          : ''
+      );
+
+      if (!rawText) {
+        return res.status(400).json({ error: 'Teks tidak boleh kosong.' });
+      }
+      if (rawText.length > 2500) {
+        return res.status(400).json({ error: 'Teks terlalu panjang (maksimal 2500 karakter).' });
+      }
+      if (!ALLOWED_LANGUAGES[targetLang]) {
+        return res.status(400).json({ error: 'Bahasa tujuan tidak valid.' });
+      }
+
+      const cacheKey = `smart:${sourceLang}:${targetLang}:${fallbackTargetLang}:${rawText}`;
+      const cached = translationCache.get(cacheKey);
+      if (cached) {
+        try {
+          const parsedCached = JSON.parse(cached.translatedText) as {
+            detectedLang: string;
+            targetLang: string;
+            translatedText: string;
+          };
+          return res.json({ ...parsedCached, engine: cached.engine, cached: true });
+        } catch {
+          // Ignore malformed cache
+        }
+      }
+
+      const result = await detectAnyAndTranslateSmart(
+        rawText,
+        sourceLang,
+        targetLang,
+        fallbackTargetLang
+      );
+      setCache(cacheKey, {
+        translatedText: JSON.stringify({
+          detectedLang: result.detectedLang,
+          targetLang: result.targetLang,
+          translatedText: result.translatedText,
+        }),
+        engine: result.engine,
+      });
+
+      return res.json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal menerjemahkan teks.';
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  // Universal auto-detect voice turn: transcribes audio in ANY language, detects exact language, translates cleanly (never X->X)
+  app.post('/api/voice-turn', async (req, res) => {
+    try {
+      const audioBase64 =
+        typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+      const rawMime =
+        typeof req.body?.mimeType === 'string'
+          ? req.body.mimeType.trim().toLowerCase()
+          : 'audio/webm';
+      const sourceLang =
+        normalizeServerLangCode(
+          typeof req.body?.sourceLang === 'string'
+            ? req.body.sourceLang
+            : typeof req.body?.langA === 'string'
+            ? req.body.langA
+            : 'auto'
+        ) || 'auto';
+      const targetLang =
+        normalizeServerLangCode(
+          typeof req.body?.targetLang === 'string'
+            ? req.body.targetLang
+            : typeof req.body?.langB === 'string'
+            ? req.body.langB
+            : 'id'
+        ) || 'id';
+      const fallbackTargetLang = normalizeServerLangCode(
+        typeof req.body?.fallbackTargetLang === 'string'
+          ? req.body.fallbackTargetLang
+          : typeof req.body?.langA === 'string' && req.body.langA !== 'auto'
+          ? req.body.langA
+          : ''
+      );
+
+      if (!audioBase64 || audioBase64.length > 8 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Data audio tidak valid atau terlalu besar.' });
+      }
+      if (!ALLOWED_LANGUAGES[targetLang]) {
+        return res.status(400).json({ error: 'Bahasa tujuan tidak valid.' });
+      }
+
+      const normalizedMime = rawMime.split(';')[0];
+      if (
+        !ALLOWED_AUDIO_MIME_TYPES.has(rawMime) &&
+        !ALLOWED_AUDIO_MIME_TYPES.has(normalizedMime)
+      ) {
+        return res.status(400).json({ error: 'Format audio tidak didukung.' });
+      }
+
+      const aiClient = getGeminiClient();
+      if (!aiClient) {
+        return res.status(503).json({
+          error: 'Layanan suara memerlukan GEMINI_API_KEY di panel Secrets.',
+        });
+      }
+
+      const primaryTargetName = ALLOWED_LANGUAGES[targetLang].name;
+      const altTarget = resolveOppositeTarget(targetLang, targetLang, fallbackTargetLang);
+      const altTargetName = ALLOWED_LANGUAGES[altTarget]?.name ?? 'English';
+      const supportedList = Object.entries(ALLOWED_LANGUAGES)
+        .map(([code, meta]) => `${code} (${meta.name})`)
+        .join(', ');
+
+      const isExplicitSource = sourceLang !== 'auto' && Boolean(ALLOWED_LANGUAGES[sourceLang]);
+      const sourceName = isExplicitSource ? ALLOWED_LANGUAGES[sourceLang].name : '';
+
+      const promptText = isExplicitSource
+        ? `Listen carefully to this spoken ${sourceName} audio for Aston Inn Mataram hotel concierge.\n1. If there is only silence, breathing, clicks, or background noise with no clear spoken words, set hasSpeech to false and leave other fields empty.\n2. Otherwise set hasSpeech to true, transcribe ONLY the exact spoken ${sourceName} words into "transcript".\n3. Set "detectedLang" to "${sourceLang}" and "targetLang" to "${targetLang}".\n4. Translate "transcript" accurately, naturally, and concisely from ${sourceName} into ${primaryTargetName} and put it in "translatedText".`
+        : `Listen carefully to this spoken audio for Aston Inn Mataram hotel concierge.\nAuto-detect ANY spoken language accurately (supported codes: ${supportedList}). Do NOT force words into Indonesian or English if another language like Japanese (ja), Korean (ko), Mandarin (zh-CN), Arabic (ar), etc. is spoken.\n\nTarget rules:\n- Primary Target: ${primaryTargetName} (${targetLang})\n- Fallback Target (use ONLY when speaker's detected language is ALREADY ${primaryTargetName}): ${altTargetName} (${altTarget})\n\nInstructions:\n1. If there is only silence, breathing, clicks, or background noise with no clear spoken words, set hasSpeech to false and leave other fields empty.\n2. Otherwise set hasSpeech to true, transcribe ONLY the exact spoken words in their original script/language into "transcript".\n3. Set "detectedLang" to the exact ISO code from the supported list.\n4. Set "targetLang" to Primary Target (${targetLang}) UNLESS detectedLang is ${targetLang}, in which case set "targetLang" to Fallback Target (${altTarget}). NEVER translate a language into itself!\n5. Translate "transcript" accurately and naturally into "targetLang" and put it in "translatedText".`;
+
+      const response = await generateContentWithFallback(
+        aiClient,
+        {
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: normalizedMime,
+                  data: audioBase64,
+                },
+              },
+              {
+                text: promptText,
+              },
+            ],
+          },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              hasSpeech: { type: Type.BOOLEAN },
+              detectedLang: { type: Type.STRING },
+              targetLang: { type: Type.STRING },
+              transcript: { type: Type.STRING },
+              translatedText: { type: Type.STRING },
+            },
+            required: [
+              'hasSpeech',
+              'detectedLang',
+              'targetLang',
+              'transcript',
+              'translatedText',
+            ],
+          },
+        },
+        11000,
+        'Pemrosesan suara'
+      );
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        hasSpeech?: boolean;
+        detectedLang?: string;
+        targetLang?: string;
+        transcript?: string;
+        translatedText?: string;
+      };
+
+      const hasSpeech = Boolean(parsed.hasSpeech);
+      const transcript = (parsed.transcript ?? '').trim();
+      let translatedText = (parsed.translatedText ?? '').trim();
+
+      if (!hasSpeech || !transcript) {
+        return res.json({ empty: true });
+      }
+
+      const detectedLang = isExplicitSource
+        ? sourceLang
+        : normalizeServerLangCode(parsed.detectedLang) || 'en';
+      const finalTarget = isExplicitSource
+        ? targetLang
+        : resolveOppositeTarget(detectedLang, targetLang, fallbackTargetLang);
+
+      const returnedTarget = normalizeServerLangCode(parsed.targetLang);
+
+      // Re-translate cleanly if model returned same-language echo or wrong target language
+      if (
+        !translatedText ||
+        (!isExplicitSource && returnedTarget !== finalTarget) ||
+        detectedLang === finalTarget
+      ) {
+        try {
+          const fixed = await detectAnyAndTranslateSmart(
+            transcript,
+            detectedLang,
+            finalTarget,
+            altTarget
+          );
+          return res.json({
+            empty: false,
+            transcript,
+            detectedLang: fixed.detectedLang,
+            targetLang: fixed.targetLang,
+            translatedText: fixed.translatedText,
+            engine: fixed.engine,
+          });
+        } catch {
+          if (!translatedText) {
+            throw new Error('Gagal menerjemahkan ucapan.');
+          }
+        }
+      }
+
+      return res.json({
+        empty: false,
+        transcript,
+        detectedLang,
+        targetLang: finalTarget,
+        translatedText,
+        engine: 'google-neural',
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal memproses suara.';
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  // Real-time text translation endpoint (Google Translate API + ultra-fast Gemini fallback)
+  app.post('/api/translate', async (req, res) => {
+    try {
+      const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      const sourceLang =
+        typeof req.body?.sourceLang === 'string' ? req.body.sourceLang.trim() : 'auto';
+      const targetLang =
+        typeof req.body?.targetLang === 'string' ? req.body.targetLang.trim() : 'en';
+
+      if (!rawText) {
+        return res.status(400).json({ error: 'Teks tidak boleh kosong.' });
+      }
+      if (rawText.length > 2500) {
+        return res.status(400).json({ error: 'Teks terlalu panjang (maksimal 2500 karakter).' });
+      }
+      if (sourceLang !== 'auto' && !ALLOWED_LANGUAGES[sourceLang]) {
+        return res.status(400).json({ error: 'Bahasa sumber tidak valid.' });
+      }
+      if (!ALLOWED_LANGUAGES[targetLang]) {
+        return res.status(400).json({ error: 'Bahasa tujuan tidak valid.' });
+      }
+
+      if (sourceLang !== 'auto' && sourceLang === targetLang) {
+        return res.json({
+          translatedText: rawText,
+          engine: 'direct',
+        });
+      }
+
+      const cacheKey = `${sourceLang}:${targetLang}:${rawText}`;
+      const cached = translationCache.get(cacheKey);
+      if (cached) {
+        return res.json({
+          translatedText: cached.translatedText,
+          engine: cached.engine,
+          cached: true,
+        });
+      }
+
+      const officialKey = process.env.GOOGLE_TRANSLATE_API_KEY?.trim();
+      if (officialKey) {
+        try {
+          const result = await translateWithOfficialGoogleApi(
+            rawText,
+            sourceLang,
+            targetLang,
+            officialKey
+          );
+          setCache(cacheKey, {
+            translatedText: result.translatedText,
+            engine: 'google-translate',
+          });
+          return res.json({
+            translatedText: result.translatedText,
+            detectedSourceLang: result.detectedSourceLang,
+            engine: 'google-translate',
+          });
+        } catch {
+          // Fall through to next provider
+        }
+      }
+
+      if (Date.now() >= googlePublicBlockedUntil) {
+        try {
+          const result = await translateWithGooglePublic(
+            rawText,
+            sourceLang,
+            targetLang
+          );
+          setCache(cacheKey, {
+            translatedText: result.translatedText,
+            engine: 'google-translate',
+          });
+          return res.json({
+            translatedText: result.translatedText,
+            detectedSourceLang: result.detectedSourceLang,
+            engine: 'google-translate',
+          });
+        } catch {
+          // Fall through to fast neural Gemini translation
+        }
+      }
+
+      const translatedText = await translateWithGeminiFast(
+        rawText,
+        sourceLang,
+        targetLang
+      );
+      setCache(cacheKey, { translatedText, engine: 'google-neural' });
+      return res.json({
+        translatedText,
+        engine: 'google-neural',
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal menerjemahkan teks.';
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  // Google Translate TTS Audio Proxy (native high-clarity voice for mobile & desktop)
+  app.get('/api/tts', async (req, res) => {
+    try {
+      const tl = typeof req.query.tl === 'string' ? req.query.tl.trim() : '';
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+      const langConfig = ALLOWED_LANGUAGES[tl];
+      if (!langConfig) {
+        return res.status(400).json({ error: 'Kode bahasa TTS tidak valid.' });
+      }
+      if (!q || q.length > 220) {
+        return res.status(400).json({ error: 'Panjang teks TTS harus 1–220 karakter.' });
+      }
+
+      const ttsUrl = new URL('https://translate.google.com/translate_tts');
+      ttsUrl.searchParams.set('ie', 'UTF-8');
+      ttsUrl.searchParams.set('client', 'tw-ob');
+      ttsUrl.searchParams.set('tl', langConfig.ttsCode);
+      ttsUrl.searchParams.set('q', q);
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const upstream = await fetch(ttsUrl.toString(), {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+            Referer: 'https://translate.google.com/',
+          },
+          signal: controller.signal,
+        });
+
+        if (!upstream.ok) {
+          return res.status(502).json({ error: 'Layanan suara sedang sibuk.' });
+        }
+
+        const audioBuffer = Buffer.from(await upstream.arrayBuffer());
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.send(audioBuffer);
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch {
+      return res.status(502).json({ error: 'Gagal mengambil audio suara.' });
+    }
+  });
+
+  // Audio transcription fallback for browsers without Web Speech API
+  app.post('/api/transcribe', async (req, res) => {
+    try {
+      const audioBase64 =
+        typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+      const rawMime =
+        typeof req.body?.mimeType === 'string'
+          ? req.body.mimeType.trim().toLowerCase()
+          : 'audio/webm';
+      const sourceLang =
+        typeof req.body?.sourceLang === 'string' ? req.body.sourceLang.trim() : 'id';
+
+      if (!audioBase64 || audioBase64.length > 8 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Data audio tidak valid atau terlalu besar.' });
+      }
+
+      const normalizedMime = rawMime.split(';')[0];
+      if (
+        !ALLOWED_AUDIO_MIME_TYPES.has(rawMime) &&
+        !ALLOWED_AUDIO_MIME_TYPES.has(normalizedMime)
+      ) {
+        return res.status(400).json({ error: 'Format audio tidak didukung.' });
+      }
+
+      const langName = ALLOWED_LANGUAGES[sourceLang]?.name ?? 'Indonesian';
+      const aiClient = getGeminiClient();
+      if (!aiClient) {
+        return res.status(503).json({
+          error: 'Transkripsi server memerlukan GEMINI_API_KEY di panel Secrets.',
+        });
+      }
+
+      const response = await aiClient.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: normalizedMime,
+                data: audioBase64,
+              },
+            },
+            {
+              text: `Transcribe this spoken audio accurately in ${langName}. Return ONLY the exact spoken words without timestamps, labels, or commentary. If silent or unintelligible, return an empty string.`,
+            },
+          ],
+        },
+      });
+
+      return res.json({ text: (response.text ?? '').trim() });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal mentranskripsi suara.';
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  // ============================================================================
+  // Digital Signage Static Uploads, CRUD API & Live SSE Streams
+  // ============================================================================
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+
+  app.use(
+    '/uploads',
+    express.static(UPLOADS_DIR, {
+      acceptRanges: true,
+      maxAge: '1h',
+    })
+  );
+  app.use('/uploads', (_req, res) => {
+    res.status(404).json({ error: 'Media tidak ditemukan.' });
+  });
+
+  const IMAGE_MIME_TO_EXT: Record<string, string> = {
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/png': '.png',
+    'image/webp': '.webp',
+    'image/gif': '.gif',
+  };
+
+  const VIDEO_MIME_TO_EXT: Record<string, string> = {
+    'video/mp4': '.mp4',
+    'video/webm': '.webm',
+    'video/quicktime': '.mov',
+  };
+
+  const ALLOWED_EXTENSIONS = new Set([
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.webp',
+    '.gif',
+    '.mp4',
+    '.webm',
+    '.mov',
+  ]);
+
+  const storage = multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      cb(null, UPLOADS_DIR);
+    },
+    filename: (_req, file, cb) => {
+      const mimeExt =
+        IMAGE_MIME_TO_EXT[file.mimetype] ||
+        VIDEO_MIME_TO_EXT[file.mimetype] ||
+        '';
+      const origExt = path.extname(file.originalname || '').toLowerCase();
+      const safeExt =
+        mimeExt || (ALLOWED_EXTENSIONS.has(origExt) ? origExt : '.bin');
+      cb(null, `${Date.now()}-${crypto.randomUUID().slice(0, 12)}${safeExt}`);
+    },
+  });
+
+  const upload = multer({
+    storage,
+    limits: {
+      fileSize: 150 * 1024 * 1024, // 150 MB per media file
+      files: 20,
+    },
+    fileFilter: (_req, file, cb) => {
+      const isMimeAllowed =
+        Boolean(IMAGE_MIME_TO_EXT[file.mimetype]) ||
+        Boolean(VIDEO_MIME_TO_EXT[file.mimetype]);
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const isExtAllowed = !ext || ALLOWED_EXTENSIONS.has(ext);
+      if (isMimeAllowed && isExtAllowed) {
+        cb(null, true);
+      } else {
+        cb(
+          new Error(
+            'Format file tidak didukung. Gunakan foto (JPG, PNG, WEBP, GIF) atau video (MP4, WEBM, MOV).'
+          )
+        );
+      }
+    },
+  });
+
+  app.get('/api/signage/state', requireMenuPermission('signage'), (_req, res) => {
+    res.json(getSignageState());
+  });
+
+  app.get('/api/signage/screen/:slug', (req, res) => {
+    const slug = String(req.params.slug || '').trim();
+    if (!slug) {
+      res.status(400).json({ error: 'Slug screen wajib diisi.' });
+      return;
+    }
+    res.json(getPublicScreenPayload(slug));
+  });
+
+  app.get('/api/signage/stream/:channel', (req, res, next) => {
+    const rawChannel = String(req.params.channel || '').trim();
+    if (
+      rawChannel !== '__admin__' &&
+      !/^[a-z0-9-]{1,80}$/.test(rawChannel)
+    ) {
+      res.status(400).json({ error: 'Channel signage tidak valid.' });
+      return;
+    }
+
+    const startStream = () => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      registerSseClient(rawChannel, res);
+
+      const keepAlive = setInterval(() => {
+        try {
+          res.write(': keepalive\n\n');
+        } catch {
+          clearInterval(keepAlive);
+        }
+      }, 25000);
+
+      req.on('close', () => {
+        clearInterval(keepAlive);
+        unregisterSseClient(rawChannel, res);
+      });
+    };
+
+    if (rawChannel === '__admin__') {
+      requireMenuPermission('signage')(req, res, () => {
+        startStream();
+      });
+      return;
+    }
+
+    startStream();
+    void next;
+  });
+
+  app.post('/api/signage/screens', requireMenuPermission('signage'), (req, res) => {
+    const body = req.body as {
+      propertyName?: string;
+      location?: string;
+      screenName?: string;
+      isEnabled?: boolean;
+      orientation?: 'landscape' | 'portrait';
+      fitMode?: 'cover' | 'contain';
+      muteVideo?: boolean;
+    };
+
+    const propertyName = String(body.propertyName || 'Aston Inn Mataram').trim();
+    const location = String(body.location || '').trim();
+    const screenName = String(body.screenName || '').trim();
+
+    if (!location || !screenName) {
+      res.status(400).json({
+        error: 'Lokasi dan Nama Screen wajib diisi.',
+      });
+      return;
+    }
+
+    const created = createScreen({
+      propertyName: propertyName.slice(0, 120),
+      location: location.slice(0, 120),
+      screenName: screenName.slice(0, 120),
+      isEnabled: body.isEnabled ?? true,
+      orientation: body.orientation,
+      fitMode: body.fitMode,
+      muteVideo: body.muteVideo,
+    });
+    res.status(201).json(created);
+  });
+
+  app.put('/api/signage/screens/:id', requireMenuPermission('signage'), (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const body = req.body as Partial<{
+      propertyName: string;
+      location: string;
+      screenName: string;
+      isEnabled: boolean;
+      orientation: 'landscape' | 'portrait';
+      fitMode: 'cover' | 'contain';
+      muteVideo: boolean;
+    }>;
+
+    const updated = updateScreen(id, {
+      ...(body.propertyName !== undefined
+        ? { propertyName: String(body.propertyName).slice(0, 120) }
+        : {}),
+      ...(body.location !== undefined
+        ? { location: String(body.location).slice(0, 120) }
+        : {}),
+      ...(body.screenName !== undefined
+        ? { screenName: String(body.screenName).slice(0, 120) }
+        : {}),
+      ...(body.isEnabled !== undefined ? { isEnabled: body.isEnabled } : {}),
+      ...(body.orientation !== undefined ? { orientation: body.orientation } : {}),
+      ...(body.fitMode !== undefined ? { fitMode: body.fitMode } : {}),
+      ...(body.muteVideo !== undefined ? { muteVideo: body.muteVideo } : {}),
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Screen tidak ditemukan.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete('/api/signage/screens/:id', requireMenuPermission('signage'), (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const removed = deleteScreen(id);
+    if (!removed) {
+      res.status(404).json({ error: 'Screen tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/signage/upload', requireMenuPermission('signage'), (req, res) => {
+    upload.array('files', 20)(req, res, (err: unknown) => {
+      if (err) {
+        if (err instanceof multer.MulterError) {
+          if (err.code === 'LIMIT_FILE_SIZE') {
+            res.status(400).json({
+              error: 'Ukuran file terlalu besar. Maksimal 150 MB per file.',
+            });
+            return;
+          }
+          if (err.code === 'LIMIT_FILE_COUNT') {
+            res.status(400).json({
+              error: 'Maksimal 20 file dalam satu kali upload.',
+            });
+            return;
+          }
+        }
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengunggah file media signage.';
+        res.status(400).json({ error: message });
+        return;
+      }
+
+      const files = (req.files as Express.Multer.File[]) || [];
+      if (files.length === 0) {
+        res.status(400).json({ error: 'Pilih minimal satu foto atau video.' });
+        return;
+      }
+
+      const items: SignageMediaItem[] = files.map((file) => ({
+        id: `med-${crypto.randomUUID().slice(0, 8)}`,
+        type: VIDEO_MIME_TO_EXT[file.mimetype] ? 'video' : 'image',
+        url: `/uploads/${file.filename}`,
+        originalName: path.basename(file.originalname || file.filename).slice(0, 120),
+        mimeType: file.mimetype,
+      }));
+
+      res.status(201).json({ items });
+    });
+  });
+
+  app.delete('/api/signage/media/:filename', requireMenuPermission('signage'), (req, res) => {
+    const rawName = String(req.params.filename || '');
+    const safeName = path.basename(rawName);
+    if (!safeName || safeName !== rawName || safeName.includes('..')) {
+      res.status(400).json({ error: 'Nama file tidak valid.' });
+      return;
+    }
+    safeDeleteUnreferencedUploads([`/uploads/${safeName}`]);
+    res.json({ ok: true });
+  });
+
+  function sanitizeMediaItems(items: unknown): SignageMediaItem[] {
+    if (!Array.isArray(items)) return [];
+    const cleaned: SignageMediaItem[] = [];
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Partial<SignageMediaItem>;
+      const url = typeof item.url === 'string' ? item.url.trim() : '';
+      if (!url.startsWith('/uploads/') || url.includes('..')) continue;
+      cleaned.push({
+        id:
+          typeof item.id === 'string' && item.id.trim()
+            ? item.id.trim().slice(0, 40)
+            : `med-${crypto.randomUUID().slice(0, 8)}`,
+        type: item.type === 'video' ? 'video' : 'image',
+        url,
+        originalName: String(item.originalName || 'media').slice(0, 120),
+        mimeType: String(item.mimeType || 'application/octet-stream').slice(0, 80),
+      });
+    }
+    return cleaned;
+  }
+
+  app.post('/api/signage/events', requireMenuPermission('signage'), (req, res) => {
+    const body = req.body as {
+      title?: string;
+      screenIds?: string[];
+      durationSeconds?: number;
+      transitionType?: SignageTransitionType;
+      startDate?: string;
+      endDate?: string;
+      isActive?: boolean;
+      mediaItems?: SignageMediaItem[];
+    };
+
+    const title = String(body.title || '').trim();
+    if (!title) {
+      res.status(400).json({ error: 'Nama event atau promo wajib diisi.' });
+      return;
+    }
+
+    const mediaItems = sanitizeMediaItems(body.mediaItems);
+    if (mediaItems.length === 0) {
+      res.status(400).json({
+        error: 'Unggah minimal satu foto atau video untuk event/promo ini.',
+      });
+      return;
+    }
+
+    const created = createEvent({
+      title: title.slice(0, 140),
+      screenIds: Array.isArray(body.screenIds)
+        ? body.screenIds.map((s) => String(s))
+        : [],
+      durationSeconds: Number(body.durationSeconds) || 8,
+      transitionType: body.transitionType || 'fade',
+      startDate: String(body.startDate || '').slice(0, 32),
+      endDate: String(body.endDate || '').slice(0, 32),
+      isActive: body.isActive ?? true,
+      mediaItems,
+    });
+    res.status(201).json(created);
+  });
+
+  app.put('/api/signage/events/:id', requireMenuPermission('signage'), (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const body = req.body as Partial<{
+      title: string;
+      screenIds: string[];
+      durationSeconds: number;
+      transitionType: SignageTransitionType;
+      startDate: string;
+      endDate: string;
+      isActive: boolean;
+      mediaItems: SignageMediaItem[];
+    }>;
+
+    const patch: Parameters<typeof updateEvent>[1] = {};
+    if (body.title !== undefined) {
+      const cleanTitle = String(body.title).trim();
+      if (!cleanTitle) {
+        res.status(400).json({ error: 'Nama event atau promo wajib diisi.' });
+        return;
+      }
+      patch.title = cleanTitle.slice(0, 140);
+    }
+    if (body.screenIds !== undefined) {
+      patch.screenIds = Array.isArray(body.screenIds)
+        ? body.screenIds.map((s) => String(s))
+        : [];
+    }
+    if (body.durationSeconds !== undefined) {
+      patch.durationSeconds = Number(body.durationSeconds) || 8;
+    }
+    if (body.transitionType !== undefined) {
+      patch.transitionType = body.transitionType;
+    }
+    if (body.startDate !== undefined) {
+      patch.startDate = String(body.startDate).slice(0, 32);
+    }
+    if (body.endDate !== undefined) {
+      patch.endDate = String(body.endDate).slice(0, 32);
+    }
+    if (body.isActive !== undefined) {
+      patch.isActive = Boolean(body.isActive);
+    }
+    if (body.mediaItems !== undefined) {
+      patch.mediaItems = sanitizeMediaItems(body.mediaItems);
+    }
+
+    const updated = updateEvent(id, patch);
+    if (!updated) {
+      res.status(404).json({ error: 'Event atau promo tidak ditemukan.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete('/api/signage/events/:id', requireMenuPermission('signage'), (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const removed = deleteEvent(id);
+    if (!removed) {
+      res.status(404).json({ error: 'Event atau promo tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // ============================================================================
+  // DisplayGrid Google TV Fleet Management API & Live SSE Telemetry
+  // ============================================================================
+  app.get('/api/fleet', requireMenuPermission('dashboard-tv'), (_req, res) => {
+    res.json(fleetStore.getSnapshot());
+  });
+
+  app.get('/api/stream', requireMenuPermission('dashboard-tv'), (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, data: unknown) => {
+      res.write(`event: ${event}\n`);
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+
+    sendEvent('snapshot', fleetStore.getSnapshot());
+
+    const unsubscribe = fleetStore.subscribe((event, payload) => {
+      sendEvent(event, payload);
+    });
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepAlive);
+      }
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+    });
+  });
+
+  app.post('/api/devices/enroll', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { id, name, location, floor, groupId, model, adbTarget } = req.body ?? {};
+    if (!name || typeof name !== 'string' || !name.trim()) {
+      res.status(400).json({ error: 'TV name is required' });
+      return;
+    }
+    try {
+      const device = fleetStore.enrollRealTv({
+        id: typeof id === 'string' ? id.trim().slice(0, 40) : undefined,
+        name: name.trim().slice(0, 120),
+        location: typeof location === 'string' ? location.trim().slice(0, 120) : 'Lantai 3 · Pool Access',
+        floor: typeof floor === 'string' ? floor.trim().slice(0, 32) : 'L3',
+        groupId: typeof groupId === 'string' ? groupId.slice(0, 80) : 'grp-l3-pool-access',
+        model: typeof model === 'string' ? model.trim().slice(0, 120) : 'Google TV',
+        adbTarget: typeof adbTarget === 'string' ? adbTarget.trim().slice(0, 64) : undefined,
+      });
+      res.json({ ok: true, device });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to enroll TV' });
+    }
+  });
+
+  app.post('/api/devices/clear-demo', requireMenuPermission('dashboard-tv'), (_req, res) => {
+    const removed = fleetStore.clearDemoDevices();
+    res.json({ ok: true, removed });
+  });
+
+  app.post('/api/devices/seed-demo', requireMenuPermission('dashboard-tv'), (_req, res) => {
+    const added = fleetStore.restoreDemo130();
+    res.json({ ok: true, added });
+  });
+
+  app.post('/api/agent/pair', (req, res) => {
+    const body = req.body ?? {};
+    if (!body.pairingCode || typeof body.pairingCode !== 'string') {
+      res.status(400).json({ error: 'pairingCode is required' });
+      return;
+    }
+    const clientIp =
+      body.ipAddress ||
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : req.socket.remoteAddress?.replace('::ffff:', '')) ||
+      '0.0.0.0';
+
+    const device = fleetStore.pairRealTv({
+      pairingCode: body.pairingCode,
+      agentVersion: body.agentVersion,
+      model: body.model,
+      osVersion: body.osVersion,
+      serialNumber: body.serialNumber,
+      ipAddress: String(clientIp),
+      ssid: body.ssid,
+      ramTotalMb: typeof body.ramTotalMb === 'number' ? body.ramTotalMb : undefined,
+      ramUsedMb: typeof body.ramUsedMb === 'number' ? body.ramUsedMb : undefined,
+      storageTotalGb: typeof body.storageTotalGb === 'number' ? body.storageTotalGb : undefined,
+      storageUsedGb: typeof body.storageUsedGb === 'number' ? body.storageUsedGb : undefined,
+      installedApps: Array.isArray(body.installedApps) ? body.installedApps : undefined,
+    });
+    if (!device) {
+      res.status(404).json({ error: 'Invalid pairing code. Generate a pairing code in the Admin Console first.' });
+      return;
+    }
+    res.json({ ok: true, device });
+  });
+
+  app.post('/api/agent/heartbeat', (req, res) => {
+    const body = req.body ?? {};
+    if (!body.deviceId || typeof body.deviceId !== 'string') {
+      res.status(400).json({ error: 'deviceId is required' });
+      return;
+    }
+    const clientIp =
+      body.ipAddress ||
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : req.socket.remoteAddress?.replace('::ffff:', '')) ||
+      undefined;
+
+    const result = fleetStore.handleAgentHeartbeat({
+      deviceId: body.deviceId,
+      ipAddress: clientIp ? String(clientIp) : undefined,
+      ssid: body.ssid,
+      rssiDbm: typeof body.rssiDbm === 'number' ? body.rssiDbm : undefined,
+      latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : undefined,
+      linkSpeedMbps: typeof body.linkSpeedMbps === 'number' ? body.linkSpeedMbps : undefined,
+      ramUsedMb: typeof body.ramUsedMb === 'number' ? body.ramUsedMb : undefined,
+      ramTotalMb: typeof body.ramTotalMb === 'number' ? body.ramTotalMb : undefined,
+      storageUsedGb: typeof body.storageUsedGb === 'number' ? body.storageUsedGb : undefined,
+      storageTotalGb: typeof body.storageTotalGb === 'number' ? body.storageTotalGb : undefined,
+      temperatureC: typeof body.temperatureC === 'number' ? body.temperatureC : undefined,
+      installedApps: Array.isArray(body.installedApps) ? body.installedApps : undefined,
+    });
+
+    if (!result) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
+    res.json({ ok: true, device: result.device, commands: result.commands });
+  });
+
+  app.post('/api/agent/ack', (req, res) => {
+    const { deviceId, commandId, resultMessage } = req.body ?? {};
+    if (!deviceId || !commandId) {
+      res.status(400).json({ error: 'deviceId and commandId required' });
+      return;
+    }
+    fleetStore.acknowledgeAgentCommand(
+      String(deviceId),
+      String(commandId),
+      typeof resultMessage === 'string' ? resultMessage : 'Completed'
+    );
+    res.json({ ok: true });
+  });
+
+  app.post('/api/adb/test', requireMenuPermission('dashboard-tv'), async (req, res) => {
+    const target = parseValidIpv4Target(req.body?.ipAddress);
+    if (!target) {
+      res.status(400).json({ error: 'Valid IPv4 address required (e.g., 192.168.50.101)' });
+      return;
+    }
+    try {
+      await execFileAsync('adb', ['version'], { timeout: 3000 });
+    } catch {
+      res.status(400).json({
+        adbAvailable: false,
+        error:
+          'ADB binary tidak terpasang di host ini. Jalankan Hotel LAN ADB Relay di PC lokal dalam jaringan Wi-Fi TV hotel, atau buka /tv di browser Google TV.',
+      });
+      return;
+    }
+
+    try {
+      const { stdout } = await execFileAsync('adb', ['connect', target], { timeout: 6000 });
+      res.json({ adbAvailable: true, output: stdout.trim() });
+    } catch (err) {
+      res.status(500).json({
+        adbAvailable: true,
+        error: err instanceof Error ? err.message : 'ADB connection failed',
+      });
+    }
+  });
+
+  app.get('/api/agent/download/android-project-zip', (req, res) => {
+    const projectDir = path.resolve(__dirname, 'android-tv-agent');
+    if (!fs.existsSync(projectDir)) {
+      res.status(404).json({
+        error: 'Folder android-tv-agent belum tersedia di server. Salin folder android-tv-agent dari paket DisplayGrid ke direktori server PC Anda.',
+      });
+      return;
+    }
+
+    const forwardedHost =
+      typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim()
+        : undefined;
+    const hostHeader = forwardedHost || req.get('host');
+    const forwardedProto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+        : req.protocol;
+    let requestedServer = hostHeader ? `${forwardedProto}://${hostHeader}` : '';
+    if (typeof req.query.server === 'string' && req.query.server.trim()) {
+      try {
+        const parsed = new URL(req.query.server.trim());
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          requestedServer = parsed.origin;
+        }
+      } catch {
+        // fallback to derived origin
+      }
+    }
+
+    const entries = collectDirectoryEntries(projectDir, 'android-tv-agent', (relPath, content) => {
+      if (relPath.endsWith('strings.xml') && requestedServer) {
+        const updated = content
+          .toString('utf8')
+          .replace('https://YOUR-DISPLAYGRID-SERVER-URL', requestedServer);
+        return Buffer.from(updated, 'utf8');
+      }
+      if (relPath.endsWith('.bat')) {
+        return Buffer.from(content.toString('utf8').replace(/\r?\n/g, '\r\n'), 'utf8');
+      }
+      return content;
+    });
+
+    const zipBuffer = buildZipBuffer(entries);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="DisplayGridAgent-AndroidProject.zip"');
+    res.send(zipBuffer);
+  });
+
+  app.get('/api/agent/download/android-agent', (_req, res) => {
+    const filePath = path.resolve(__dirname, 'android-tv-agent/app/src/main/java/com/displaygrid/agent/AgentForegroundService.kt');
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({
+        error: 'File AgentForegroundService.kt belum tersedia di server. Salin folder android-tv-agent ke direktori server PC Anda.',
+      });
+      return;
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="AgentForegroundService.kt"');
+    res.send(fs.readFileSync(filePath, 'utf8'));
+  });
+
+  app.get('/api/agent/download/provision-script', (_req, res) => {
+    res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="provision-hotel-tv.sh"');
+    res.send(PROVISION_SCRIPT);
+  });
+
+  app.get('/api/agent/download/lan-relay', (_req, res) => {
+    const filePath = path.resolve(__dirname, 'hotel-adb-relay.mjs');
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'File hotel-adb-relay.mjs tidak ditemukan.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="hotel-adb-relay.mjs"');
+    res.send(fs.readFileSync(filePath, 'utf8'));
+  });
+
+  app.get('/api/agent/download/start-grid-bat', (_req, res) => {
+    const filePath = path.resolve(__dirname, 'start-displaygrid.bat');
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'File start-displaygrid.bat belum tersedia di server. Salin file .bat DisplayGrid ke direktori server PC Anda.' });
+      return;
+    }
+    const content = fs.readFileSync(filePath, 'utf8').replace(/\r?\n/g, '\r\n');
+    res.setHeader('Content-Type', 'application/bat; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="start-displaygrid.bat"');
+    res.send(content);
+  });
+
+  app.get('/api/agent/download/start-relay-bat', (_req, res) => {
+    const filePath = path.resolve(__dirname, 'start-adb-relay.bat');
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'File start-adb-relay.bat belum tersedia di server. Salin file .bat DisplayGrid ke direktori server PC Anda.' });
+      return;
+    }
+    const content = fs.readFileSync(filePath, 'utf8').replace(/\r?\n/g, '\r\n');
+    res.setHeader('Content-Type', 'application/bat; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="start-adb-relay.bat"');
+    res.send(content);
+  });
+
+  app.get('/api/agent/download/start-tunnel-bat', (_req, res) => {
+    const filePath = path.resolve(__dirname, 'start-public-tunnel.bat');
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'File start-public-tunnel.bat belum tersedia di server. Salin file .bat DisplayGrid ke direktori server PC Anda.' });
+      return;
+    }
+    const content = fs.readFileSync(filePath, 'utf8').replace(/\r?\n/g, '\r\n');
+    res.setHeader('Content-Type', 'application/bat; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="start-public-tunnel.bat"');
+    res.send(content);
+  });
+
+  app.get('/api/agent/download/provision-bat', (_req, res) => {
+    const filePath = path.resolve(__dirname, 'android-tv-agent/provision-tv-adb.bat');
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'File provision-tv-adb.bat belum tersedia di folder android-tv-agent.' });
+      return;
+    }
+    const content = fs.readFileSync(filePath, 'utf8').replace(/\r?\n/g, '\r\n');
+    res.setHeader('Content-Type', 'application/bat; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="provision-tv-adb.bat"');
+    res.send(content);
+  });
+
+  app.patch('/api/devices/:id', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { id } = req.params;
+    const { newId, name, location, floor, groupId, model, ipAddress, adbTarget } = req.body ?? {};
+    try {
+      const device = fleetStore.updateDeviceDetails(id, {
+        newId,
+        name,
+        location,
+        floor,
+        groupId,
+        model,
+        ipAddress,
+        adbTarget,
+      });
+      if (!device) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
+      res.json({ ok: true, device });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update TV' });
+    }
+  });
+
+  app.post('/api/devices/:id/wifi', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { id } = req.params;
+    const { ssid = 'Smart', security = 'WPA2-PSK', band = '2.4 GHz', passphrase = 'brilliant' } = req.body ?? {};
+    if (!ssid || typeof ssid !== 'string') {
+      res.status(400).json({ error: 'ssid is required' });
+      return;
+    }
+    const updated = fleetStore.switchWifi([id], ssid.trim(), security, band, 'admin@hotel.local', typeof passphrase === 'string' ? passphrase : 'brilliant');
+    if (updated.length === 0) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
+    res.json({ ok: true, device: updated[0] });
+  });
+
+  app.post('/api/fleet/bulk-wifi', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { deviceIds, ssid = 'Smart', security = 'WPA2-PSK', band = '2.4 GHz', passphrase = 'brilliant' } = req.body ?? {};
+    if (!Array.isArray(deviceIds) || !ssid) {
+      res.status(400).json({ error: 'deviceIds and ssid are required' });
+      return;
+    }
+    const updated = fleetStore.switchWifi(deviceIds, String(ssid).trim(), security, band, 'admin@hotel.local', typeof passphrase === 'string' ? passphrase : 'brilliant');
+    res.json({ ok: true, updatedCount: updated.length });
+  });
+
+  app.post('/api/devices/:id/lock', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { id } = req.params;
+    const updated = fleetStore.updateLockPolicy([id], req.body ?? {});
+    if (updated.length === 0) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
+    res.json({ ok: true, device: updated[0] });
+  });
+
+  app.post('/api/fleet/bulk-lock', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { deviceIds, policy } = req.body ?? {};
+    if (!Array.isArray(deviceIds) || !policy) {
+      res.status(400).json({ error: 'deviceIds and policy are required' });
+      return;
+    }
+    const updated = fleetStore.updateLockPolicy(deviceIds, policy);
+    res.json({ ok: true, updatedCount: updated.length });
+  });
+
+  app.delete('/api/devices/:id/apps/:packageName', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { id, packageName } = req.params;
+    const result = fleetStore.uninstallApp([id], decodeURIComponent(packageName));
+    if (result.removedCount === 0) {
+      res.status(404).json({ error: 'Removable app not found on device' });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/fleet/bulk-uninstall', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { deviceIds, packageName } = req.body ?? {};
+    if (!Array.isArray(deviceIds) || !packageName) {
+      res.status(400).json({ error: 'deviceIds and packageName are required' });
+      return;
+    }
+    const result = fleetStore.uninstallApp(deviceIds, packageName);
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/devices/:id/apps/:packageName/clear-data', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { id, packageName } = req.params;
+    const decodedPkg = decodeURIComponent(packageName);
+    if (isForceLogoutExcludedPackage(decodedPkg)) {
+      res.status(400).json({ error: 'YouTube and Spotify are excluded from clear data / force logout' });
+      return;
+    }
+    const result = fleetStore.clearAppData([id], decodedPkg);
+    if (result.clearedCount === 0) {
+      res.status(404).json({ error: 'App not found on device' });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/fleet/bulk-clear-data', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { deviceIds, packageName } = req.body ?? {};
+    if (!Array.isArray(deviceIds) || !packageName) {
+      res.status(400).json({ error: 'deviceIds and packageName are required' });
+      return;
+    }
+    if (isForceLogoutExcludedPackage(String(packageName))) {
+      res.status(400).json({ error: 'YouTube and Spotify are excluded from clear data / force logout' });
+      return;
+    }
+    const result = fleetStore.clearAppData(deviceIds, packageName);
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/devices/:id/checkout-reset', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const result = fleetStore.checkoutResetDevices([req.params.id]);
+    if (result.devicesReset === 0) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/fleet/bulk-checkout-reset', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { deviceIds } = req.body ?? {};
+    if (!Array.isArray(deviceIds) || deviceIds.length === 0) {
+      res.status(400).json({ error: 'deviceIds array is required' });
+      return;
+    }
+    const result = fleetStore.checkoutResetDevices(deviceIds);
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/devices/:id/action', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { id } = req.params;
+    const { action } = req.body ?? {};
+    const allowed = ['reboot', 'clear_cache', 'refresh_dashboard', 'simulate_fault', 'restore_online'];
+    if (!allowed.includes(action)) {
+      res.status(400).json({ error: 'Invalid device action' });
+      return;
+    }
+    const updated = fleetStore.performDeviceAction([id], action);
+    if (updated.length === 0) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
+    res.json({ ok: true, device: updated[0] });
+  });
+
+  app.post('/api/fleet/bulk-action', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { deviceIds, action } = req.body ?? {};
+    if (!Array.isArray(deviceIds) || !action) {
+      res.status(400).json({ error: 'deviceIds and action are required' });
+      return;
+    }
+    const updated = fleetStore.performDeviceAction(deviceIds, action);
+    res.json({ ok: true, updatedCount: updated.length });
+  });
+
+  app.post('/api/fleet/assign-group', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { deviceIds, groupId } = req.body ?? {};
+    if (!Array.isArray(deviceIds) || !groupId) {
+      res.status(400).json({ error: 'deviceIds and groupId are required' });
+      return;
+    }
+    fleetStore.assignGroup(deviceIds, groupId);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/groups', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { name, floorZone, description, defaultSsid, defaultDashboardTitle, enforceSettingsLock } = req.body ?? {};
+    if (!name) {
+      res.status(400).json({ error: 'Group name is required' });
+      return;
+    }
+    const grp = fleetStore.createGroup({
+      name,
+      floorZone: floorZone || 'Building Main',
+      description: description || '',
+      defaultSsid: defaultSsid || 'Smart',
+      defaultDashboardTitle: defaultDashboardTitle || 'Daily KPI Board',
+      enforceSettingsLock: Boolean(enforceSettingsLock),
+    });
+    res.json({ ok: true, group: grp });
+  });
+
+  app.post('/api/groups/:id/policy', requireMenuPermission('dashboard-tv'), (req, res) => {
+    fleetStore.applyGroupPolicy(req.params.id, req.body ?? {});
+    res.json({ ok: true });
+  });
+
+  app.post('/api/schedules', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const body = req.body ?? {};
+    if (!body.name || !body.dashboardTitle || !Array.isArray(body.targetIds) || body.targetIds.length === 0) {
+      res.status(400).json({ error: 'name, dashboardTitle, and targetIds are required' });
+      return;
+    }
+    const sch = fleetStore.createSchedule({
+      name: body.name,
+      dashboardTitle: body.dashboardTitle,
+      contentUrl: body.contentUrl || 'https://bi.hotel.internal/boards/custom',
+      dataSourceId: body.dataSourceId || 'api-erp',
+      targetType: body.targetType || 'group',
+      targetIds: body.targetIds,
+      startTime: body.startTime || '08:00',
+      endTime: body.endTime || '18:00',
+      days: Array.isArray(body.days) && body.days.length > 0 ? body.days : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+      refreshIntervalSec: Number(body.refreshIntervalSec) || 60,
+      priority: body.priority || 'normal',
+      active: body.active !== false,
+    });
+    res.json({ ok: true, schedule: sch });
+  });
+
+  app.post('/api/schedules/:id/toggle', requireMenuPermission('dashboard-tv'), (req, res) => {
+    fleetStore.toggleSchedule(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/schedules/:id/push', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const pushedCount = fleetStore.pushSchedule(req.params.id);
+    res.json({ ok: true, pushedCount });
+  });
+
+  app.delete('/api/schedules/:id', requireMenuPermission('dashboard-tv'), (req, res) => {
+    fleetStore.deleteSchedule(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/alerts/:id/acknowledge', requireMenuPermission('dashboard-tv'), (req, res) => {
+    fleetStore.acknowledgeAlert(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/alerts/acknowledge-all', requireMenuPermission('dashboard-tv'), (_req, res) => {
+    fleetStore.acknowledgeAllAlerts();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/integrations', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const body = req.body ?? {};
+    if (!body.name || !body.endpointUrl) {
+      res.status(400).json({ error: 'name and endpointUrl are required' });
+      return;
+    }
+    const ds = fleetStore.createIntegration({
+      name: body.name,
+      provider: body.provider || 'Custom REST API',
+      endpointUrl: body.endpointUrl,
+      method: body.method || 'GET',
+      authHeader: body.authHeader || 'Bearer ••••••••',
+      syncIntervalSec: Number(body.syncIntervalSec) || 60,
+      mappedMetricLabel: body.mappedMetricLabel || 'Primary KPI',
+    });
+    res.json({ ok: true, integration: ds });
+  });
+
+  app.post('/api/integrations/:id/sync', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const ds = fleetStore.syncIntegration(req.params.id, req.body?.payload);
+    if (!ds) {
+      res.status(404).json({ error: 'Integration not found' });
+      return;
+    }
+    res.json({ ok: true, integration: ds });
+  });
+
+  app.post('/api/webhook/kpi-push', (req, res) => {
+    const { integrationId = 'api-erp', payload } = req.body ?? {};
+    const ds = fleetStore.syncIntegration(integrationId, payload, 'External KPI Webhook');
+    if (!ds) {
+      res.status(404).json({ error: 'Target integrationId not found' });
+      return;
+    }
+    res.json({
+      ok: true,
+      message: `Synced payload to dashboards linked with ${ds.name}`,
+      latestPayload: ds.latestPayload,
+    });
+  });
+
+  setInterval(() => {
+    fleetStore.tickTelemetry();
+  }, 4000);
+
+  const httpServer = http.createServer(app);
+
+  attachAstonRemote(app, httpServer, {
+    requireRemoteMiddleware: requireMenuPermission('remote'),
+    checkWsRemoteAuth: verifyRemoteWsAuth,
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ...(process.env.DISABLE_HMR === 'true'
+          ? { hmr: false }
+          : { hmr: { server: httpServer } }),
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Aston Inn Mataram - Dashboard server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

@@ -1,0 +1,3432 @@
+import {
+  FleetStore,
+  isForceLogoutExcludedPackage,
+  type PersistedFleetState,
+} from '../server/fleetStore';
+import type {
+  ActivePlaylistSlide,
+  PublicScreenPayload,
+  SignageEvent,
+  SignageMediaItem,
+  SignageScreen,
+  SignageStatePayload,
+  SignageTransitionType,
+} from '../src/types';
+import type {
+  ApiDataSource,
+  ContentSchedule,
+  InstalledApp,
+  NetworkTelemetry,
+} from '../src/types/fleet';
+import {
+  buildSessionClearCookieHeader,
+  buildSessionSetCookieHeader,
+  FIREBASE_DATABASE_ID,
+  FIREBASE_PROJECT_ID,
+  hashPasscodeWeb,
+  parseCookieHeader,
+  passesCsrfCheck,
+  randomHex,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_MS,
+  signSessionToken,
+  verifyFirebaseIdToken,
+  verifySessionToken,
+} from './auth';
+import type {
+  Env,
+  MenuPermissionKey,
+  ResolvedSessionUser,
+  SessionTokenPayload,
+} from './types';
+
+export const OWNER_ADMIN_EMAIL = 'mataramit@astonhotelsinternational.com';
+const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
+  'signage',
+  'dashboard-tv',
+  'remote',
+  'users',
+];
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const OAUTH_EXCHANGE_TTL_MS = 2 * 60 * 1000;
+
+interface UserAccessRecord {
+  id: string;
+  email: string;
+  displayName: string;
+  avatarUrl?: string;
+  isActive: boolean;
+  isOwner: boolean;
+  permissions: MenuPermissionKey[];
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt?: string;
+}
+
+interface UsersDatabase {
+  users: UserAccessRecord[];
+}
+
+interface SignageDatabase {
+  screens: SignageScreen[];
+  events: SignageEvent[];
+}
+
+interface PersistedHostRecord {
+  deskId: string;
+  deviceName: string;
+  osName: string;
+  passcodeSalt: string;
+  passcodeHashHex: string;
+  autoAccept: boolean;
+  listedInDirectory: boolean;
+  updatedAt: number;
+}
+
+interface ActiveRemoteSession {
+  sessionId: string;
+  hostDeskId: string;
+  viewerDeskId: string;
+  status: 'pending' | 'active';
+  createdAt: number;
+}
+
+interface WsAttachment {
+  deskId: string | null;
+  remoteAuthorized: boolean;
+  deviceName: string;
+  osName: string;
+  passcodeSalt: string;
+  passcodeHashHex: string;
+  autoAccept: boolean;
+  isHosting: boolean;
+  useFixedProfile: boolean;
+  listedInDirectory: boolean;
+  failedAttempts: number;
+  lockedUntil: number;
+  lastSeen: number;
+}
+
+interface OAuthStateEntry {
+  createdAt: number;
+  redirectUri: string;
+}
+
+interface OAuthExchangeEntry {
+  createdAt: number;
+  token: string;
+  email: string;
+  name: string;
+  picture?: string;
+}
+
+const VALID_TRANSITIONS = new Set<SignageTransitionType>([
+  'fade',
+  'slide-left',
+  'slide-up',
+  'zoom',
+  'none',
+]);
+
+function normalizeEmail(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+function isValidEmailFormat(email: string): boolean {
+  return email.length <= 200 && EMAIL_REGEX.test(email);
+}
+
+function sanitizePermissions(raw: unknown): MenuPermissionKey[] {
+  if (!Array.isArray(raw)) return [];
+  const validSet = new Set<MenuPermissionKey>();
+  for (const item of raw) {
+    if (
+      typeof item === 'string' &&
+      (ALL_MENU_PERMISSIONS as string[]).includes(item)
+    ) {
+      validSet.add(item as MenuPermissionKey);
+    }
+  }
+  return ALL_MENU_PERMISSIONS.filter((p) => validSet.has(p));
+}
+
+function createUsersSeed(): UsersDatabase {
+  const now = new Date().toISOString();
+  return {
+    users: [
+      {
+        id: 'usr-owner-aston-it',
+        email: OWNER_ADMIN_EMAIL,
+        displayName: 'Aston Inn Mataram IT',
+        isActive: true,
+        isOwner: true,
+        permissions: [...ALL_MENU_PERMISSIONS],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  };
+}
+
+function createSignageSeed(): SignageDatabase {
+  const now = new Date().toISOString();
+  return {
+    screens: [
+      {
+        id: 'scr-lobi-1',
+        slug: 'lobi-utama-tv-1',
+        propertyName: 'Aston Inn Mataram',
+        location: 'Lobi Utama',
+        screenName: 'TV Lobi Utama 1',
+        isEnabled: true,
+        orientation: 'landscape',
+        fitMode: 'cover',
+        muteVideo: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'scr-lobi-2',
+        slug: 'lobi-utama-tv-2',
+        propertyName: 'Aston Inn Mataram',
+        location: 'Lobi Utama',
+        screenName: 'TV Lobi Utama 2',
+        isEnabled: true,
+        orientation: 'landscape',
+        fitMode: 'cover',
+        muteVideo: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    events: [],
+  };
+}
+
+function sanitizeTransition(val?: string): SignageTransitionType {
+  if (val && VALID_TRANSITIONS.has(val as SignageTransitionType)) {
+    return val as SignageTransitionType;
+  }
+  return 'fade';
+}
+
+function isEventCurrentlyActive(event: SignageEvent, nowMs: number): boolean {
+  if (!event.isActive) return false;
+  if (event.mediaItems.length === 0) return false;
+  if (event.startDate) {
+    const startMs = Date.parse(event.startDate);
+    if (!Number.isNaN(startMs) && nowMs < startMs) return false;
+  }
+  if (event.endDate) {
+    const rawEnd =
+      event.endDate.length === 10 ? `${event.endDate}T23:59:59` : event.endDate;
+    const endMs = Date.parse(rawEnd);
+    if (!Number.isNaN(endMs) && nowMs > endMs) return false;
+  }
+  return true;
+}
+
+function normalizeDeskId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\D/g, '').slice(0, 9);
+}
+
+function randomIntBetween(min: number, max: number): number {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return min + (arr[0] % (max - min + 1));
+}
+
+function escapeHtmlText(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...extraHeaders,
+    },
+  });
+}
+
+function parseValidIpv4Target(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?$/);
+  if (!match) return null;
+  for (let i = 1; i <= 4; i++) {
+    const octet = Number(match[i]);
+    if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null;
+  }
+  const port = match[5] ? Number(match[5]) : 5555;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}.${Number(match[4])}:${port}`;
+}
+
+const KNOWN_CLOUD_RUN_CALLBACKS = [
+  'https://ais-dev-cb4fcvtl6blaf5kzpqn76d-272287348708.asia-east1.run.app/auth/callback',
+  'https://ais-pre-cb4fcvtl6blaf5kzpqn76d-272287348708.asia-east1.run.app/auth/callback',
+];
+
+export class AstonHubDO implements DurableObject {
+  private ctx: DurableObjectState;
+  private env: Env;
+  private initialized = false;
+  private textEncoder = new TextEncoder();
+
+  private fallbackSessionSecret = '';
+  private usersDb: UsersDatabase = createUsersSeed();
+  private signageDb: SignageDatabase = createSignageSeed();
+  private fleetStore!: FleetStore;
+  private persistedHosts = new Map<string, PersistedHostRecord>();
+  private remoteSessions = new Map<string, ActiveRemoteSession>();
+  private oauthStates = new Map<string, OAuthStateEntry>();
+  private oauthExchangeCodes = new Map<string, OAuthExchangeEntry>();
+
+  private fleetSseClients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
+  private signageSseClients = new Map<
+    string,
+    Set<WritableStreamDefaultWriter<Uint8Array>>
+  >();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+
+  private async ensureInitialized(): Promise<void> {
+    if (this.initialized) return;
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if (this.initialized) return;
+
+      let secret = await this.ctx.storage.get<string>('fallbackSessionSecret');
+      if (!secret) {
+        secret = randomHex(32);
+        await this.ctx.storage.put('fallbackSessionSecret', secret);
+      }
+      this.fallbackSessionSecret = secret;
+
+      const storedUsers = await this.ctx.storage.get<UsersDatabase>('usersDb');
+      if (storedUsers && Array.isArray(storedUsers.users)) {
+        this.usersDb = this.ensureOwnerInvariant(storedUsers);
+      } else {
+        this.usersDb = createUsersSeed();
+        await this.ctx.storage.put('usersDb', this.usersDb);
+      }
+
+      const storedSignage =
+        await this.ctx.storage.get<SignageDatabase>('signageDb');
+      if (storedSignage && Array.isArray(storedSignage.screens)) {
+        this.signageDb = {
+          screens: storedSignage.screens,
+          events: Array.isArray(storedSignage.events) ? storedSignage.events : [],
+        };
+      } else {
+        this.signageDb = createSignageSeed();
+        await this.ctx.storage.put('signageDb', this.signageDb);
+      }
+
+      const storedHosts =
+        await this.ctx.storage.get<PersistedHostRecord[]>('persistedHosts');
+      if (Array.isArray(storedHosts)) {
+        for (const rec of storedHosts) {
+          if (rec && typeof rec.deskId === 'string' && rec.deskId.length === 9) {
+            this.persistedHosts.set(rec.deskId, rec);
+          }
+        }
+      }
+
+      const storedSessions =
+        await this.ctx.storage.get<ActiveRemoteSession[]>('remoteSessions');
+      if (Array.isArray(storedSessions)) {
+        const cutoff = Date.now() - 12 * 60 * 60 * 1000;
+        for (const s of storedSessions) {
+          if (s && s.createdAt > cutoff) {
+            this.remoteSessions.set(s.sessionId, s);
+          }
+        }
+      }
+
+      const storedFleet =
+        await this.ctx.storage.get<PersistedFleetState>('fleetState');
+      this.fleetStore = new FleetStore({
+        skipDisk: true,
+        initialState: storedFleet ?? null,
+        onSave: (state) => {
+          void this.ctx.storage.put('fleetState', state);
+        },
+      });
+      this.fleetStore.subscribe((event, payload) => {
+        this.broadcastFleetSse(event, payload);
+      });
+
+      this.initialized = true;
+    });
+  }
+
+  private getSessionSecret(): string {
+    return (this.env.SESSION_SECRET || '').trim() || this.fallbackSessionSecret;
+  }
+
+  // ============================================================================
+  // Users & Firebase Sync Helpers
+  // ============================================================================
+  private saveUsersDb(): void {
+    void this.ctx.storage.put('usersDb', this.usersDb);
+  }
+
+  private ensureOwnerInvariant(db: UsersDatabase): UsersDatabase {
+    const now = new Date().toISOString();
+    let changed = false;
+    const idx = db.users.findIndex(
+      (u) => normalizeEmail(u.email) === OWNER_ADMIN_EMAIL
+    );
+    if (idx === -1) {
+      db.users.unshift({
+        id: 'usr-owner-aston-it',
+        email: OWNER_ADMIN_EMAIL,
+        displayName: 'Aston Inn Mataram IT',
+        isActive: true,
+        isOwner: true,
+        permissions: [...ALL_MENU_PERMISSIONS],
+        createdAt: now,
+        updatedAt: now,
+      });
+      changed = true;
+    } else {
+      const owner = db.users[idx];
+      const perms = new Set<MenuPermissionKey>(owner.permissions);
+      if (!perms.has('users')) {
+        perms.add('users');
+        changed = true;
+      }
+      if (!owner.isOwner || !owner.isActive) {
+        changed = true;
+      }
+      if (changed) {
+        db.users[idx] = {
+          ...owner,
+          email: OWNER_ADMIN_EMAIL,
+          isOwner: true,
+          isActive: true,
+          permissions: ALL_MENU_PERMISSIONS.filter((p) => perms.has(p)),
+        };
+      }
+    }
+    if (changed) {
+      void this.ctx.storage.put('usersDb', db);
+    }
+    return db;
+  }
+
+  private findUserByEmail(email: string): UserAccessRecord | null {
+    const target = normalizeEmail(email);
+    if (!target) return null;
+    return (
+      this.usersDb.users.find((u) => normalizeEmail(u.email) === target) ?? null
+    );
+  }
+
+  private upsertUser(input: {
+    email: string;
+    displayName: string;
+    permissions: MenuPermissionKey[];
+    isActive: boolean;
+  }): UserAccessRecord {
+    const email = normalizeEmail(input.email);
+    if (!isValidEmailFormat(email)) {
+      throw new Error('Format alamat email Google tidak valid.');
+    }
+    const now = new Date().toISOString();
+    const isOwner = email === OWNER_ADMIN_EMAIL;
+    const cleanPerms = sanitizePermissions(input.permissions);
+    if (isOwner && !cleanPerms.includes('users')) {
+      cleanPerms.push('users');
+    }
+
+    const existingIdx = this.usersDb.users.findIndex(
+      (u) => normalizeEmail(u.email) === email
+    );
+    if (existingIdx !== -1) {
+      const existing = this.usersDb.users[existingIdx];
+      const updated: UserAccessRecord = {
+        ...existing,
+        email,
+        displayName:
+          input.displayName.trim().slice(0, 100) || existing.displayName,
+        isOwner,
+        isActive: isOwner ? true : Boolean(input.isActive),
+        permissions: cleanPerms,
+        updatedAt: now,
+      };
+      this.usersDb.users[existingIdx] = updated;
+      this.saveUsersDb();
+      return updated;
+    }
+
+    const created: UserAccessRecord = {
+      id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+      email,
+      displayName: input.displayName.trim().slice(0, 100) || email.split('@')[0],
+      isActive: isOwner ? true : Boolean(input.isActive),
+      isOwner,
+      permissions: cleanPerms,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.usersDb.users.push(created);
+    this.saveUsersDb();
+    return created;
+  }
+
+  private updateUser(
+    id: string,
+    patch: {
+      displayName?: string;
+      permissions?: MenuPermissionKey[];
+      isActive?: boolean;
+    }
+  ): UserAccessRecord | null {
+    const targetEmail = normalizeEmail(id);
+    const idx = this.usersDb.users.findIndex(
+      (u) => u.id === id || normalizeEmail(u.email) === targetEmail
+    );
+    if (idx === -1) return null;
+
+    const existing = this.usersDb.users[idx];
+    const isOwner =
+      existing.isOwner || normalizeEmail(existing.email) === OWNER_ADMIN_EMAIL;
+    const nextPermissions =
+      patch.permissions !== undefined
+        ? sanitizePermissions(patch.permissions)
+        : existing.permissions;
+    if (isOwner && !nextPermissions.includes('users')) {
+      nextPermissions.push('users');
+    }
+
+    const updated: UserAccessRecord = {
+      ...existing,
+      displayName:
+        patch.displayName !== undefined
+          ? patch.displayName.trim().slice(0, 100) || existing.displayName
+          : existing.displayName,
+      permissions: nextPermissions,
+      isOwner,
+      isActive: isOwner
+        ? true
+        : patch.isActive !== undefined
+          ? Boolean(patch.isActive)
+          : existing.isActive,
+      updatedAt: new Date().toISOString(),
+    };
+    this.usersDb.users[idx] = updated;
+    this.saveUsersDb();
+    return updated;
+  }
+
+  private recordUserLogin(
+    email: string,
+    profile: { name?: string; picture?: string }
+  ): UserAccessRecord | null {
+    const cleanEmail = normalizeEmail(email);
+    const idx = this.usersDb.users.findIndex(
+      (u) => normalizeEmail(u.email) === cleanEmail
+    );
+    if (idx === -1) return null;
+
+    const existing = this.usersDb.users[idx];
+    const now = new Date().toISOString();
+    const updated: UserAccessRecord = {
+      ...existing,
+      avatarUrl: profile.picture || existing.avatarUrl,
+      displayName:
+        existing.displayName === existing.email.split('@')[0] && profile.name
+          ? profile.name.slice(0, 100)
+          : existing.displayName,
+      lastLoginAt: now,
+      updatedAt: now,
+    };
+    this.usersDb.users[idx] = updated;
+    this.saveUsersDb();
+    return updated;
+  }
+
+  private deleteUser(id: string): boolean {
+    const targetEmail = normalizeEmail(id);
+    const idx = this.usersDb.users.findIndex(
+      (u) => u.id === id || normalizeEmail(u.email) === targetEmail
+    );
+    if (idx === -1) return false;
+    const target = this.usersDb.users[idx];
+    if (
+      target.isOwner ||
+      normalizeEmail(target.email) === OWNER_ADMIN_EMAIL
+    ) {
+      throw new Error('Akun admin utama tidak dapat dihapus.');
+    }
+    this.usersDb.users.splice(idx, 1);
+    this.saveUsersDb();
+    return true;
+  }
+
+  private deleteUserByEmail(email: string): boolean {
+    const target = normalizeEmail(email);
+    if (!target || target === OWNER_ADMIN_EMAIL) return false;
+    const idx = this.usersDb.users.findIndex(
+      (u) => normalizeEmail(u.email) === target
+    );
+    if (idx === -1) return false;
+    if (this.usersDb.users[idx].isOwner) return false;
+    this.usersDb.users.splice(idx, 1);
+    this.saveUsersDb();
+    return true;
+  }
+
+  private async syncUserAccessFromFirestore(
+    email: string,
+    idToken: string,
+    profile: { name?: string; picture?: string }
+  ): Promise<void> {
+    const cleanEmail = normalizeEmail(email);
+    if (
+      !cleanEmail ||
+      !FIREBASE_PROJECT_ID ||
+      FIREBASE_PROJECT_ID === 'remixed-project-id' ||
+      !idToken
+    ) {
+      return;
+    }
+
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(
+      FIREBASE_DATABASE_ID
+    )}/documents/userAccess/${encodeURIComponent(cleanEmail)}`;
+
+    try {
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${idToken}` },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.status === 404) {
+        if (cleanEmail === OWNER_ADMIN_EMAIL) {
+          this.recordUserLogin(cleanEmail, profile);
+        } else {
+          this.deleteUserByEmail(cleanEmail);
+        }
+        return;
+      }
+      if (!res.ok) return;
+
+      const docJson = (await res.json()) as {
+        fields?: Record<
+          string,
+          {
+            stringValue?: string;
+            booleanValue?: boolean;
+            arrayValue?: { values?: Array<{ stringValue?: string }> };
+          }
+        >;
+      };
+      const fields = docJson.fields ?? {};
+      const displayName =
+        typeof fields.displayName?.stringValue === 'string' &&
+        fields.displayName.stringValue.trim()
+          ? fields.displayName.stringValue.trim()
+          : profile.name || cleanEmail.split('@')[0];
+      const isActive = Boolean(fields.isActive?.booleanValue);
+      const rawPerms =
+        fields.permissions?.arrayValue?.values
+          ?.map((v) => v.stringValue)
+          .filter((v): v is string => typeof v === 'string') ?? [];
+      const permissions = sanitizePermissions(rawPerms);
+
+      this.upsertUser({
+        email: cleanEmail,
+        displayName,
+        permissions,
+        isActive,
+      });
+      this.recordUserLogin(cleanEmail, {
+        name: profile.name || displayName,
+        picture:
+          typeof fields.avatarUrl?.stringValue === 'string' &&
+          fields.avatarUrl.stringValue
+            ? fields.avatarUrl.stringValue
+            : profile.picture,
+      });
+    } catch {
+      // Fall back gracefully to DO-cached user permissions
+    }
+  }
+
+  private resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
+    const dbUser = this.findUserByEmail(payload.email);
+    if (!dbUser) {
+      return {
+        email: payload.email,
+        name: payload.name,
+        picture: payload.picture,
+        isRegistered: false,
+        isActive: false,
+        isOwner: false,
+        permissions: [],
+      };
+    }
+    return {
+      email: dbUser.email,
+      name: dbUser.displayName || payload.name,
+      picture: dbUser.avatarUrl || payload.picture,
+      isRegistered: true,
+      isActive: dbUser.isActive,
+      isOwner: dbUser.isOwner,
+      permissions: dbUser.isActive ? dbUser.permissions : [],
+    };
+  }
+
+  private async extractSessionAuth(request: Request): Promise<{
+    payload: SessionTokenPayload | null;
+    viaCookie: boolean;
+  }> {
+    const secret = this.getSessionSecret();
+    const authHeader = request.headers.get('authorization');
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      const verified = await verifySessionToken(token, secret);
+      if (verified) {
+        return { payload: verified, viaCookie: false };
+      }
+      if (token.split('.').length === 3) {
+        const claims = await verifyFirebaseIdToken(token);
+        if (claims && claims.emailVerified) {
+          const displayName =
+            claims.name?.trim() || claims.email.split('@')[0];
+          await this.syncUserAccessFromFirestore(claims.email, token, {
+            name: displayName,
+            picture: claims.picture,
+          });
+          return {
+            payload: {
+              email: claims.email,
+              name: displayName,
+              picture: claims.picture,
+              exp: Date.now() + SESSION_TTL_MS,
+            },
+            viaCookie: false,
+          };
+        }
+      }
+    }
+
+    const cookies = parseCookieHeader(request.headers.get('cookie'));
+    const cookieToken = cookies[SESSION_COOKIE_NAME];
+    if (cookieToken) {
+      const verified = await verifySessionToken(cookieToken, secret);
+      if (verified) {
+        return { payload: verified, viaCookie: true };
+      }
+    }
+    return { payload: null, viaCookie: false };
+  }
+
+  private async requireMenuPermission(
+    request: Request,
+    permission: MenuPermissionKey
+  ): Promise<{ user?: ResolvedSessionUser; errorResponse?: Response }> {
+    const { payload, viaCookie } = await this.extractSessionAuth(request);
+    if (!payload) {
+      return {
+        errorResponse: jsonResponse(
+          { error: 'Silakan login dengan Google terlebih dahulu.' },
+          401
+        ),
+      };
+    }
+    if (viaCookie && !passesCsrfCheck(request)) {
+      return {
+        errorResponse: jsonResponse(
+          { error: 'Validasi keamanan permintaan gagal.' },
+          403
+        ),
+      };
+    }
+    const user = this.resolveSessionUser(payload);
+    if (!user.isRegistered || !user.isActive) {
+      return {
+        errorResponse: jsonResponse(
+          {
+            error:
+              'Akun Google Anda belum terdaftar atau sedang dinonaktifkan oleh admin.',
+          },
+          403
+        ),
+      };
+    }
+    if (!user.permissions.includes(permission)) {
+      return {
+        errorResponse: jsonResponse(
+          {
+            error: `Anda tidak memiliki izin akses untuk menu ${permission}.`,
+          },
+          403
+        ),
+      };
+    }
+    return { user };
+  }
+
+  private isGoogleOAuthConfigured(): boolean {
+    const clientId = (this.env.GOOGLE_CLIENT_ID || '').trim();
+    const clientSecret = (this.env.GOOGLE_CLIENT_SECRET || '').trim();
+    return Boolean(
+      clientId &&
+        clientSecret &&
+        clientId !== 'MY_GOOGLE_CLIENT_ID' &&
+        clientSecret !== 'MY_GOOGLE_CLIENT_SECRET'
+    );
+  }
+
+  private resolveRequestOrigin(request: Request): string {
+    const envUrl = (this.env.APP_URL || '').trim();
+    if (envUrl && envUrl !== 'MY_APP_URL') {
+      try {
+        const parsed = new URL(envUrl);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.origin;
+        }
+      } catch {
+        // Fall through
+      }
+    }
+    const reqUrl = new URL(request.url);
+    const host =
+      request.headers.get('x-forwarded-host')?.split(',')[0].trim() ||
+      request.headers.get('host') ||
+      reqUrl.host;
+    const proto =
+      host.startsWith('localhost') || host.startsWith('127.0.0.1')
+        ? reqUrl.protocol.replace(':', '')
+        : 'https';
+    return `${proto}://${host}`;
+  }
+
+  private getCallbackUrls(request: Request): string[] {
+    const current = `${this.resolveRequestOrigin(request)}/auth/callback`;
+    return Array.from(new Set([current, ...KNOWN_CLOUD_RUN_CALLBACKS]));
+  }
+
+  private cleanupOAuthMaps(): void {
+    const now = Date.now();
+    for (const [k, v] of this.oauthStates.entries()) {
+      if (now - v.createdAt > OAUTH_STATE_TTL_MS) this.oauthStates.delete(k);
+    }
+    for (const [k, v] of this.oauthExchangeCodes.entries()) {
+      if (now - v.createdAt > OAUTH_EXCHANGE_TTL_MS) {
+        this.oauthExchangeCodes.delete(k);
+      }
+    }
+  }
+
+  // ============================================================================
+  // Signage State & SSE Helpers
+  // ============================================================================
+  private saveSignageDb(): void {
+    void this.ctx.storage.put('signageDb', this.signageDb);
+  }
+
+  private getConnectedScreenSlugs(): string[] {
+    const active: string[] = [];
+    for (const [channel, clients] of this.signageSseClients.entries()) {
+      if (channel !== '__admin__' && clients.size > 0) {
+        active.push(channel);
+      }
+    }
+    return active;
+  }
+
+  private getSignageState(): SignageStatePayload {
+    return {
+      screens: this.signageDb.screens,
+      events: this.signageDb.events,
+      connectedScreenSlugs: this.getConnectedScreenSlugs(),
+    };
+  }
+
+  private getPublicScreenPayload(slug: string): PublicScreenPayload {
+    const screen = this.signageDb.screens.find((s) => s.slug === slug) || null;
+    const nowIso = new Date().toISOString();
+    if (!screen || !screen.isEnabled) {
+      return { screen, slides: [], serverTime: nowIso };
+    }
+    const nowMs = Date.now();
+    const activeEvents = this.signageDb.events.filter(
+      (ev) => ev.screenIds.includes(screen.id) && isEventCurrentlyActive(ev, nowMs)
+    );
+    const slides: ActivePlaylistSlide[] = [];
+    for (const ev of activeEvents) {
+      for (const media of ev.mediaItems) {
+        slides.push({
+          id: `${ev.id}-${media.id}`,
+          eventId: ev.id,
+          eventTitle: ev.title,
+          type: media.type,
+          url: media.url,
+          durationSeconds: Math.max(2, Number(ev.durationSeconds) || 8),
+          transitionType: ev.transitionType || 'fade',
+        });
+      }
+    }
+    return { screen, slides, serverTime: nowIso };
+  }
+
+  private writeSseToSet(
+    clients: Set<WritableStreamDefaultWriter<Uint8Array>>,
+    eventName: string,
+    data: unknown
+  ): void {
+    const chunk = this.textEncoder.encode(
+      `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`
+    );
+    for (const writer of Array.from(clients)) {
+      writer.write(chunk).catch(() => {
+        clients.delete(writer);
+      });
+    }
+  }
+
+  private broadcastSignageAdminState(): void {
+    const clients = this.signageSseClients.get('__admin__');
+    if (!clients || clients.size === 0) return;
+    this.writeSseToSet(clients, 'state', this.getSignageState());
+  }
+
+  private broadcastSignageUpdates(): void {
+    for (const [channel, clients] of this.signageSseClients.entries()) {
+      if (clients.size === 0) continue;
+      if (channel === '__admin__') {
+        this.writeSseToSet(clients, 'state', this.getSignageState());
+      } else {
+        this.writeSseToSet(
+          clients,
+          'playlist',
+          this.getPublicScreenPayload(channel)
+        );
+      }
+    }
+  }
+
+  private async safeDeleteUnreferencedUploads(urlsToCheck: string[]): Promise<void> {
+    if (!this.env.SIGNAGE_BUCKET || urlsToCheck.length === 0) return;
+    const stillUsed = new Set<string>();
+    for (const ev of this.signageDb.events) {
+      for (const item of ev.mediaItems) {
+        stillUsed.add(item.url);
+      }
+    }
+    for (const url of urlsToCheck) {
+      if (stillUsed.has(url) || !url.startsWith('/uploads/')) continue;
+      const filename = url.slice('/uploads/'.length).split('?')[0];
+      if (!filename || filename.includes('/') || filename.includes('..')) continue;
+      try {
+        await this.env.SIGNAGE_BUCKET.delete(filename);
+      } catch {
+        // Ignore R2 delete error
+      }
+    }
+  }
+
+  // ============================================================================
+  // Fleet Telemetry Helpers
+  // ============================================================================
+  private sweepStaleRealTvs(): void {
+    const snap = this.fleetStore.getSnapshot();
+    const now = Date.now();
+    const hasStaleReal = snap.devices.some(
+      (d) =>
+        d.connectionMode === 'real' &&
+        d.network.connected &&
+        now - new Date(d.lastHeartbeat).getTime() > 35_000
+    );
+    if (hasStaleReal) {
+      this.fleetStore.tickTelemetry();
+    }
+  }
+
+  private broadcastFleetSse(event: string, payload: unknown): void {
+    if (this.fleetSseClients.size === 0) return;
+    this.writeSseToSet(this.fleetSseClients, event, payload);
+  }
+
+  // ============================================================================
+  // Remote PC WebSocket Hibernation & Signaling Helpers
+  // ============================================================================
+  private getAttachment(ws: WebSocket): WsAttachment {
+    const data = ws.deserializeAttachment() as WsAttachment | null;
+    return (
+      data ?? {
+        deskId: null,
+        remoteAuthorized: false,
+        deviceName: 'Web Client',
+        osName: 'Web',
+        passcodeSalt: '',
+        passcodeHashHex: '',
+        autoAccept: false,
+        isHosting: false,
+        useFixedProfile: false,
+        listedInDirectory: false,
+        failedAttempts: 0,
+        lockedUntil: 0,
+        lastSeen: Date.now(),
+      }
+    );
+  }
+
+  private setAttachment(ws: WebSocket, att: WsAttachment): void {
+    ws.serializeAttachment(att);
+  }
+
+  private sendWsJson(ws: WebSocket, payload: Record<string, unknown>): void {
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      // Ignore closed socket
+    }
+  }
+
+  private findSocketByDeskId(
+    deskId: string,
+    excludeWs?: WebSocket
+  ): { ws: WebSocket; att: WsAttachment } | null {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (excludeWs && ws === excludeWs) continue;
+      const att = this.getAttachment(ws);
+      if (att.deskId === deskId) {
+        return { ws, att };
+      }
+    }
+    return null;
+  }
+
+  private generateUniqueDeskId(): string {
+    const activeIds = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const id = this.getAttachment(ws).deskId;
+      if (id) activeIds.add(id);
+    }
+    for (let i = 0; i < 30; i++) {
+      const candidate = String(randomIntBetween(100000000, 999999999));
+      if (!activeIds.has(candidate) && !this.persistedHosts.has(candidate)) {
+        return candidate;
+      }
+    }
+    return String(randomIntBetween(100000000, 999999999));
+  }
+
+  private savePersistedHosts(): void {
+    void this.ctx.storage.put(
+      'persistedHosts',
+      Array.from(this.persistedHosts.values())
+    );
+  }
+
+  private saveRemoteSessions(): void {
+    void this.ctx.storage.put(
+      'remoteSessions',
+      Array.from(this.remoteSessions.values())
+    );
+  }
+
+  private buildDirectorySnapshot() {
+    const entries = new Map<
+      string,
+      {
+        deskId: string;
+        deviceName: string;
+        osName: string;
+        online: boolean;
+        isHosting: boolean;
+        autoAccept: boolean;
+        lastSeen: number;
+      }
+    >();
+
+    for (const rec of this.persistedHosts.values()) {
+      if (!rec.listedInDirectory) continue;
+      entries.set(rec.deskId, {
+        deskId: rec.deskId,
+        deviceName: rec.deviceName,
+        osName: rec.osName,
+        online: false,
+        isHosting: false,
+        autoAccept: rec.autoAccept,
+        lastSeen: rec.updatedAt,
+      });
+    }
+
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.getAttachment(ws);
+      if (!att.deskId || !att.listedInDirectory) continue;
+      entries.set(att.deskId, {
+        deskId: att.deskId,
+        deviceName: att.deviceName,
+        osName: att.osName,
+        online: true,
+        isHosting: att.isHosting,
+        autoAccept: att.autoAccept,
+        lastSeen: att.lastSeen,
+      });
+    }
+
+    return Array.from(entries.values()).sort((a, b) => {
+      if (a.isHosting !== b.isHosting) return a.isHosting ? -1 : 1;
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.deviceName.localeCompare(b.deviceName);
+    });
+  }
+
+  private broadcastDirectoryToAuthorized(): void {
+    const snapshot = this.buildDirectorySnapshot();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.getAttachment(ws);
+      if (att.remoteAuthorized) {
+        this.sendWsJson(ws, { type: 'directory-list', devices: snapshot });
+      }
+    }
+  }
+
+  private async checkWsTokenAuthorized(rawToken: string): Promise<boolean> {
+    if (!rawToken) return false;
+    const secret = this.getSessionSecret();
+    const hmac = await verifySessionToken(rawToken, secret);
+    if (hmac) {
+      const user = this.resolveSessionUser(hmac);
+      return Boolean(
+        user.isRegistered && user.isActive && user.permissions.includes('remote')
+      );
+    }
+    if (rawToken.split('.').length === 3) {
+      const claims = await verifyFirebaseIdToken(rawToken);
+      if (claims && claims.emailVerified) {
+        await this.syncUserAccessFromFirestore(claims.email, rawToken, {
+          name: claims.name,
+          picture: claims.picture,
+        });
+        const user = this.resolveSessionUser({
+          email: claims.email,
+          name: claims.name || claims.email,
+          exp: Date.now() + SESSION_TTL_MS,
+        });
+        return Boolean(
+          user.isRegistered &&
+            user.isActive &&
+            user.permissions.includes('remote')
+        );
+      }
+    }
+    return false;
+  }
+
+  private terminateRemoteSession(
+    sessionId: string,
+    reason: string,
+    initiatorDeskId?: string
+  ): void {
+    const session = this.remoteSessions.get(sessionId);
+    if (!session) return;
+    this.remoteSessions.delete(sessionId);
+    this.saveRemoteSessions();
+
+    if (session.hostDeskId !== initiatorDeskId) {
+      const host = this.findSocketByDeskId(session.hostDeskId);
+      if (host) {
+        this.sendWsJson(host.ws, {
+          type: 'session-ended',
+          sessionId,
+          reason,
+        });
+      }
+    }
+    if (session.viewerDeskId !== initiatorDeskId) {
+      const viewer = this.findSocketByDeskId(session.viewerDeskId);
+      if (viewer) {
+        this.sendWsJson(viewer.ws, {
+          type: 'session-ended',
+          sessionId,
+          reason,
+        });
+      }
+    }
+  }
+
+  async webSocketMessage(
+    ws: WebSocket,
+    raw: string | ArrayBuffer
+  ): Promise<void> {
+    await this.ensureInitialized();
+    const text =
+      typeof raw === 'string'
+        ? raw
+        : new TextDecoder().decode(new Uint8Array(raw));
+
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      this.sendWsJson(ws, {
+        type: 'error',
+        message: 'Format pesan sinyal tidak valid.',
+      });
+      return;
+    }
+
+    const type = typeof msg.type === 'string' ? msg.type : '';
+    const att = this.getAttachment(ws);
+
+    if (type === 'ping') {
+      if (att.deskId) {
+        att.lastSeen = Date.now();
+        this.setAttachment(ws, att);
+      }
+      this.sendWsJson(ws, { type: 'pong' });
+      return;
+    }
+
+    if (type === 'auth') {
+      const token = typeof msg.token === 'string' ? msg.token.trim() : '';
+      if (token) {
+        att.remoteAuthorized = await this.checkWsTokenAuthorized(token);
+        this.setAttachment(ws, att);
+      }
+      if (att.remoteAuthorized) {
+        this.sendWsJson(ws, {
+          type: 'directory-list',
+          devices: this.buildDirectorySnapshot(),
+        });
+      }
+      return;
+    }
+
+    if (type === 'register') {
+      const requestedId = normalizeDeskId(msg.deskId);
+      const deviceName =
+        typeof msg.deviceName === 'string' && msg.deviceName.trim()
+          ? msg.deviceName.trim().slice(0, 48)
+          : 'Komputer Desktop';
+      const osName =
+        typeof msg.osName === 'string' && msg.osName.trim()
+          ? msg.osName.trim().slice(0, 32)
+          : 'Web Client';
+      const passcode =
+        typeof msg.passcode === 'string' ? msg.passcode.trim() : '';
+      const autoAccept = Boolean(msg.autoAccept);
+      const isHosting = Boolean(msg.isHosting);
+      const useFixedProfile = Boolean(msg.useFixedProfile);
+      const listedInDirectory = Boolean(msg.listedInDirectory);
+
+      if (passcode.length < 4 || passcode.length > 32) {
+        this.sendWsJson(ws, {
+          type: 'error',
+          message: 'Kata sandi sesi harus 4-32 karakter.',
+        });
+        return;
+      }
+
+      const prevDeskId = att.deskId;
+      let assignedId = requestedId;
+      const activeOwner = assignedId
+        ? this.findSocketByDeskId(assignedId, ws)
+        : null;
+      const persistedOwner = assignedId
+        ? this.persistedHosts.get(assignedId)
+        : undefined;
+
+      if (!assignedId || assignedId.length !== 9) {
+        assignedId = this.generateUniqueDeskId();
+      } else if (activeOwner) {
+        assignedId = this.generateUniqueDeskId();
+      } else if (persistedOwner && prevDeskId !== assignedId) {
+        const expectedHash = await hashPasscodeWeb(
+          passcode,
+          persistedOwner.passcodeSalt
+        );
+        if (expectedHash !== persistedOwner.passcodeHashHex) {
+          this.sendWsJson(ws, {
+            type: 'fixed-id-claim-failed',
+            message: 'Kata sandi tetap tidak cocok untuk ID ini.',
+          });
+          assignedId = this.generateUniqueDeskId();
+        }
+      }
+
+      const salt = randomHex(16);
+      const hashHex = await hashPasscodeWeb(passcode, salt);
+
+      att.deskId = assignedId;
+      att.deviceName = deviceName;
+      att.osName = osName;
+      att.passcodeSalt = salt;
+      att.passcodeHashHex = hashHex;
+      att.autoAccept = autoAccept;
+      att.isHosting = isHosting;
+      att.useFixedProfile = useFixedProfile;
+      att.listedInDirectory = listedInDirectory;
+      att.failedAttempts = 0;
+      att.lockedUntil = 0;
+      att.lastSeen = Date.now();
+      this.setAttachment(ws, att);
+
+      if (useFixedProfile) {
+        this.persistedHosts.set(assignedId, {
+          deskId: assignedId,
+          deviceName,
+          osName,
+          passcodeSalt: salt,
+          passcodeHashHex: hashHex,
+          autoAccept,
+          listedInDirectory,
+          updatedAt: Date.now(),
+        });
+        this.savePersistedHosts();
+      }
+
+      this.sendWsJson(ws, {
+        type: 'registered',
+        deskId: assignedId,
+        deviceName,
+        osName,
+        isHosting,
+        autoAccept,
+        useFixedProfile,
+        listedInDirectory,
+      });
+      this.broadcastDirectoryToAuthorized();
+      return;
+    }
+
+    if (!att.deskId) {
+      this.sendWsJson(ws, {
+        type: 'error',
+        message: 'Perangkat belum terdaftar.',
+      });
+      return;
+    }
+    att.lastSeen = Date.now();
+
+    if (type === 'update-host-state') {
+      if (typeof msg.isHosting === 'boolean') att.isHosting = msg.isHosting;
+      if (typeof msg.autoAccept === 'boolean') att.autoAccept = msg.autoAccept;
+      if (typeof msg.useFixedProfile === 'boolean') {
+        att.useFixedProfile = msg.useFixedProfile;
+      }
+      if (typeof msg.listedInDirectory === 'boolean') {
+        att.listedInDirectory = msg.listedInDirectory;
+      }
+      if (typeof msg.deviceName === 'string' && msg.deviceName.trim()) {
+        att.deviceName = msg.deviceName.trim().slice(0, 48);
+      }
+      if (
+        typeof msg.passcode === 'string' &&
+        msg.passcode.trim().length >= 4 &&
+        msg.passcode.trim().length <= 32
+      ) {
+        const salt = randomHex(16);
+        att.passcodeSalt = salt;
+        att.passcodeHashHex = await hashPasscodeWeb(msg.passcode.trim(), salt);
+      }
+      this.setAttachment(ws, att);
+
+      if (att.useFixedProfile) {
+        this.persistedHosts.set(att.deskId, {
+          deskId: att.deskId,
+          deviceName: att.deviceName,
+          osName: att.osName,
+          passcodeSalt: att.passcodeSalt,
+          passcodeHashHex: att.passcodeHashHex,
+          autoAccept: att.autoAccept,
+          listedInDirectory: att.listedInDirectory,
+          updatedAt: Date.now(),
+        });
+        this.savePersistedHosts();
+      } else if (this.persistedHosts.has(att.deskId)) {
+        this.persistedHosts.delete(att.deskId);
+        this.savePersistedHosts();
+      }
+
+      this.sendWsJson(ws, {
+        type: 'host-state-updated',
+        deskId: att.deskId,
+        isHosting: att.isHosting,
+        autoAccept: att.autoAccept,
+        deviceName: att.deviceName,
+        useFixedProfile: att.useFixedProfile,
+        listedInDirectory: att.listedInDirectory,
+      });
+      this.broadcastDirectoryToAuthorized();
+      return;
+    }
+
+    this.setAttachment(ws, att);
+
+    if (type === 'list-directory') {
+      if (!att.remoteAuthorized) {
+        this.sendWsJson(ws, { type: 'directory-list', devices: [] });
+        return;
+      }
+      this.sendWsJson(ws, {
+        type: 'directory-list',
+        devices: this.buildDirectorySnapshot(),
+      });
+      return;
+    }
+
+    if (type === 'lookup-peer') {
+      if (!att.remoteAuthorized) {
+        this.sendWsJson(ws, {
+          type: 'peer-status',
+          targetDeskId: '',
+          online: false,
+          isHosting: false,
+          deviceName: null,
+          osName: null,
+        });
+        return;
+      }
+      const targetId = normalizeDeskId(msg.targetDeskId);
+      const target = targetId ? this.findSocketByDeskId(targetId) : null;
+      const persisted = targetId ? this.persistedHosts.get(targetId) : undefined;
+      this.sendWsJson(ws, {
+        type: 'peer-status',
+        targetDeskId: targetId,
+        online: Boolean(target),
+        isHosting: Boolean(target?.att.isHosting),
+        deviceName: target?.att.deviceName ?? persisted?.deviceName ?? null,
+        osName: target?.att.osName ?? persisted?.osName ?? null,
+      });
+      return;
+    }
+
+    if (type === 'connect-request') {
+      if (!att.remoteAuthorized) {
+        this.sendWsJson(ws, {
+          type: 'connect-rejected',
+          reason: 'Akses remote memerlukan login dengan izin menu Remote.',
+        });
+        return;
+      }
+      const targetId = normalizeDeskId(msg.targetDeskId);
+      const passcode =
+        typeof msg.passcode === 'string' ? msg.passcode.trim() : '';
+      if (!targetId || targetId === att.deskId) {
+        this.sendWsJson(ws, {
+          type: 'connect-rejected',
+          reason: 'ID tujuan tidak valid.',
+        });
+        return;
+      }
+      const target = this.findSocketByDeskId(targetId);
+      if (!target) {
+        this.sendWsJson(ws, {
+          type: 'connect-rejected',
+          reason: 'Perangkat tujuan sedang offline.',
+        });
+        return;
+      }
+      if (!target.att.isHosting) {
+        this.sendWsJson(ws, {
+          type: 'connect-rejected',
+          reason: 'Perangkat tujuan belum membagikan layar.',
+        });
+        return;
+      }
+      const now = Date.now();
+      if (target.att.lockedUntil > now) {
+        this.sendWsJson(ws, {
+          type: 'connect-rejected',
+          reason: 'Terlalu banyak percobaan gagal.',
+        });
+        return;
+      }
+      const candidateHash = passcode
+        ? await hashPasscodeWeb(passcode, target.att.passcodeSalt)
+        : '';
+      if (!passcode || candidateHash !== target.att.passcodeHashHex) {
+        target.att.failedAttempts += 1;
+        if (target.att.failedAttempts >= 5) {
+          target.att.lockedUntil = now + 30000;
+          target.att.failedAttempts = 0;
+        }
+        this.setAttachment(target.ws, target.att);
+        this.sendWsJson(ws, {
+          type: 'connect-rejected',
+          reason: 'Kata sandi tidak cocok.',
+        });
+        return;
+      }
+      target.att.failedAttempts = 0;
+      this.setAttachment(target.ws, target.att);
+
+      const sessionId = crypto.randomUUID();
+      this.remoteSessions.set(sessionId, {
+        sessionId,
+        hostDeskId: targetId,
+        viewerDeskId: att.deskId,
+        status: 'pending',
+        createdAt: now,
+      });
+      this.saveRemoteSessions();
+
+      this.sendWsJson(ws, {
+        type: 'connect-pending',
+        sessionId,
+        hostDeskId: targetId,
+        hostName: target.att.deviceName,
+        hostOs: target.att.osName,
+      });
+      this.sendWsJson(target.ws, {
+        type: 'incoming-connection',
+        sessionId,
+        viewerDeskId: att.deskId,
+        viewerName: att.deviceName || 'Pengendali',
+        viewerOs: att.osName || 'Web',
+        viewerPublicKeyJwk: msg.publicKeyJwk ?? null,
+        autoAccept: target.att.autoAccept,
+      });
+      return;
+    }
+
+    if (type === 'connect-response') {
+      const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : '';
+      const session = this.remoteSessions.get(sessionId);
+      if (!session || session.hostDeskId !== att.deskId) return;
+      const viewer = this.findSocketByDeskId(session.viewerDeskId);
+      if (!msg.accepted) {
+        this.remoteSessions.delete(sessionId);
+        this.saveRemoteSessions();
+        if (viewer) {
+          this.sendWsJson(viewer.ws, {
+            type: 'connect-rejected',
+            sessionId,
+            reason: 'Koneksi ditolak.',
+          });
+        }
+        return;
+      }
+      session.status = 'active';
+      this.saveRemoteSessions();
+      if (viewer) {
+        this.sendWsJson(viewer.ws, {
+          type: 'connect-accepted',
+          sessionId,
+          hostDeskId: session.hostDeskId,
+          hostName: att.deviceName || 'Host',
+          hostOs: att.osName || 'Desktop',
+          hostPublicKeyJwk: msg.publicKeyJwk ?? null,
+        });
+      }
+      return;
+    }
+
+    if (type === 'rtc-signal' || type === 'relay-packet') {
+      const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : '';
+      const session = this.remoteSessions.get(sessionId);
+      if (!session || session.status !== 'active') return;
+      if (
+        att.deskId !== session.hostDeskId &&
+        att.deskId !== session.viewerDeskId
+      ) {
+        return;
+      }
+      const recipientId =
+        att.deskId === session.hostDeskId
+          ? session.viewerDeskId
+          : session.hostDeskId;
+      const recipient = this.findSocketByDeskId(recipientId);
+      if (!recipient) return;
+      if (type === 'rtc-signal') {
+        this.sendWsJson(recipient.ws, {
+          type: 'rtc-signal',
+          sessionId,
+          signalType: msg.signalType,
+          data: msg.data,
+        });
+      } else {
+        this.sendWsJson(recipient.ws, {
+          type: 'relay-packet',
+          sessionId,
+          payload: msg.payload,
+        });
+      }
+      return;
+    }
+
+    if (type === 'end-session') {
+      const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : '';
+      const session = this.remoteSessions.get(sessionId);
+      if (
+        !session ||
+        (att.deskId !== session.hostDeskId &&
+          att.deskId !== session.viewerDeskId)
+      ) {
+        return;
+      }
+      this.terminateRemoteSession(sessionId, 'Sesi diakhiri.', att.deskId);
+    }
+  }
+
+  private handleWsDisconnect(ws: WebSocket): void {
+    const att = this.getAttachment(ws);
+    if (!att.deskId) return;
+    const deskId = att.deskId;
+
+    for (const [sessionId, session] of this.remoteSessions.entries()) {
+      if (session.hostDeskId === deskId || session.viewerDeskId === deskId) {
+        this.terminateRemoteSession(sessionId, 'Koneksi terputus.', deskId);
+      }
+    }
+    this.broadcastDirectoryToAuthorized();
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    await this.ensureInitialized();
+    this.handleWsDisconnect(ws);
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.ensureInitialized();
+    this.handleWsDisconnect(ws);
+  }
+
+  // ============================================================================
+  // Main Durable Object HTTP / WebSocket / SSE Router
+  // ============================================================================
+  async fetch(request: Request): Promise<Response> {
+    await this.ensureInitialized();
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+    const method = request.method.toUpperCase();
+
+    // ------------------------------------------------------------------------
+    // Remote PC WebSocket Signaling Upgrade
+    // ------------------------------------------------------------------------
+    if (pathname === '/ws' || pathname === '/ws/') {
+      if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+        return new Response('Expected WebSocket upgrade', { status: 426 });
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+
+      let initialAuthorized = false;
+      const cookies = parseCookieHeader(request.headers.get('cookie'));
+      const cookieToken = cookies[SESSION_COOKIE_NAME];
+      if (cookieToken) {
+        initialAuthorized = await this.checkWsTokenAuthorized(cookieToken).catch(
+          () => false
+        );
+      }
+
+      this.ctx.acceptWebSocket(server);
+      this.setAttachment(server, {
+        deskId: null,
+        remoteAuthorized: initialAuthorized,
+        deviceName: 'Web Client',
+        osName: 'Web',
+        passcodeSalt: '',
+        passcodeHashHex: '',
+        autoAccept: false,
+        isHosting: false,
+        useFixedProfile: false,
+        listedInDirectory: false,
+        failedAttempts: 0,
+        lockedUntil: 0,
+        lastSeen: Date.now(),
+      });
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // Internal permission guard for worker/index.ts (e.g., R2 upload)
+    if (pathname === '/_internal/auth/check' && method === 'GET') {
+      const perm = (url.searchParams.get('permission') ||
+        'signage') as MenuPermissionKey;
+      const { user, errorResponse } = await this.requireMenuPermission(
+        request,
+        perm
+      );
+      if (errorResponse) return errorResponse;
+      return jsonResponse({ ok: true, user });
+    }
+
+    // ------------------------------------------------------------------------
+    // Authentication & Users CRUD
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/auth/session' && method === 'GET') {
+      const { payload } = await this.extractSessionAuth(request);
+      const user = payload ? this.resolveSessionUser(payload) : null;
+      return jsonResponse({
+        authenticated: Boolean(user),
+        firebaseAuthEnabled:
+          Boolean(FIREBASE_PROJECT_ID) &&
+          FIREBASE_PROJECT_ID !== 'remixed-project-id',
+        googleOAuthConfigured:
+          (Boolean(FIREBASE_PROJECT_ID) &&
+            FIREBASE_PROJECT_ID !== 'remixed-project-id') ||
+          this.isGoogleOAuthConfigured(),
+        callbackUrls: this.getCallbackUrls(request),
+        user,
+      });
+    }
+
+    if (pathname === '/api/auth/firebase-session' && method === 'POST') {
+      if (!FIREBASE_PROJECT_ID || FIREBASE_PROJECT_ID === 'remixed-project-id') {
+        return jsonResponse(
+          { error: 'Firebase Authentication belum dikonfigurasi di server.' },
+          503
+        );
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        idToken?: string;
+      };
+      const authHeader = request.headers.get('authorization') || '';
+      const headerToken = authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+      const bodyToken =
+        typeof body?.idToken === 'string' ? body.idToken.trim() : '';
+      const idToken = bodyToken || headerToken;
+      if (!idToken) {
+        return jsonResponse({ error: 'Token Firebase tidak ditemukan.' }, 400);
+      }
+
+      const decoded = await verifyFirebaseIdToken(idToken);
+      if (!decoded) {
+        return jsonResponse(
+          {
+            error:
+              'Sesi Google Firebase tidak valid atau sudah kedaluwarsa. Silakan login ulang.',
+          },
+          401
+        );
+      }
+      if (!decoded.emailVerified) {
+        return jsonResponse(
+          { error: 'Akun Google Anda belum memiliki email terverifikasi.' },
+          403
+        );
+      }
+
+      const cleanEmail = normalizeEmail(decoded.email);
+      const displayName = (
+        decoded.name?.trim() || cleanEmail.split('@')[0]
+      ).slice(0, 120);
+
+      await this.syncUserAccessFromFirestore(cleanEmail, idToken, {
+        name: displayName,
+        picture: decoded.picture,
+      });
+
+      const sessionToken = await signSessionToken(
+        {
+          email: cleanEmail,
+          name: displayName,
+          picture: decoded.picture,
+          exp: Date.now() + SESSION_TTL_MS,
+        },
+        this.getSessionSecret()
+      );
+
+      const user = this.resolveSessionUser({
+        email: cleanEmail,
+        name: displayName,
+        picture: decoded.picture,
+        exp: Date.now() + SESSION_TTL_MS,
+      });
+
+      return jsonResponse(
+        {
+          authenticated: true,
+          firebaseAuthEnabled: true,
+          googleOAuthConfigured: true,
+          callbackUrls: this.getCallbackUrls(request),
+          token: sessionToken,
+          user,
+        },
+        200,
+        { 'Set-Cookie': buildSessionSetCookieHeader(sessionToken) }
+      );
+    }
+
+    if (pathname === '/api/auth/google/url' && method === 'GET') {
+      this.cleanupOAuthMaps();
+      const callbackUrls = this.getCallbackUrls(request);
+      if (!this.isGoogleOAuthConfigured()) {
+        return jsonResponse(
+          {
+            missingConfig: true,
+            callbackUrls,
+            error:
+              'Google Sign-In OAuth langsung belum dikonfigurasi di Cloudflare Secrets.',
+          },
+          503
+        );
+      }
+      const clientId = (this.env.GOOGLE_CLIENT_ID || '').trim();
+      const redirectUri = `${this.resolveRequestOrigin(request)}/auth/callback`;
+      const state = randomHex(24);
+      this.oauthStates.set(state, { createdAt: Date.now(), redirectUri });
+      const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: 'openid email profile',
+        access_type: 'online',
+        prompt: 'select_account',
+        state,
+      });
+      return jsonResponse({
+        url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+        callbackUrls,
+      });
+    }
+
+    if (
+      (pathname === '/auth/callback' || pathname === '/auth/callback/') &&
+      method === 'GET'
+    ) {
+      this.cleanupOAuthMaps();
+      const renderPopup = (
+        html: string,
+        status = 200,
+        setCookieHeader?: string
+      ) => {
+        const headers: Record<string, string> = {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        };
+        if (setCookieHeader) headers['Set-Cookie'] = setCookieHeader;
+        return new Response(html, { status, headers });
+      };
+
+      const rawError = url.searchParams.get('error') || '';
+      if (rawError) {
+        return renderPopup(
+          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Dibatalkan</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Login Google Dibatalkan</h2><p style="margin:0 0 16px;color:#475569;">${escapeHtmlText(
+            rawError
+          )}</p><script>if(window.opener){window.opener.postMessage({type:'GOOGLE_OAUTH_ERROR',error:${JSON.stringify(
+            rawError
+          ).replace(/</g, '\\u003c')}},'*');}setTimeout(function(){window.close();},1200);</script></body></html>`,
+          400
+        );
+      }
+
+      const code = url.searchParams.get('code') || '';
+      const state = url.searchParams.get('state') || '';
+      const storedState = state ? this.oauthStates.get(state) : undefined;
+      if (state) this.oauthStates.delete(state);
+
+      if (
+        !code ||
+        !storedState ||
+        Date.now() - storedState.createdAt > OAUTH_STATE_TTL_MS
+      ) {
+        return renderPopup(
+          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Sesi OAuth Kedaluwarsa</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Sesi Login Tidak Valid</h2><p style="margin:0;color:#475569;">Silakan tutup jendela ini dan ulangi proses Login dengan Google.</p></body></html>`,
+          400
+        );
+      }
+
+      if (!this.isGoogleOAuthConfigured()) {
+        return renderPopup(
+          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Konfigurasi Belum Lengkap</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Konfigurasi Google OAuth Belum Tersedia</h2><p style="margin:0;color:#475569;">GOOGLE_CLIENT_ID atau GOOGLE_CLIENT_SECRET belum diatur.</p></body></html>`,
+          503
+        );
+      }
+
+      try {
+        const tokenParams = new URLSearchParams({
+          code,
+          client_id: (this.env.GOOGLE_CLIENT_ID || '').trim(),
+          client_secret: (this.env.GOOGLE_CLIENT_SECRET || '').trim(),
+          redirect_uri: storedState.redirectUri,
+          grant_type: 'authorization_code',
+        });
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: tokenParams.toString(),
+          signal: AbortSignal.timeout(10000),
+        });
+        const tokenJson = (await tokenRes.json()) as {
+          access_token?: string;
+          error_description?: string;
+          error?: string;
+        };
+        if (!tokenRes.ok || !tokenJson.access_token) {
+          throw new Error(
+            tokenJson.error_description ||
+              tokenJson.error ||
+              'Gagal menukar kode otorisasi Google.'
+          );
+        }
+
+        const profileRes = await fetch(
+          'https://www.googleapis.com/oauth2/v3/userinfo',
+          {
+            headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        const profile = (await profileRes.json()) as {
+          email?: string;
+          email_verified?: boolean;
+          name?: string;
+          picture?: string;
+        };
+        if (
+          !profileRes.ok ||
+          !profile.email ||
+          profile.email_verified !== true
+        ) {
+          throw new Error('Akun Google tidak memiliki email terverifikasi.');
+        }
+
+        const cleanEmail = normalizeEmail(profile.email);
+        const displayName = (profile.name || cleanEmail.split('@')[0]).slice(
+          0,
+          120
+        );
+        const picture =
+          typeof profile.picture === 'string' ? profile.picture : undefined;
+
+        this.recordUserLogin(cleanEmail, { name: displayName, picture });
+
+        const sessionToken = await signSessionToken(
+          {
+            email: cleanEmail,
+            name: displayName,
+            picture,
+            exp: Date.now() + SESSION_TTL_MS,
+          },
+          this.getSessionSecret()
+        );
+
+        const exchangeCode = randomHex(24);
+        this.oauthExchangeCodes.set(exchangeCode, {
+          createdAt: Date.now(),
+          token: sessionToken,
+          email: cleanEmail,
+          name: displayName,
+          picture,
+        });
+
+        const payloadScript = JSON.stringify({
+          type: 'GOOGLE_OAUTH_SUCCESS',
+          exchangeCode,
+        }).replace(/</g, '\\u003c');
+
+        return renderPopup(
+          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Berhasil — Aston Inn Mataram - Dashboard</title></head><body style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#faf8f4;color:#14213d;text-align:center;padding:24px;"><div style="background:#fff;border:1px solid #e8e3d9;border-radius:16px;padding:24px 28px;max-width:360px;box-shadow:0 10px 25px rgba(15,23,42,.08);"><h2 style="margin:0 0 8px;font-size:18px;">Login Google Berhasil</h2><p style="margin:0;font-size:13px;color:#475569;">Jendela ini akan tertutup otomatis...</p></div><script>(function(){var msg=${payloadScript};try{if(window.opener&&!window.opener.closed){window.opener.postMessage(msg,'*');}}catch(e){}setTimeout(function(){window.close();},350);})();</script></body></html>`,
+          200,
+          buildSessionSetCookieHeader(sessionToken)
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Autentikasi Google gagal.';
+        return renderPopup(
+          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Gagal</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Login Google Gagal</h2><p style="margin:0;color:#b91c1c;">${escapeHtmlText(
+            message
+          )}</p><script>if(window.opener){window.opener.postMessage({type:'GOOGLE_OAUTH_ERROR',error:${JSON.stringify(
+            message
+          ).replace(/</g, '\\u003c')}},'*');}</script></body></html>`,
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/auth/exchange' && method === 'POST') {
+      this.cleanupOAuthMaps();
+      const body = (await request.json().catch(() => ({}))) as {
+        exchangeCode?: string;
+      };
+      const exchangeCode =
+        typeof body?.exchangeCode === 'string' ? body.exchangeCode.trim() : '';
+      if (!exchangeCode) {
+        return jsonResponse(
+          { error: 'Kode pertukaran sesi tidak valid.' },
+          400
+        );
+      }
+      const entry = this.oauthExchangeCodes.get(exchangeCode);
+      this.oauthExchangeCodes.delete(exchangeCode);
+      if (!entry || Date.now() - entry.createdAt > OAUTH_EXCHANGE_TTL_MS) {
+        return jsonResponse(
+          {
+            error: 'Kode sesi Google sudah kedaluwarsa. Silakan login ulang.',
+          },
+          401
+        );
+      }
+      const payload = await verifySessionToken(
+        entry.token,
+        this.getSessionSecret()
+      );
+      if (!payload) {
+        return jsonResponse({ error: 'Token sesi tidak valid.' }, 401);
+      }
+      const user = this.resolveSessionUser(payload);
+      return jsonResponse(
+        {
+          authenticated: true,
+          googleOAuthConfigured: this.isGoogleOAuthConfigured(),
+          callbackUrls: this.getCallbackUrls(request),
+          token: entry.token,
+          user,
+        },
+        200,
+        { 'Set-Cookie': buildSessionSetCookieHeader(entry.token) }
+      );
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      return jsonResponse({ ok: true }, 200, {
+        'Set-Cookie': buildSessionClearCookieHeader(),
+      });
+    }
+
+    // Users CRUD
+    if (pathname === '/api/users' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      return jsonResponse({
+        ownerEmail: OWNER_ADMIN_EMAIL,
+        users: this.usersDb.users,
+      });
+    }
+
+    if (pathname === '/api/users' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const user = this.upsertUser({
+          email: typeof body.email === 'string' ? body.email : '',
+          displayName:
+            typeof body.displayName === 'string' ? body.displayName : '',
+          permissions: sanitizePermissions(body.permissions),
+          isActive: body.isActive !== false,
+        });
+        return jsonResponse({ ok: true, user }, 201);
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan data pengguna.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname.startsWith('/api/users/') && method === 'PUT') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(pathname.slice('/api/users/'.length)).trim();
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const patch: {
+        displayName?: string;
+        permissions?: MenuPermissionKey[];
+        isActive?: boolean;
+      } = {};
+      if (typeof body.displayName === 'string') {
+        patch.displayName = body.displayName;
+      }
+      if (body.permissions !== undefined) {
+        patch.permissions = sanitizePermissions(body.permissions);
+      }
+      if (body.isActive !== undefined) {
+        patch.isActive = Boolean(body.isActive);
+      }
+      const updated = this.updateUser(id, patch);
+      if (!updated) {
+        return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+      }
+      return jsonResponse({ ok: true, user: updated });
+    }
+
+    if (pathname.startsWith('/api/users/') && method === 'DELETE') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'users');
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(pathname.slice('/api/users/'.length)).trim();
+      const existing = this.usersDb.users.find((u) => u.id === id);
+      if (!existing) {
+        return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+      }
+      if (
+        authUser &&
+        normalizeEmail(existing.email) === normalizeEmail(authUser.email)
+      ) {
+        return jsonResponse(
+          { error: 'Anda tidak dapat menghapus akun yang sedang digunakan.' },
+          400
+        );
+      }
+      try {
+        const removed = this.deleteUser(id);
+        if (!removed) {
+          return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+        }
+        return jsonResponse({ ok: true });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error ? err.message : 'Gagal menghapus pengguna.',
+          },
+          400
+        );
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Remote PC Directory Endpoint
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/directory' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'remote'
+      );
+      if (errorResponse) return errorResponse;
+      return jsonResponse({ devices: this.buildDirectorySnapshot() });
+    }
+
+    // ------------------------------------------------------------------------
+    // Digital Signage API & Live SSE
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/signage/state' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'signage'
+      );
+      if (errorResponse) return errorResponse;
+      return jsonResponse(this.getSignageState());
+    }
+
+    if (pathname.startsWith('/api/signage/screen/') && method === 'GET') {
+      const slug = decodeURIComponent(
+        pathname.slice('/api/signage/screen/'.length)
+      ).trim();
+      if (!slug) {
+        return jsonResponse({ error: 'Slug screen wajib diisi.' }, 400);
+      }
+      return jsonResponse(this.getPublicScreenPayload(slug));
+    }
+
+    if (pathname.startsWith('/api/signage/stream/') && method === 'GET') {
+      const rawChannel = decodeURIComponent(
+        pathname.slice('/api/signage/stream/'.length)
+      ).trim();
+      if (rawChannel !== '__admin__' && !/^[a-z0-9-]{1,80}$/.test(rawChannel)) {
+        return jsonResponse({ error: 'Channel signage tidak valid.' }, 400);
+      }
+      if (rawChannel === '__admin__') {
+        const { errorResponse } = await this.requireMenuPermission(
+          request,
+          'signage'
+        );
+        if (errorResponse) return errorResponse;
+      }
+
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const writer = writable.getWriter();
+
+      let clients = this.signageSseClients.get(rawChannel);
+      if (!clients) {
+        clients = new Set();
+        this.signageSseClients.set(rawChannel, clients);
+      }
+      clients.add(writer);
+
+      const initialEvent = rawChannel === '__admin__' ? 'state' : 'playlist';
+      const initialPayload =
+        rawChannel === '__admin__'
+          ? this.getSignageState()
+          : this.getPublicScreenPayload(rawChannel);
+      void writer
+        .write(
+          this.textEncoder.encode(
+            `event: ${initialEvent}\ndata: ${JSON.stringify(initialPayload)}\n\n`
+          )
+        )
+        .catch(() => {
+          clients?.delete(writer);
+        });
+
+      if (rawChannel !== '__admin__') {
+        this.broadcastSignageAdminState();
+      }
+
+      request.signal.addEventListener('abort', () => {
+        const set = this.signageSseClients.get(rawChannel);
+        if (set) {
+          set.delete(writer);
+          if (set.size === 0) {
+            this.signageSseClients.delete(rawChannel);
+          }
+        }
+        writer.close().catch(() => {});
+        if (rawChannel !== '__admin__') {
+          this.broadcastSignageAdminState();
+        }
+      });
+
+      return new Response(readable, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        },
+      });
+    }
+
+    if (pathname === '/api/signage/screens' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'signage'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        propertyName?: string;
+        location?: string;
+        screenName?: string;
+        isEnabled?: boolean;
+        orientation?: 'landscape' | 'portrait';
+        fitMode?: 'cover' | 'contain';
+        muteVideo?: boolean;
+      };
+      const propertyName = String(body.propertyName || 'Aston Inn Mataram').trim();
+      const location = String(body.location || '').trim();
+      const screenName = String(body.screenName || '').trim();
+      if (!location || !screenName) {
+        return jsonResponse(
+          { error: 'Lokasi dan Nama Screen wajib diisi.' },
+          400
+        );
+      }
+
+      const base =
+        `${location}-${screenName}`
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48) || 'screen';
+      let slug = base;
+      let counter = 2;
+      while (this.signageDb.screens.some((s) => s.slug === slug)) {
+        slug = `${base}-${counter}`;
+        counter++;
+      }
+
+      const now = new Date().toISOString();
+      const screen: SignageScreen = {
+        id: `scr-${crypto.randomUUID().slice(0, 8)}`,
+        slug,
+        propertyName: propertyName.slice(0, 120) || 'Aston Inn Mataram',
+        location: location.slice(0, 120),
+        screenName: screenName.slice(0, 120),
+        isEnabled: body.isEnabled ?? true,
+        orientation: body.orientation === 'portrait' ? 'portrait' : 'landscape',
+        fitMode: body.fitMode === 'contain' ? 'contain' : 'cover',
+        muteVideo: body.muteVideo ?? true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.signageDb.screens = [...this.signageDb.screens, screen];
+      this.saveSignageDb();
+      this.broadcastSignageUpdates();
+      return jsonResponse(screen, 201);
+    }
+
+    if (pathname.startsWith('/api/signage/screens/') && method === 'PUT') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'signage'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice('/api/signage/screens/'.length)
+      ).trim();
+      const idx = this.signageDb.screens.findIndex((s) => s.id === id);
+      if (idx === -1) {
+        return jsonResponse({ error: 'Screen tidak ditemukan.' }, 404);
+      }
+      const body = (await request.json().catch(() => ({}))) as Partial<{
+        propertyName: string;
+        location: string;
+        screenName: string;
+        isEnabled: boolean;
+        orientation: 'landscape' | 'portrait';
+        fitMode: 'cover' | 'contain';
+        muteVideo: boolean;
+      }>;
+      const existing = this.signageDb.screens[idx];
+      const updated: SignageScreen = {
+        ...existing,
+        ...(body.propertyName !== undefined
+          ? {
+              propertyName:
+                String(body.propertyName).trim().slice(0, 120) ||
+                'Aston Inn Mataram',
+            }
+          : {}),
+        ...(body.location !== undefined
+          ? {
+              location:
+                String(body.location).trim().slice(0, 120) || existing.location,
+            }
+          : {}),
+        ...(body.screenName !== undefined
+          ? {
+              screenName:
+                String(body.screenName).trim().slice(0, 120) ||
+                existing.screenName,
+            }
+          : {}),
+        ...(body.isEnabled !== undefined
+          ? { isEnabled: Boolean(body.isEnabled) }
+          : {}),
+        ...(body.orientation !== undefined
+          ? {
+              orientation:
+                body.orientation === 'portrait' ? 'portrait' : 'landscape',
+            }
+          : {}),
+        ...(body.fitMode !== undefined
+          ? { fitMode: body.fitMode === 'contain' ? 'contain' : 'cover' }
+          : {}),
+        ...(body.muteVideo !== undefined
+          ? { muteVideo: Boolean(body.muteVideo) }
+          : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      this.signageDb.screens[idx] = updated;
+      this.saveSignageDb();
+      this.broadcastSignageUpdates();
+      return jsonResponse(updated);
+    }
+
+    if (pathname.startsWith('/api/signage/screens/') && method === 'DELETE') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'signage'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice('/api/signage/screens/'.length)
+      ).trim();
+      if (!this.signageDb.screens.some((s) => s.id === id)) {
+        return jsonResponse({ error: 'Screen tidak ditemukan.' }, 404);
+      }
+      this.signageDb.screens = this.signageDb.screens.filter((s) => s.id !== id);
+      this.signageDb.events = this.signageDb.events.map((ev) => ({
+        ...ev,
+        screenIds: ev.screenIds.filter((sid) => sid !== id),
+      }));
+      this.saveSignageDb();
+      this.broadcastSignageUpdates();
+      return jsonResponse({ ok: true });
+    }
+
+    if (pathname.startsWith('/api/signage/media/') && method === 'DELETE') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'signage'
+      );
+      if (errorResponse) return errorResponse;
+      const rawName = decodeURIComponent(
+        pathname.slice('/api/signage/media/'.length)
+      );
+      if (
+        !rawName ||
+        rawName.includes('/') ||
+        rawName.includes('\\') ||
+        rawName.includes('..')
+      ) {
+        return jsonResponse({ error: 'Nama file tidak valid.' }, 400);
+      }
+      await this.safeDeleteUnreferencedUploads([`/uploads/${rawName}`]);
+      return jsonResponse({ ok: true });
+    }
+
+    const sanitizeMediaItems = (items: unknown): SignageMediaItem[] => {
+      if (!Array.isArray(items)) return [];
+      const cleaned: SignageMediaItem[] = [];
+      for (const raw of items) {
+        if (!raw || typeof raw !== 'object') continue;
+        const item = raw as Partial<SignageMediaItem>;
+        const mediaUrl = typeof item.url === 'string' ? item.url.trim() : '';
+        if (!mediaUrl.startsWith('/uploads/') || mediaUrl.includes('..')) {
+          continue;
+        }
+        cleaned.push({
+          id:
+            typeof item.id === 'string' && item.id.trim()
+              ? item.id.trim().slice(0, 40)
+              : `med-${crypto.randomUUID().slice(0, 8)}`,
+          type: item.type === 'video' ? 'video' : 'image',
+          url: mediaUrl,
+          originalName: String(item.originalName || 'media').slice(0, 120),
+          mimeType: String(item.mimeType || 'application/octet-stream').slice(
+            0,
+            80
+          ),
+        });
+      }
+      return cleaned;
+    };
+
+    if (pathname === '/api/signage/events' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'signage'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        title?: string;
+        screenIds?: string[];
+        durationSeconds?: number;
+        transitionType?: SignageTransitionType;
+        startDate?: string;
+        endDate?: string;
+        isActive?: boolean;
+        mediaItems?: SignageMediaItem[];
+      };
+      const title = String(body.title || '').trim();
+      if (!title) {
+        return jsonResponse(
+          { error: 'Nama event atau promo wajib diisi.' },
+          400
+        );
+      }
+      const mediaItems = sanitizeMediaItems(body.mediaItems);
+      if (mediaItems.length === 0) {
+        return jsonResponse(
+          { error: 'Unggah minimal satu foto atau video untuk event/promo ini.' },
+          400
+        );
+      }
+      const now = new Date().toISOString();
+      const created: SignageEvent = {
+        id: `evt-${crypto.randomUUID().slice(0, 8)}`,
+        title: title.slice(0, 140),
+        screenIds: Array.isArray(body.screenIds)
+          ? body.screenIds.map((s) => String(s))
+          : [],
+        durationSeconds: Math.min(
+          300,
+          Math.max(2, Number(body.durationSeconds) || 8)
+        ),
+        transitionType: sanitizeTransition(body.transitionType),
+        startDate: String(body.startDate || '').slice(0, 32),
+        endDate: String(body.endDate || '').slice(0, 32),
+        isActive: body.isActive ?? true,
+        mediaItems,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.signageDb.events = [created, ...this.signageDb.events];
+      this.saveSignageDb();
+      this.broadcastSignageUpdates();
+      return jsonResponse(created, 201);
+    }
+
+    if (pathname.startsWith('/api/signage/events/') && method === 'PUT') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'signage'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice('/api/signage/events/'.length)
+      ).trim();
+      const idx = this.signageDb.events.findIndex((e) => e.id === id);
+      if (idx === -1) {
+        return jsonResponse(
+          { error: 'Event atau promo tidak ditemukan.' },
+          404
+        );
+      }
+      const body = (await request.json().catch(() => ({}))) as Partial<{
+        title: string;
+        screenIds: string[];
+        durationSeconds: number;
+        transitionType: SignageTransitionType;
+        startDate: string;
+        endDate: string;
+        isActive: boolean;
+        mediaItems: SignageMediaItem[];
+      }>;
+      const existing = this.signageDb.events[idx];
+      const oldUrls = existing.mediaItems.map((m) => m.url);
+
+      let nextTitle = existing.title;
+      if (body.title !== undefined) {
+        const cleanTitle = String(body.title).trim();
+        if (!cleanTitle) {
+          return jsonResponse(
+            { error: 'Nama event atau promo wajib diisi.' },
+            400
+          );
+        }
+        nextTitle = cleanTitle.slice(0, 140);
+      }
+
+      const nextMediaItems =
+        body.mediaItems !== undefined
+          ? sanitizeMediaItems(body.mediaItems)
+          : existing.mediaItems;
+
+      const updated: SignageEvent = {
+        ...existing,
+        title: nextTitle,
+        screenIds:
+          body.screenIds !== undefined
+            ? Array.isArray(body.screenIds)
+              ? body.screenIds.map((s) => String(s))
+              : []
+            : existing.screenIds,
+        durationSeconds:
+          body.durationSeconds !== undefined
+            ? Math.min(300, Math.max(2, Number(body.durationSeconds) || 8))
+            : existing.durationSeconds,
+        transitionType:
+          body.transitionType !== undefined
+            ? sanitizeTransition(body.transitionType)
+            : existing.transitionType,
+        startDate:
+          body.startDate !== undefined
+            ? String(body.startDate).slice(0, 32)
+            : existing.startDate,
+        endDate:
+          body.endDate !== undefined
+            ? String(body.endDate).slice(0, 32)
+            : existing.endDate,
+        isActive:
+          body.isActive !== undefined
+            ? Boolean(body.isActive)
+            : existing.isActive,
+        mediaItems: nextMediaItems,
+        updatedAt: new Date().toISOString(),
+      };
+      this.signageDb.events[idx] = updated;
+      this.saveSignageDb();
+
+      if (body.mediaItems !== undefined) {
+        const removedUrls = oldUrls.filter(
+          (u) => !updated.mediaItems.some((m) => m.url === u)
+        );
+        await this.safeDeleteUnreferencedUploads(removedUrls);
+      }
+      this.broadcastSignageUpdates();
+      return jsonResponse(updated);
+    }
+
+    if (pathname.startsWith('/api/signage/events/') && method === 'DELETE') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'signage'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice('/api/signage/events/'.length)
+      ).trim();
+      const existing = this.signageDb.events.find((e) => e.id === id);
+      if (!existing) {
+        return jsonResponse(
+          { error: 'Event atau promo tidak ditemukan.' },
+          404
+        );
+      }
+      const urls = existing.mediaItems.map((m) => m.url);
+      this.signageDb.events = this.signageDb.events.filter((e) => e.id !== id);
+      this.saveSignageDb();
+      await this.safeDeleteUnreferencedUploads(urls);
+      this.broadcastSignageUpdates();
+      return jsonResponse({ ok: true });
+    }
+
+    // ------------------------------------------------------------------------
+    // DisplayGrid Google TV Fleet API & Live SSE
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/fleet' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      this.sweepStaleRealTvs();
+      return jsonResponse(this.fleetStore.getSnapshot());
+    }
+
+    if (pathname === '/api/stream' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      this.sweepStaleRealTvs();
+
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const writer = writable.getWriter();
+      this.fleetSseClients.add(writer);
+
+      const snapshot = this.fleetStore.getSnapshot();
+      void writer
+        .write(
+          this.textEncoder.encode(
+            `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`
+          )
+        )
+        .catch(() => {
+          this.fleetSseClients.delete(writer);
+        });
+
+      request.signal.addEventListener('abort', () => {
+        this.fleetSseClients.delete(writer);
+        writer.close().catch(() => {});
+      });
+
+      return new Response(readable, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        },
+      });
+    }
+
+    if (pathname === '/api/devices/enroll' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
+        return jsonResponse({ error: 'TV name is required' }, 400);
+      }
+      try {
+        const device = this.fleetStore.enrollRealTv({
+          id:
+            typeof body.id === 'string'
+              ? body.id.trim().slice(0, 40)
+              : undefined,
+          name: body.name.trim().slice(0, 120),
+          location:
+            typeof body.location === 'string'
+              ? body.location.trim().slice(0, 120)
+              : 'Lantai 3 · Pool Access',
+          floor:
+            typeof body.floor === 'string' ? body.floor.trim().slice(0, 32) : 'L3',
+          groupId:
+            typeof body.groupId === 'string'
+              ? body.groupId.slice(0, 80)
+              : 'grp-l3-pool-access',
+          model:
+            typeof body.model === 'string'
+              ? body.model.trim().slice(0, 120)
+              : 'Google TV',
+          adbTarget:
+            typeof body.adbTarget === 'string'
+              ? body.adbTarget.trim().slice(0, 64)
+              : undefined,
+        });
+        return jsonResponse({ ok: true, device });
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Failed to enroll TV' },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/devices/clear-demo' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const removed = this.fleetStore.clearDemoDevices();
+      return jsonResponse({ ok: true, removed });
+    }
+
+    if (pathname === '/api/devices/seed-demo' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const added = this.fleetStore.restoreDemo130();
+      return jsonResponse({ ok: true, added });
+    }
+
+    // TV Agent Endpoints (public outbound calls from Google TV APK)
+    if (pathname === '/api/agent/pair' && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (!body.pairingCode || typeof body.pairingCode !== 'string') {
+        return jsonResponse({ error: 'pairingCode is required' }, 400);
+      }
+      const clientIp =
+        (typeof body.ipAddress === 'string' && body.ipAddress) ||
+        request.headers.get('cf-connecting-ip') ||
+        request.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
+        '0.0.0.0';
+
+      const device = this.fleetStore.pairRealTv({
+        pairingCode: body.pairingCode,
+        agentVersion:
+          typeof body.agentVersion === 'string' ? body.agentVersion : undefined,
+        model: typeof body.model === 'string' ? body.model : undefined,
+        osVersion: typeof body.osVersion === 'string' ? body.osVersion : undefined,
+        serialNumber:
+          typeof body.serialNumber === 'string' ? body.serialNumber : undefined,
+        ipAddress: String(clientIp),
+        ssid: typeof body.ssid === 'string' ? body.ssid : undefined,
+        ramTotalMb: typeof body.ramTotalMb === 'number' ? body.ramTotalMb : undefined,
+        ramUsedMb: typeof body.ramUsedMb === 'number' ? body.ramUsedMb : undefined,
+        storageTotalGb:
+          typeof body.storageTotalGb === 'number' ? body.storageTotalGb : undefined,
+        storageUsedGb:
+          typeof body.storageUsedGb === 'number' ? body.storageUsedGb : undefined,
+        installedApps: Array.isArray(body.installedApps)
+          ? (body.installedApps as InstalledApp[])
+          : undefined,
+      });
+      if (!device) {
+        return jsonResponse(
+          {
+            error:
+              'Invalid pairing code. Generate a pairing code in the Admin Console first.',
+          },
+          404
+        );
+      }
+      return jsonResponse({ ok: true, device });
+    }
+
+    if (pathname === '/api/agent/heartbeat' && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (!body.deviceId || typeof body.deviceId !== 'string') {
+        return jsonResponse({ error: 'deviceId is required' }, 400);
+      }
+      const clientIp =
+        (typeof body.ipAddress === 'string' && body.ipAddress) ||
+        request.headers.get('cf-connecting-ip') ||
+        request.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
+        undefined;
+
+      const result = this.fleetStore.handleAgentHeartbeat({
+        deviceId: body.deviceId,
+        ipAddress: clientIp ? String(clientIp) : undefined,
+        ssid: typeof body.ssid === 'string' ? body.ssid : undefined,
+        rssiDbm: typeof body.rssiDbm === 'number' ? body.rssiDbm : undefined,
+        latencyMs: typeof body.latencyMs === 'number' ? body.latencyMs : undefined,
+        linkSpeedMbps:
+          typeof body.linkSpeedMbps === 'number' ? body.linkSpeedMbps : undefined,
+        ramUsedMb: typeof body.ramUsedMb === 'number' ? body.ramUsedMb : undefined,
+        ramTotalMb: typeof body.ramTotalMb === 'number' ? body.ramTotalMb : undefined,
+        storageUsedGb:
+          typeof body.storageUsedGb === 'number' ? body.storageUsedGb : undefined,
+        storageTotalGb:
+          typeof body.storageTotalGb === 'number' ? body.storageTotalGb : undefined,
+        temperatureC:
+          typeof body.temperatureC === 'number' ? body.temperatureC : undefined,
+        installedApps: Array.isArray(body.installedApps)
+          ? (body.installedApps as InstalledApp[])
+          : undefined,
+      });
+
+      if (!result) {
+        return jsonResponse({ error: 'Device not found' }, 404);
+      }
+      return jsonResponse({
+        ok: true,
+        device: result.device,
+        commands: result.commands,
+      });
+    }
+
+    if (pathname === '/api/agent/ack' && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (!body.deviceId || !body.commandId) {
+        return jsonResponse(
+          { error: 'deviceId and commandId required' },
+          400
+        );
+      }
+      this.fleetStore.acknowledgeAgentCommand(
+        String(body.deviceId),
+        String(body.commandId),
+        typeof body.resultMessage === 'string'
+          ? body.resultMessage
+          : 'Completed'
+      );
+      return jsonResponse({ ok: true });
+    }
+
+    if (pathname === '/api/adb/test' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const target = parseValidIpv4Target(body.ipAddress);
+      if (!target) {
+        return jsonResponse(
+          { error: 'Valid IPv4 address required (e.g., 192.168.50.101)' },
+          400
+        );
+      }
+      return jsonResponse(
+        {
+          adbAvailable: false,
+          error:
+            'Server berjalan di Cloudflare Edge, bukan jaringan LAN hotel. Gunakan APK DisplayGrid Agent di Google TV untuk pairing langsung lewat internet.',
+        },
+        400
+      );
+    }
+
+    // Device single & bulk mutations
+    if (pathname === '/api/fleet/bulk-wifi' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        deviceIds?: string[];
+        ssid?: string;
+        security?: NetworkTelemetry['security'];
+        band?: '5 GHz' | '2.4 GHz';
+        passphrase?: string;
+      };
+      const ssid = body.ssid ?? 'Smart';
+      if (!Array.isArray(body.deviceIds) || !ssid) {
+        return jsonResponse(
+          { error: 'deviceIds and ssid are required' },
+          400
+        );
+      }
+      const updated = this.fleetStore.switchWifi(
+        body.deviceIds,
+        String(ssid).trim(),
+        body.security || 'WPA2-PSK',
+        body.band || '2.4 GHz',
+        'admin@hotel.local',
+        typeof body.passphrase === 'string' ? body.passphrase : 'brilliant'
+      );
+      return jsonResponse({ ok: true, updatedCount: updated.length });
+    }
+
+    if (pathname === '/api/fleet/bulk-lock' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (!Array.isArray(body.deviceIds) || !body.policy) {
+        return jsonResponse(
+          { error: 'deviceIds and policy are required' },
+          400
+        );
+      }
+      const updated = this.fleetStore.updateLockPolicy(
+        body.deviceIds as string[],
+        body.policy as Record<string, unknown>
+      );
+      return jsonResponse({ ok: true, updatedCount: updated.length });
+    }
+
+    if (pathname === '/api/fleet/bulk-uninstall' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        deviceIds?: string[];
+        packageName?: string;
+      };
+      if (!Array.isArray(body.deviceIds) || !body.packageName) {
+        return jsonResponse(
+          { error: 'deviceIds and packageName are required' },
+          400
+        );
+      }
+      const result = this.fleetStore.uninstallApp(
+        body.deviceIds,
+        body.packageName
+      );
+      return jsonResponse({ ok: true, ...result });
+    }
+
+    if (pathname === '/api/fleet/bulk-clear-data' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        deviceIds?: string[];
+        packageName?: string;
+      };
+      if (!Array.isArray(body.deviceIds) || !body.packageName) {
+        return jsonResponse(
+          { error: 'deviceIds and packageName are required' },
+          400
+        );
+      }
+      if (isForceLogoutExcludedPackage(String(body.packageName))) {
+        return jsonResponse(
+          { error: 'YouTube and Spotify are excluded from clear data / force logout' },
+          400
+        );
+      }
+      const result = this.fleetStore.clearAppData(
+        body.deviceIds,
+        body.packageName
+      );
+      return jsonResponse({ ok: true, ...result });
+    }
+
+    if (pathname === '/api/fleet/bulk-checkout-reset' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        deviceIds?: string[];
+      };
+      if (!Array.isArray(body.deviceIds) || body.deviceIds.length === 0) {
+        return jsonResponse({ error: 'deviceIds array is required' }, 400);
+      }
+      const result = this.fleetStore.checkoutResetDevices(body.deviceIds);
+      return jsonResponse({ ok: true, ...result });
+    }
+
+    if (pathname === '/api/fleet/bulk-action' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        deviceIds?: string[];
+        action?:
+          | 'reboot'
+          | 'clear_cache'
+          | 'refresh_dashboard'
+          | 'simulate_fault'
+          | 'restore_online';
+      };
+      if (!Array.isArray(body.deviceIds) || !body.action) {
+        return jsonResponse(
+          { error: 'deviceIds and action are required' },
+          400
+        );
+      }
+      const updated = this.fleetStore.performDeviceAction(
+        body.deviceIds,
+        body.action
+      );
+      return jsonResponse({ ok: true, updatedCount: updated.length });
+    }
+
+    if (pathname === '/api/fleet/assign-group' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        deviceIds?: string[];
+        groupId?: string;
+      };
+      if (!Array.isArray(body.deviceIds) || !body.groupId) {
+        return jsonResponse(
+          { error: 'deviceIds and groupId are required' },
+          400
+        );
+      }
+      this.fleetStore.assignGroup(body.deviceIds, body.groupId);
+      return jsonResponse({ ok: true });
+    }
+
+    // Per-device endpoints
+    if (pathname.startsWith('/api/devices/')) {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+
+      const rest = pathname.slice('/api/devices/'.length);
+      const segments = rest.split('/').filter(Boolean);
+      const id = decodeURIComponent(segments[0] || '');
+
+      if (segments.length === 1 && method === 'PATCH') {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          string | undefined
+        >;
+        try {
+          const device = this.fleetStore.updateDeviceDetails(id, {
+            newId: body.newId,
+            name: body.name,
+            location: body.location,
+            floor: body.floor,
+            groupId: body.groupId,
+            model: body.model,
+            ipAddress: body.ipAddress,
+            adbTarget: body.adbTarget,
+          });
+          if (!device) {
+            return jsonResponse({ error: 'Device not found' }, 404);
+          }
+          return jsonResponse({ ok: true, device });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error: err instanceof Error ? err.message : 'Failed to update TV',
+            },
+            400
+          );
+        }
+      }
+
+      if (segments.length === 2 && segments[1] === 'wifi' && method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as {
+          ssid?: string;
+          security?: NetworkTelemetry['security'];
+          band?: '5 GHz' | '2.4 GHz';
+          passphrase?: string;
+        };
+        const ssid = body.ssid ?? 'Smart';
+        if (!ssid || typeof ssid !== 'string') {
+          return jsonResponse({ error: 'ssid is required' }, 400);
+        }
+        const updated = this.fleetStore.switchWifi(
+          [id],
+          ssid.trim(),
+          body.security || 'WPA2-PSK',
+          body.band || '2.4 GHz',
+          'admin@hotel.local',
+          typeof body.passphrase === 'string' ? body.passphrase : 'brilliant'
+        );
+        if (updated.length === 0) {
+          return jsonResponse({ error: 'Device not found' }, 404);
+        }
+        return jsonResponse({ ok: true, device: updated[0] });
+      }
+
+      if (segments.length === 2 && segments[1] === 'lock' && method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const updated = this.fleetStore.updateLockPolicy([id], body);
+        if (updated.length === 0) {
+          return jsonResponse({ error: 'Device not found' }, 404);
+        }
+        return jsonResponse({ ok: true, device: updated[0] });
+      }
+
+      if (
+        segments.length === 2 &&
+        segments[1] === 'checkout-reset' &&
+        method === 'POST'
+      ) {
+        const result = this.fleetStore.checkoutResetDevices([id]);
+        if (result.devicesReset === 0) {
+          return jsonResponse({ error: 'Device not found' }, 404);
+        }
+        return jsonResponse({ ok: true, ...result });
+      }
+
+      if (
+        segments.length === 2 &&
+        segments[1] === 'action' &&
+        method === 'POST'
+      ) {
+        const body = (await request.json().catch(() => ({}))) as {
+          action?: string;
+        };
+        const allowed = [
+          'reboot',
+          'clear_cache',
+          'refresh_dashboard',
+          'simulate_fault',
+          'restore_online',
+        ];
+        if (!body.action || !allowed.includes(body.action)) {
+          return jsonResponse({ error: 'Invalid device action' }, 400);
+        }
+        const updated = this.fleetStore.performDeviceAction(
+          [id],
+          body.action as
+            | 'reboot'
+            | 'clear_cache'
+            | 'refresh_dashboard'
+            | 'simulate_fault'
+            | 'restore_online'
+        );
+        if (updated.length === 0) {
+          return jsonResponse({ error: 'Device not found' }, 404);
+        }
+        return jsonResponse({ ok: true, device: updated[0] });
+      }
+
+      if (
+        segments.length === 3 &&
+        segments[1] === 'apps' &&
+        method === 'DELETE'
+      ) {
+        const pkg = decodeURIComponent(segments[2]);
+        const result = this.fleetStore.uninstallApp([id], pkg);
+        if (result.removedCount === 0) {
+          return jsonResponse(
+            { error: 'Removable app not found on device' },
+            404
+          );
+        }
+        return jsonResponse({ ok: true, ...result });
+      }
+
+      if (
+        segments.length === 4 &&
+        segments[1] === 'apps' &&
+        segments[3] === 'clear-data' &&
+        method === 'POST'
+      ) {
+        const pkg = decodeURIComponent(segments[2]);
+        if (isForceLogoutExcludedPackage(pkg)) {
+          return jsonResponse(
+            {
+              error:
+                'YouTube and Spotify are excluded from clear data / force logout',
+            },
+            400
+          );
+        }
+        const result = this.fleetStore.clearAppData([id], pkg);
+        if (result.clearedCount === 0) {
+          return jsonResponse({ error: 'App not found on device' }, 404);
+        }
+        return jsonResponse({ ok: true, ...result });
+      }
+    }
+
+    // Groups
+    if (pathname === '/api/groups' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        name?: string;
+        floorZone?: string;
+        description?: string;
+        defaultSsid?: string;
+        defaultDashboardTitle?: string;
+        enforceSettingsLock?: boolean;
+      };
+      if (!body.name) {
+        return jsonResponse({ error: 'Group name is required' }, 400);
+      }
+      const grp = this.fleetStore.createGroup({
+        name: body.name,
+        floorZone: body.floorZone || 'Building Main',
+        description: body.description || '',
+        defaultSsid: body.defaultSsid || 'Smart',
+        defaultDashboardTitle: body.defaultDashboardTitle || 'Daily KPI Board',
+        enforceSettingsLock: Boolean(body.enforceSettingsLock),
+      });
+      return jsonResponse({ ok: true, group: grp });
+    }
+
+    if (
+      pathname.startsWith('/api/groups/') &&
+      pathname.endsWith('/policy') &&
+      method === 'POST'
+    ) {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const groupId = decodeURIComponent(
+        pathname.slice('/api/groups/'.length, -'/policy'.length)
+      );
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      this.fleetStore.applyGroupPolicy(
+        groupId,
+        body as Parameters<FleetStore['applyGroupPolicy']>[1]
+      );
+      return jsonResponse({ ok: true });
+    }
+
+    // Schedules
+    if (pathname === '/api/schedules' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (
+        !body.name ||
+        !body.dashboardTitle ||
+        !Array.isArray(body.targetIds) ||
+        body.targetIds.length === 0
+      ) {
+        return jsonResponse(
+          { error: 'name, dashboardTitle, and targetIds are required' },
+          400
+        );
+      }
+      const sch = this.fleetStore.createSchedule({
+        name: String(body.name),
+        dashboardTitle: String(body.dashboardTitle),
+        contentUrl: String(
+          body.contentUrl || 'https://bi.hotel.internal/boards/custom'
+        ),
+        dataSourceId: String(body.dataSourceId || 'api-erp'),
+        targetType: body.targetType === 'device' ? 'device' : 'group',
+        targetIds: body.targetIds.map(String),
+        startTime: String(body.startTime || '08:00'),
+        endTime: String(body.endTime || '18:00'),
+        days:
+          Array.isArray(body.days) && body.days.length > 0
+            ? body.days.map(String)
+            : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+        refreshIntervalSec: Number(body.refreshIntervalSec) || 60,
+        priority: (body.priority === 'high' || body.priority === 'override'
+          ? body.priority
+          : 'normal') as ContentSchedule['priority'],
+        active: body.active !== false,
+      });
+      return jsonResponse({ ok: true, schedule: sch });
+    }
+
+    if (
+      pathname.startsWith('/api/schedules/') &&
+      pathname.endsWith('/toggle') &&
+      method === 'POST'
+    ) {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice('/api/schedules/'.length, -'/toggle'.length)
+      );
+      this.fleetStore.toggleSchedule(id);
+      return jsonResponse({ ok: true });
+    }
+
+    if (
+      pathname.startsWith('/api/schedules/') &&
+      pathname.endsWith('/push') &&
+      method === 'POST'
+    ) {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice('/api/schedules/'.length, -'/push'.length)
+      );
+      const pushedCount = this.fleetStore.pushSchedule(id);
+      return jsonResponse({ ok: true, pushedCount });
+    }
+
+    if (pathname.startsWith('/api/schedules/') && method === 'DELETE') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(pathname.slice('/api/schedules/'.length));
+      this.fleetStore.deleteSchedule(id);
+      return jsonResponse({ ok: true });
+    }
+
+    // Alerts
+    if (pathname === '/api/alerts/acknowledge-all' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      this.fleetStore.acknowledgeAllAlerts();
+      return jsonResponse({ ok: true });
+    }
+
+    if (
+      pathname.startsWith('/api/alerts/') &&
+      pathname.endsWith('/acknowledge') &&
+      method === 'POST'
+    ) {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice('/api/alerts/'.length, -'/acknowledge'.length)
+      );
+      this.fleetStore.acknowledgeAlert(id);
+      return jsonResponse({ ok: true });
+    }
+
+    // Integrations & KPI Webhook
+    if (pathname === '/api/integrations' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (!body.name || !body.endpointUrl) {
+        return jsonResponse(
+          { error: 'name and endpointUrl are required' },
+          400
+        );
+      }
+      const ds = this.fleetStore.createIntegration({
+        name: String(body.name),
+        provider: String(body.provider || 'Custom REST API'),
+        endpointUrl: String(body.endpointUrl),
+        method: (body.method === 'WEBHOOK'
+          ? 'WEBHOOK'
+          : 'GET') as ApiDataSource['method'],
+        authHeader: String(body.authHeader || 'Bearer ••••••••'),
+        syncIntervalSec: Number(body.syncIntervalSec) || 60,
+        mappedMetricLabel: String(body.mappedMetricLabel || 'Primary KPI'),
+      });
+      return jsonResponse({ ok: true, integration: ds });
+    }
+
+    if (
+      pathname.startsWith('/api/integrations/') &&
+      pathname.endsWith('/sync') &&
+      method === 'POST'
+    ) {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice('/api/integrations/'.length, -'/sync'.length)
+      );
+      const body = (await request.json().catch(() => ({}))) as {
+        payload?: Record<string, string | number>;
+      };
+      const ds = this.fleetStore.syncIntegration(id, body.payload);
+      if (!ds) {
+        return jsonResponse({ error: 'Integration not found' }, 404);
+      }
+      return jsonResponse({ ok: true, integration: ds });
+    }
+
+    if (pathname === '/api/webhook/kpi-push' && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        integrationId?: string;
+        payload?: Record<string, string | number>;
+      };
+      const integrationId = body.integrationId || 'api-erp';
+      const ds = this.fleetStore.syncIntegration(
+        integrationId,
+        body.payload,
+        'External KPI Webhook'
+      );
+      if (!ds) {
+        return jsonResponse({ error: 'Target integrationId not found' }, 404);
+      }
+      return jsonResponse({
+        ok: true,
+        message: `Synced payload to dashboards linked with ${ds.name}`,
+        latestPayload: ds.latestPayload,
+      });
+    }
+
+    return jsonResponse({ error: 'Endpoint tidak ditemukan.' }, 404);
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Aston Inn Mataram - Dashboard",
+  "description": "Aston Inn Mataram - Dashboard dengan pemantauan koneksi real-time apse1.pms.sentec.io, penerjemah suara multi-bahasa, manajemen TV/Signage, dan akses Remote Desk.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

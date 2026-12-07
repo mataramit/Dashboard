@@ -1,0 +1,81 @@
+{
+  "entities": {
+    "UserAccess": {
+      "title": "UserAccess",
+      "description": "Authorized Gmail/Google account and per-menu permission checkboxes for Aston Inn Mataram",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Normalized lowercase Google/Gmail address (also used as document ID)",
+          "minLength": 5,
+          "maxLength": 200,
+          "pattern": "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Staff display name or hotel role label",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Optional Google profile photo URL",
+          "maxLength": 500
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether this user account is currently active"
+        },
+        "isOwner": {
+          "type": "boolean",
+          "description": "True only for the primary owner admin account"
+        },
+        "permissions": {
+          "type": "array",
+          "description": "List of permitted menu keys: signage, dashboard-tv, remote, users"
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "Firebase UID of the admin who created this record",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent Google Sign-In"
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "isActive",
+        "isOwner",
+        "permissions",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/userAccess/{userEmail}": {
+      "schema": {
+        "$ref": "#/entities/UserAccess"
+      },
+      "description": "Stores Gmail/Google user access records keyed by normalized lowercase email address"
+    }
+  }
+}

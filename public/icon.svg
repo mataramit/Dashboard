@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#14213D"/>
+  <rect x="28" y="28" width="456" height="456" rx="88" stroke="#C59B48" stroke-width="6" stroke-opacity="0.35"/>
+  <!-- Stylized hospitality arch / Aston 'A' -->
+  <path d="M256 108L142 384H194L220 318H292L318 384H370L256 108ZM236 274L256 220L276 274H236Z" fill="#F8F9FA"/>
+  <!-- Gold accent base bar & subtle signal wave -->
+  <rect x="142" y="402" width="228" height="14" rx="7" fill="#C59B48"/>
+</svg>

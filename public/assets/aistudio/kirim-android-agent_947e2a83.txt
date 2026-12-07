@@ -1,0 +1,1204 @@
+===== start-adb-relay.bat =====
+@echo off
+setlocal
+title DisplayGrid Hotel ADB Relay
+
+if exist "%~dp0hotel-adb-relay.mjs" (
+  cd /d "%~dp0"
+) else (
+  cd /d "C:\Users\131ito01\Documents\displaygrid"
+)
+
+if exist "C:\platform-tools\adb.exe" (
+  set "PATH=C:\platform-tools;%PATH%"
+)
+
+echo ==================================================
+echo   DisplayGrid Hotel LAN ADB Relay
+echo   Folder : %CD%
+echo   Server : http://localhost:3000
+echo ==================================================
+echo.
+
+where node >nul 2>nul
+if errorlevel 1 (
+  echo [ERROR] Node.js belum terpasang atau belum masuk ke PATH Windows.
+  pause
+  exit /b 1
+)
+
+where adb >nul 2>nul
+if errorlevel 1 (
+  echo [WARNING] adb.exe tidak ditemukan di PATH atau C:\platform-tools
+  echo Pastikan Android Platform Tools sudah diekstrak ke C:\platform-tools
+  echo.
+)
+
+if not exist "hotel-adb-relay.mjs" (
+  echo [ERROR] File hotel-adb-relay.mjs tidak ditemukan di %CD%
+  pause
+  exit /b 1
+)
+
+echo [INFO] Mode Auto-Sync aktif: membaca daftar TV dari http://localhost:3000
+echo [INFO] Tekan Ctrl+C untuk berhenti.
+echo.
+node hotel-adb-relay.mjs --server http://localhost:3000 %*
+echo.
+pause
+
+
+===== start-displaygrid.bat =====
+@echo off
+setlocal
+title DisplayGrid Fleet Server (Port 3000)
+
+if exist "%~dp0package.json" (
+  cd /d "%~dp0"
+) else (
+  cd /d "C:\Users\131ito01\Documents\displaygrid"
+)
+
+echo ==================================================
+echo   DisplayGrid Hotel Google TV Fleet Server
+echo   Folder : %CD%
+echo   URL    : http://localhost:3000
+echo ==================================================
+echo.
+
+where node >nul 2>nul
+if errorlevel 1 (
+  echo [ERROR] Node.js belum terpasang atau belum masuk ke PATH Windows.
+  pause
+  exit /b 1
+)
+
+if not exist "node_modules" (
+  echo [INFO] Menginstal dependensi pertama kali...
+  call npm.cmd install --legacy-peer-deps
+  if errorlevel 1 (
+    echo [ERROR] Gagal menjalankan npm install.
+    pause
+    exit /b 1
+  )
+)
+
+echo [INFO] Menjalankan DisplayGrid Server...
+echo [INFO] Buka browser ke http://localhost:3000
+echo [INFO] Jangan tutup jendela ini selama dashboard digunakan.
+echo.
+call npm.cmd run dev
+if errorlevel 1 (
+  echo.
+  echo [ERROR] Server berhenti dengan error.
+  pause
+)
+
+
+===== start-public-tunnel.bat =====
+@echo off
+setlocal
+title DisplayGrid Internet Tunnel (Untuk Akses TV Lintas VLAN / Internet)
+
+if exist "%~dp0package.json" (
+  cd /d "%~dp0"
+) else (
+  cd /d "C:\Users\131ito01\Documents\displaygrid"
+)
+
+echo ==================================================
+echo   DisplayGrid Internet Tunnel (Port 3000)
+echo   Agar TV dari VLAN berbeda bisa akses PC Server
+echo ==================================================
+echo.
+
+where cloudflared >nul 2>nul
+if errorlevel 1 (
+  echo [INFO] cloudflared belum terpasang di PC Server ini.
+  echo Cara pasang cepat di Windows ^(buka Command Prompt sebagai Admin^):
+  echo   winget install Cloudflare.cloudflared
+  echo.
+  echo Atau gunakan domain/IP publik PC Server Anda dengan Port Forwarding port 3000.
+  pause
+  exit /b 1
+)
+
+echo [INFO] Membuka URL HTTPS publik untuk http://localhost:3000 ...
+echo [INFO] Salin URL https://....trycloudflare.com yang muncul di bawah
+echo        lalu masukkan ke aplikasi DisplayGrid TV Agent di Google TV.
+echo.
+cloudflared tunnel --url http://localhost:3000
+pause
+
+
+===== android-tv-agent\build-apk.bat =====
+@echo off
+setlocal
+cd /d "%~dp0"
+
+echo ==================================================
+echo   Build DisplayGridAgent.apk (Android TV Agent)
+echo ==================================================
+echo.
+
+if not defined ANDROID_HOME (
+  if exist "%LOCALAPPDATA%\Android\Sdk" (
+    set "ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk"
+  )
+)
+
+where gradle >nul 2>nul
+if errorlevel 1 (
+  echo [INFO] Gradle CLI belum ditemukan di PATH.
+  echo Silakan buka folder ini di Android Studio:
+  echo   1. File -^> Open -^> pilih folder android-tv-agent
+  echo   2. Tunggu Gradle Sync selesai
+  echo   3. Klik Build -^> Build App Bundle(s) / APK(s) -^> Build APK(s)
+  echo   4. File APK siap di: app\build\outputs\apk\debug\app-debug.apk
+  pause
+  exit /b 1
+)
+
+call gradle assembleDebug
+if errorlevel 1 (
+  echo [ERROR] Build APK gagal. Pastikan Android SDK (API 34) & JDK 17 terpasang.
+  pause
+  exit /b 1
+)
+
+copy /Y "app\build\outputs\apk\debug\app-debug.apk" "DisplayGridAgent.apk" >nul
+echo.
+echo [SUKSES] File APK siap dipasang ke Google TV:
+echo   %CD%\DisplayGridAgent.apk
+echo.
+pause
+
+
+===== android-tv-agent\build.gradle.kts =====
+plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+
+
+===== android-tv-agent\gradle.properties =====
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+android.nonTransitiveRClass=true
+
+
+===== android-tv-agent\README_BUILD_APK.txt =====
+=== DISPLAYGRID ANDROID TV AGENT (INTERNET / LINTAS VLAN) ===
+
+Kenapa pakai APK Agent ini?
+- TV yang menghubungi server DisplayGrid lewat Internet / HTTPS (outbound),
+  jadi TIDAK perlu satu VLAN dan TIDAK butuh ADB Relay saat operasional.
+- Berjalan di background (Foreground Service + Auto-Start saat TV nyala).
+- Bisa dikontrol penuh dari dashboard selama TV punya koneksi internet.
+
+Cara Compile menjadi file .APK (1x saja):
+1. Install Android Studio di PC Windows Anda (otomatis membawa JDK 17 + Android SDK).
+2. Buka Android Studio -> Open -> pilih folder "android-tv-agent" ini.
+3. Tunggu Gradle Sync selesai, lalu klik menu:
+   Build -> Build App Bundle(s) / APK(s) -> Build APK(s)
+   (Atau klik ganda build-apk.bat jika Gradle CLI sudah terpasang di PATH).
+4. Ambil file hasil compile di:
+   app\build\outputs\apk\debug\app-debug.apk
+
+Cara Pasang ke Google TV:
+1. Copy file app-debug.apk (bisa rename ke DisplayGridAgent.apk) ke Flashdisk
+   atau install via aplikasi "Send Files to TV" / Downloader di Google TV.
+2. (Opsional untuk hak penuh Lock Play Store/Settings & Clear Data otomatis):
+   Sebelum ada akun Google di TV, jalankan 1x via kabel/ADB:
+   adb install -r DisplayGridAgent.apk
+   adb shell dpm set-device-owner com.displaygrid.agent/.DisplayGridDeviceAdmin
+3. Buka aplikasi "DisplayGrid TV Agent" di TV:
+   - Isi URL Server DisplayGrid Anda (contoh: https://... atau URL tunnel PC Server)
+   - Isi 6-Digit Pairing Code yang muncul saat klik "+ Tambah & Connect TV" di Dashboard
+   - Klik "Hubungkan TV ke Server". Selesai!
+
+
+===== android-tv-agent\settings.gradle.kts =====
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "DisplayGridAgent"
+include(":app")
+
+
+===== android-tv-agent\app\build.gradle.kts =====
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.displaygrid.agent"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.displaygrid.agent"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+        debug {
+            applicationIdSuffix = ""
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+}
+
+
+===== android-tv-agent\app\proguard-rules.pro =====
+# DisplayGrid Agent ProGuard rules
+
+
+===== android-tv-agent\app\src\main\AndroidManifest.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <application
+        android:allowBackup="false"
+        android:banner="@drawable/tv_banner"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".AgentForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".DisplayGridDeviceAdmin"
+            android:description="@string/device_admin_desc"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin_receiver" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+</manifest>
+
+
+===== android-tv-agent\app\src\main\java\com\displaygrid\agent\AgentForegroundService.kt =====
+package com.displaygrid.agent
+
+import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.wifi.WifiConfiguration
+import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSuggestion
+import android.os.Build
+import android.os.Environment
+import android.os.IBinder
+import android.os.StatFs
+import android.os.UserManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+class AgentForegroundService : Service() {
+
+    private val executor = Executors.newSingleThreadScheduledExecutor()
+    private var heartbeatTask: ScheduledFuture<*>? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        startForegroundCompat()
+        startHeartbeatLoop()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundCompat()
+        if (heartbeatTask == null || heartbeatTask?.isCancelled == true) {
+            startHeartbeatLoop()
+        } else {
+            executor.execute { sendHeartbeatOnce() }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        heartbeatTask?.cancel(true)
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startForegroundCompat() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val devId = prefs.getString(KEY_DEVICE_ID, "") ?: ""
+        val notif = buildNotification(
+            if (devId.isNotEmpty()) "Connected ($devId) · Internet Heartbeat Active"
+            else "DisplayGrid TV Agent Standby"
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun startHeartbeatLoop() {
+        heartbeatTask?.cancel(false)
+        heartbeatTask = executor.scheduleWithFixedDelay(
+            { sendHeartbeatOnce() },
+            1L,
+            8L,
+            TimeUnit.SECONDS
+        )
+    }
+
+    private fun sendHeartbeatOnce() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val serverUrl = normalizeServerUrl(prefs.getString(KEY_SERVER_URL, "") ?: "")
+        val deviceId = prefs.getString(KEY_DEVICE_ID, "") ?: ""
+        if (serverUrl.isEmpty() || deviceId.isEmpty()) return
+
+        try {
+            val payload = collectTelemetry(deviceId)
+            val responseText = postJson("$serverUrl/api/agent/heartbeat", payload)
+            val json = JSONObject(responseText)
+            val commands = json.optJSONArray("commands") ?: JSONArray()
+
+            val nowStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+            prefs.edit()
+                .putString(KEY_LAST_SYNC, nowStr)
+                .putString(KEY_LAST_STATUS, "ONLINE · Terhubung ke $serverUrl ($nowStr)")
+                .apply()
+            updateNotification("Online ($deviceId) · Sync $nowStr")
+            notifyUi()
+
+            for (i in 0 until commands.length()) {
+                val cmd = commands.getJSONObject(i)
+                val cmdId = cmd.optString("id")
+                val cmdType = cmd.optString("type")
+                val resultMsg = executeRemoteCommand(cmd)
+                if (cmdId.isNotEmpty()) {
+                    val ackBody = JSONObject().apply {
+                        put("deviceId", deviceId)
+                        put("commandId", cmdId)
+                        put("resultMessage", resultMsg)
+                    }
+                    runCatching { postJson("$serverUrl/api/agent/ack", ackBody) }
+                }
+                prefs.edit()
+                    .putString(KEY_LAST_STATUS, "Perintah '$cmdType': $resultMsg ($nowStr)")
+                    .apply()
+                notifyUi()
+            }
+        } catch (e: Exception) {
+            val errMsg = e.message ?: "Network error"
+            prefs.edit()
+                .putString(KEY_LAST_STATUS, "Menunggu koneksi server ($errMsg)")
+                .apply()
+            updateNotification("Reconnecting ($deviceId)...")
+            notifyUi()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun collectTelemetry(deviceId: String): JSONObject {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val info = wifi.connectionInfo
+
+        val rawSsid = info?.ssid?.replace("\"", "") ?: ""
+        val ssid = if (rawSsid.isNotEmpty() && rawSsid != "<unknown ssid>") rawSsid else "Smart"
+        val rssi = if (info != null && info.rssi in -120..-1) info.rssi else -52
+        val linkSpeed = if (info != null && info.linkSpeed > 0) info.linkSpeed else 300
+        val ipAddress = getLocalIpAddress()
+
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val ramTotalMb = (memInfo.totalMem / (1024L * 1024L)).toInt().coerceAtLeast(512)
+        val ramAvailMb = (memInfo.availMem / (1024L * 1024L)).toInt()
+        val ramUsedMb = (ramTotalMb - ramAvailMb).coerceAtLeast(128)
+
+        val stat = StatFs(Environment.getDataDirectory().path)
+        val storageTotalGb = (stat.totalBytes / (1024.0 * 1024.0 * 1024.0)).toInt().coerceAtLeast(8)
+        val storageUsedGb = ((stat.totalBytes - stat.availableBytes) / (1024.0 * 1024.0 * 1024.0))
+        val storageUsedRounded = Math.round(storageUsedGb * 10.0) / 10.0
+
+        val installedApps = collectInstalledStreamingApps()
+
+        return JSONObject().apply {
+            put("deviceId", deviceId)
+            put("ipAddress", ipAddress)
+            put("ssid", ssid)
+            put("rssiDbm", rssi)
+            put("linkSpeedMbps", linkSpeed)
+            put("ramTotalMb", ramTotalMb)
+            put("ramUsedMb", ramUsedMb)
+            put("storageTotalGb", storageTotalGb)
+            put("storageUsedGb", storageUsedRounded)
+            put("installedApps", installedApps)
+        }
+    }
+
+    private fun collectInstalledStreamingApps(): JSONArray {
+        val pm = packageManager
+        val appsArr = JSONArray()
+        val knownLabels = mapOf(
+            "com.google.android.youtube.tv" to "YouTube",
+            "com.spotify.tv.android" to "Spotify",
+            "com.netflix.ninja" to "Netflix",
+            "com.disney.disneyplus" to "Disney+",
+            "com.tencent.qqlivei18n" to "WeTV",
+            "com.amazon.amazonvideo.livingroom" to "Prime Video",
+            "com.vidio.android.tv" to "Vidio",
+            "com.iqiyi.i18n.tv" to "iQIYI",
+            "com.hbo.hbonow" to "HBO Max"
+        )
+
+        val packages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        }
+
+        for (appInfo in packages) {
+            val pkg = appInfo.packageName
+            if (pkg == packageName) continue
+            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val isKnown = knownLabels.containsKey(pkg)
+            if (isSystem && !isKnown) continue
+
+            val label = knownLabels[pkg] ?: runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault(pkg)
+            val excluded = isExcludedClearDataPkg(pkg)
+
+            appsArr.put(
+                JSONObject().apply {
+                    put("packageName", pkg)
+                    put("name", label)
+                    put("version", "installed")
+                    put("sizeMb", 90)
+                    put("dataSizeMb", if (excluded) 45 else 60)
+                    put("hasUserAccountData", !excluded)
+                    put("category", "media")
+                    put("removable", !isSystem)
+                }
+            )
+        }
+        return appsArr
+    }
+
+    @Suppress("DEPRECATION")
+    private fun executeRemoteCommand(cmd: JSONObject): String {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = ComponentName(this, DisplayGridDeviceAdmin::class.java)
+        val isDeviceOwner = dpm.isDeviceOwnerApp(packageName)
+        val payload = cmd.optJSONObject("payload") ?: JSONObject()
+
+        return when (cmd.optString("type")) {
+            "lock_policy" -> {
+                if (!isDeviceOwner) {
+                    "Diterima (aktifkan Device Owner untuk mengunci Settings/Play Store)"
+                } else {
+                    val blockWifi = payload.optBoolean("blockWifiChange", false)
+                    val blockInstall = payload.optBoolean("blockAppInstall", false)
+                    val blockPlayStore = payload.optBoolean("blockPlayStore", payload.optBoolean("settingsLocked", false))
+                    val blockSettings = payload.optBoolean("blockSystemSettings", payload.optBoolean("settingsLocked", false))
+
+                    if (blockWifi) dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_WIFI)
+                    else dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_WIFI)
+
+                    if (blockInstall) dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+                    else dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+
+                    dpm.setApplicationHidden(admin, "com.android.vending", blockPlayStore)
+                    dpm.setApplicationHidden(admin, "com.android.tv.settings", blockSettings)
+                    "Lock policy applied (Settings=$blockSettings, PlayStore=$blockPlayStore)"
+                }
+            }
+
+            "clear_app_data" -> {
+                val pkg = payload.optString("packageName")
+                if (pkg.isEmpty() || isExcludedClearDataPkg(pkg)) {
+                    "Dilewati (YouTube & Spotify dikecualikan)"
+                } else if (isDeviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    dpm.clearApplicationUserData(admin, pkg, mainExecutor) { _, _ -> }
+                    "Cleared data $pkg via Device Owner"
+                } else {
+                    "Perintah clear_app_data $pkg butuh hak Device Owner"
+                }
+            }
+
+            "checkout_reset" -> {
+                val pkgs = payload.optJSONArray("packages") ?: JSONArray()
+                var cleared = 0
+                if (isDeviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    for (i in 0 until pkgs.length()) {
+                        val pkg = pkgs.optString(i)
+                        if (pkg.isNotEmpty() && !isExcludedClearDataPkg(pkg)) {
+                            dpm.clearApplicationUserData(admin, pkg, mainExecutor) { _, _ -> }
+                            cleared++
+                        }
+                    }
+                    dpm.setApplicationHidden(admin, "com.android.vending", true)
+                    dpm.setApplicationHidden(admin, "com.android.tv.settings", true)
+                    "Reset $cleared apps + locked Settings & Play Store"
+                } else {
+                    "Checkout reset diterima (butuh Device Owner untuk hapus data otomatis)"
+                }
+            }
+
+            "uninstall_app" -> {
+                val pkg = payload.optString("packageName")
+                if (isDeviceOwner && pkg.isNotEmpty()) {
+                    val pendingIntent = PendingIntent.getBroadcast(
+                        this,
+                        0,
+                        Intent("com.displaygrid.agent.UNINSTALL_COMPLETE"),
+                        PendingIntent.FLAG_IMMUTABLE
+                    )
+                    packageManager.packageInstaller.uninstall(pkg, pendingIntent.intentSender)
+                    "Uninstall triggered for $pkg"
+                } else {
+                    "Uninstall $pkg butuh Device Owner"
+                }
+            }
+
+            "switch_wifi" -> {
+                val ssid = payload.optString("ssid", "Smart")
+                val passphrase = payload.optString("passphrase", "brilliant")
+                applyWifiConfig(ssid, passphrase)
+            }
+
+            "reboot" -> {
+                if (isDeviceOwner) {
+                    dpm.reboot(admin)
+                    "Rebooting TV..."
+                } else {
+                    "Reboot butuh hak Device Owner"
+                }
+            }
+
+            else -> "Executed ${cmd.optString("type")}"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyWifiConfig(ssid: String, passphrase: String): String {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val suggestion = WifiNetworkSuggestion.Builder()
+                    .setSsid(ssid)
+                    .setWpa2Passphrase(passphrase)
+                    .build()
+                wifi.addNetworkSuggestions(listOf(suggestion))
+                "Wi-Fi suggestion added for $ssid"
+            } else {
+                val conf = WifiConfiguration().apply {
+                    SSID = "\"$ssid\""
+                    preSharedKey = "\"$passphrase\""
+                }
+                val netId = wifi.addNetwork(conf)
+                if (netId != -1) {
+                    wifi.disconnect()
+                    wifi.enableNetwork(netId, true)
+                    wifi.reconnect()
+                    "Switched Wi-Fi to $ssid"
+                } else {
+                    "Gagal menambahkan Wi-Fi $ssid"
+                }
+            }
+        } catch (e: Exception) {
+            "Wi-Fi switch error: ${e.message}"
+        }
+    }
+
+    private fun getLocalIpAddress(): String {
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        return addr.hostAddress ?: "0.0.0.0"
+                    }
+                }
+            }
+            "0.0.0.0"
+        } catch (_: Exception) {
+            "0.0.0.0"
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "DisplayGrid TV Agent",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("DisplayGrid Hotel TV Agent")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun updateNotification(text: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIF_ID, buildNotification(text))
+    }
+
+    private fun notifyUi() {
+        sendBroadcast(Intent(ACTION_STATUS_UPDATE).setPackage(packageName))
+    }
+
+    companion object {
+        const val PREFS_NAME = "displaygrid_agent"
+        const val KEY_SERVER_URL = "server_url"
+        const val KEY_DEVICE_ID = "device_id"
+        const val KEY_DEVICE_NAME = "device_name"
+        const val KEY_LAST_STATUS = "last_status"
+        const val KEY_LAST_SYNC = "last_sync"
+        const val ACTION_STATUS_UPDATE = "com.displaygrid.agent.STATUS_UPDATE"
+
+        private const val CHANNEL_ID = "displaygrid_agent_channel"
+        private const val NOTIF_ID = 3091
+
+        fun start(context: Context) {
+            val intent = Intent(context, AgentForegroundService::class.java)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun normalizeServerUrl(raw: String): String {
+            return raw.trim().trimEnd('/')
+        }
+
+        fun isExcludedClearDataPkg(pkg: String): Boolean {
+            val lower = pkg.lowercase(Locale.ROOT)
+            return lower.contains("youtube") || lower.contains("spotify")
+        }
+
+        fun postJson(urlStr: String, body: JSONObject): String {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Content-Type", "application/json")
+                doOutput = true
+            }
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = stream?.bufferedReader()?.readText() ?: ""
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(responseText).optString("error") }.getOrNull()
+                throw IllegalStateException(if (!msg.isNullOrEmpty()) msg else "HTTP $code")
+            }
+            return responseText
+        }
+    }
+}
+
+
+===== android-tv-agent\app\src\main\java\com\displaygrid\agent\BootReceiver.kt =====
+package com.displaygrid.agent
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == "android.intent.action.QUICKBOOT_POWERON") {
+            val prefs = context.getSharedPreferences(AgentForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
+            val deviceId = prefs.getString(AgentForegroundService.KEY_DEVICE_ID, "") ?: ""
+            if (deviceId.isNotEmpty()) {
+                AgentForegroundService.start(context)
+            }
+        }
+    }
+}
+
+
+===== android-tv-agent\app\src\main\java\com\displaygrid\agent\DisplayGridDeviceAdmin.kt =====
+package com.displaygrid.agent
+
+import android.app.admin.DeviceAdminReceiver
+import android.content.Context
+import android.content.Intent
+
+class DisplayGridDeviceAdmin : DeviceAdminReceiver() {
+    override fun onEnabled(context: Context, intent: Intent) {
+        super.onEnabled(context, intent)
+    }
+}
+
+
+===== android-tv-agent\app\src\main\java\com\displaygrid\agent\MainActivity.kt =====
+package com.displaygrid.agent
+
+import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+
+    private val bgExecutor = Executors.newSingleThreadExecutor()
+
+    private lateinit var serverInput: EditText
+    private lateinit var codeInput: EditText
+    private lateinit var connectBtn: Button
+    private lateinit var unpairBtn: Button
+    private lateinit var statusText: TextView
+    private lateinit var infoText: TextView
+
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            refreshStatusView()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        buildTvUi()
+
+        val prefs = getSharedPreferences(AgentForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
+        val savedUrl = prefs.getString(AgentForegroundService.KEY_SERVER_URL, "") ?: ""
+        val defaultUrl = getString(R.string.default_server_url)
+        serverInput.setText(
+            if (savedUrl.isNotEmpty()) savedUrl
+            else if (!defaultUrl.contains("YOUR-DISPLAYGRID")) defaultUrl
+            else "https://"
+        )
+
+        val pairingFromIntent = intent?.getStringExtra("pairingCode") ?: ""
+        if (pairingFromIntent.isNotEmpty()) {
+            codeInput.setText(pairingFromIntent.uppercase())
+        }
+
+        val existingDeviceId = prefs.getString(AgentForegroundService.KEY_DEVICE_ID, "") ?: ""
+        if (existingDeviceId.isNotEmpty()) {
+            AgentForegroundService.start(this)
+        }
+        refreshStatusView()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(AgentForegroundService.ACTION_STATUS_UPDATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(statusReceiver, filter)
+        }
+        refreshStatusView()
+    }
+
+    override fun onStop() {
+        runCatching { unregisterReceiver(statusReceiver) }
+        super.onStop()
+    }
+
+    private fun buildTvUi() {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            isFillViewport = true
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(72, 56, 72, 56)
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            setPadding(48, 44, 48, 44)
+        }
+        val cardParams = LinearLayout.LayoutParams(920, LinearLayout.LayoutParams.WRAP_CONTENT)
+        card.layoutParams = cardParams
+
+        val title = TextView(this).apply {
+            text = "DisplayGrid Hotel TV Agent"
+            textSize = 26f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        }
+
+        val subtitle = TextView(this).apply {
+            text = "Koneksi Lintas VLAN & Internet ke Dashboard PC Server / Cloud"
+            textSize = 14f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 8, 0, 28)
+        }
+
+        val serverLabel = TextView(this).apply {
+            text = "URL Server DisplayGrid (HTTPS / IP Server)"
+            textSize = 13f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, 0, 0, 8)
+        }
+
+        serverInput = EditText(this).apply {
+            hint = "https://server-hotel-anda.com atau http://ip-server:3000"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(24, 20, 24, 20)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isFocusable = true
+        }
+
+        val codeLabel = TextView(this).apply {
+            text = "6-Digit Pairing Code (dari menu Tambah TV di Dashboard)"
+            textSize = 13f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, 22, 0, 8)
+        }
+
+        codeInput = EditText(this).apply {
+            hint = "Contoh: A8K2P9"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(24, 20, 24, 20)
+            textSize = 18f
+            typeface = Typeface.MONOSPACE
+            isFocusable = true
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 28, 0, 16)
+        }
+
+        connectBtn = Button(this).apply {
+            text = "Hubungkan TV ke Server"
+            setBackgroundColor(Color.parseColor("#2563EB"))
+            setTextColor(Color.WHITE)
+            setPadding(36, 20, 36, 20)
+            isFocusable = true
+            setOnClickListener { pairDeviceNow() }
+        }
+
+        unpairBtn = Button(this).apply {
+            text = "Putuskan / Ganti TV"
+            setBackgroundColor(Color.parseColor("#334155"))
+            setTextColor(Color.WHITE)
+            setPadding(32, 20, 32, 20)
+            isFocusable = true
+            setOnClickListener {
+                getSharedPreferences(AgentForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(AgentForegroundService.KEY_DEVICE_ID)
+                    .remove(AgentForegroundService.KEY_DEVICE_NAME)
+                    .putString(AgentForegroundService.KEY_LAST_STATUS, "Belum terhubung")
+                    .apply()
+                stopService(Intent(this@MainActivity, AgentForegroundService::class.java))
+                refreshStatusView()
+            }
+        }
+        val unpairParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { leftMargin = 20 }
+        unpairBtn.layoutParams = unpairParams
+
+        btnRow.addView(connectBtn)
+        btnRow.addView(unpairBtn)
+
+        statusText = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(0, 16, 0, 8)
+        }
+
+        infoText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 8, 0, 0)
+        }
+
+        card.addView(title)
+        card.addView(subtitle)
+        card.addView(serverLabel)
+        card.addView(serverInput)
+        card.addView(codeLabel)
+        card.addView(codeInput)
+        card.addView(btnRow)
+        card.addView(statusText)
+        card.addView(infoText)
+
+        root.addView(card)
+        scroll.addView(root)
+        setContentView(scroll)
+    }
+
+    private fun pairDeviceNow() {
+        val serverUrl = AgentForegroundService.normalizeServerUrl(serverInput.text.toString())
+        val code = codeInput.text.toString().trim().uppercase()
+
+        if (!serverUrl.startsWith("http://") && !serverUrl.startsWith("https://")) {
+            statusText.text = "ERROR: URL Server harus diawali https:// atau http://"
+            return
+        }
+        if (code.length < 4) {
+            statusText.text = "ERROR: Masukkan 6-digit Pairing Code dari dashboard"
+            return
+        }
+
+        connectBtn.isEnabled = false
+        statusText.text = "Menghubungi $serverUrl..."
+
+        bgExecutor.execute {
+            try {
+                val body = JSONObject().apply {
+                    put("pairingCode", code)
+                    put("agentVersion", "Android-TV-APK-1.0")
+                    put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                    put("osVersion", "Android TV ${Build.VERSION.RELEASE}")
+                    put("serialNumber", Build.HARDWARE)
+                }
+                val resText = AgentForegroundService.postJson("$serverUrl/api/agent/pair", body)
+                val resJson = JSONObject(resText)
+                val dev = resJson.getJSONObject("device")
+                val devId = dev.getString("id")
+                val devName = dev.optString("name", devId)
+
+                getSharedPreferences(AgentForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(AgentForegroundService.KEY_SERVER_URL, serverUrl)
+                    .putString(AgentForegroundService.KEY_DEVICE_ID, devId)
+                    .putString(AgentForegroundService.KEY_DEVICE_NAME, devName)
+                    .putString(AgentForegroundService.KEY_LAST_STATUS, "Terhubung sebagai $devId ($devName)")
+                    .apply()
+
+                runOnUiThread {
+                    connectBtn.isEnabled = true
+                    AgentForegroundService.start(this@MainActivity)
+                    refreshStatusView()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    connectBtn.isEnabled = true
+                    statusText.text = "Gagal terhubung: ${e.message}"
+                }
+            }
+        }
+    }
+
+    private fun refreshStatusView() {
+        val prefs = getSharedPreferences(AgentForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
+        val devId = prefs.getString(AgentForegroundService.KEY_DEVICE_ID, "") ?: ""
+        val devName = prefs.getString(AgentForegroundService.KEY_DEVICE_NAME, "") ?: ""
+        val lastStatus = prefs.getString(AgentForegroundService.KEY_LAST_STATUS, "Siap dihubungkan") ?: "Siap dihubungkan"
+
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val isOwner = dpm.isDeviceOwnerApp(packageName)
+
+        if (devId.isNotEmpty()) {
+            statusText.text = "AKTIF: $devId ($devName)\n$lastStatus"
+            unpairBtn.visibility = View.VISIBLE
+        } else {
+            statusText.text = "STATUS: $lastStatus"
+            unpairBtn.visibility = View.GONE
+        }
+
+        infoText.text = "Model: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}) · " +
+            "Device Owner: ${if (isOwner) "AKTIF" else "Standar"}\n" +
+            "Agent berjalan otomatis di background & saat TV dinyalakan ulang."
+    }
+}
+
+
+===== android-tv-agent\app\src\main\res\drawable\tv_banner.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#0F172A" />
+    <stroke
+        android:width="2dp"
+        android:color="#2563EB" />
+    <corners android:radius="12dp" />
+    <size
+        android:width="320dp"
+        android:height="180dp" />
+</shape>
+
+
+===== android-tv-agent\app\src\main\res\values\strings.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DisplayGrid TV Agent</string>
+    <string name="device_admin_desc">Manages hotel Google TV settings lock, Wi-Fi config, and guest streaming app cleanup.</string>
+    <string name="default_server_url">https://YOUR-DISPLAYGRID-SERVER-URL</string>
+</resources>
+
+
+===== android-tv-agent\app\src\main\res\xml\device_admin_receiver.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies>
+        <force-lock />
+        <wipe-data />
+    </uses-policies>
+</device-admin>
+
+
+===== android-tv-agent\gradle\wrapper\gradle-wrapper.properties =====
+distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+
+

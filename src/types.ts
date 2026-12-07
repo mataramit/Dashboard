@@ -54,6 +54,7 @@ export interface SignageMediaItem {
   id: string;
   type: 'image' | 'video';
   url: string;
+  driveFileId?: string;
   originalName: string;
   mimeType: string;
 }

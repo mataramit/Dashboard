@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
-import { authFetch } from '../services/authClient';
+import {
+  authFetch,
+  clearInMemoryDriveAccessToken,
+  connectGoogleDriveWithPopup,
+  getInMemoryDriveAccessToken,
+} from '../services/authClient';
+import {
+  buildSignageDriveUrl,
+  deleteGoogleDriveFile,
+  ensureGoogleDriveFilePublic,
+  GoogleDriveAuthExpiredError,
+  listGoogleDriveSignageFiles,
+  uploadSignageFilesToGoogleDrive,
+  type DriveSignageFileEntry,
+} from '../services/googleDriveSignageService';
 import type {
   SignageEvent,
   SignageMediaItem,
@@ -70,6 +84,13 @@ export function useSignageAdmin(enabled = true) {
   });
   const [isLoading, setIsLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
+  const [driveConnected, setDriveConnected] = useState<boolean>(() =>
+    Boolean(getInMemoryDriveAccessToken())
+  );
+
+  useEffect(() => {
+    setDriveConnected(Boolean(getInMemoryDriveAccessToken()));
+  }, [enabled]);
 
   const fetchState = useCallback(async () => {
     if (!enabled) {
@@ -172,6 +193,35 @@ export function useSignageAdmin(enabled = true) {
     };
   }, [enabled, fetchState]);
 
+  const connectGoogleDrive = useCallback(async (): Promise<string> => {
+    const token = await connectGoogleDriveWithPopup();
+    setDriveConnected(true);
+    return token;
+  }, []);
+
+  const withDriveToken = useCallback(
+    async <T>(operation: (token: string) => Promise<T>): Promise<T> => {
+      let token = getInMemoryDriveAccessToken();
+      if (!token) {
+        token = await connectGoogleDrive();
+      }
+      try {
+        const result = await operation(token);
+        setDriveConnected(true);
+        return result;
+      } catch (err) {
+        if (err instanceof GoogleDriveAuthExpiredError) {
+          clearInMemoryDriveAccessToken();
+          setDriveConnected(false);
+          const refreshed = await connectGoogleDrive();
+          return operation(refreshed);
+        }
+        throw err;
+      }
+    },
+    [connectGoogleDrive]
+  );
+
   const createScreen = useCallback(
     async (input: ScreenInput): Promise<SignageScreen> => {
       const res = await authFetch('/api/signage/screens', {
@@ -222,21 +272,39 @@ export function useSignageAdmin(enabled = true) {
 
   const uploadMediaFiles = useCallback(
     async (files: File[]): Promise<SignageMediaItem[]> => {
-      const formData = new FormData();
-      for (const file of files) {
-        formData.append('files', file);
-      }
-      const res = await authFetch('/api/signage/upload', {
-        method: 'POST',
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal mengunggah media.');
-      }
-      return (data.items || []) as SignageMediaItem[];
+      return withDriveToken((token) => uploadSignageFilesToGoogleDrive(files, token));
     },
-    []
+    [withDriveToken]
+  );
+
+  const listDriveMediaFiles = useCallback(async (): Promise<
+    DriveSignageFileEntry[]
+  > => {
+    return withDriveToken((token) => listGoogleDriveSignageFiles(token));
+  }, [withDriveToken]);
+
+  const pickDriveMediaEntry = useCallback(
+    async (entry: DriveSignageFileEntry): Promise<SignageMediaItem> => {
+      await withDriveToken((token) =>
+        ensureGoogleDriveFilePublic(entry.fileId, token)
+      );
+      return {
+        id: `med-${crypto.randomUUID().slice(0, 8)}`,
+        type: entry.type,
+        url: buildSignageDriveUrl(entry.fileId),
+        driveFileId: entry.fileId,
+        originalName: entry.name.slice(0, 120),
+        mimeType: entry.mimeType.slice(0, 80),
+      };
+    },
+    [withDriveToken]
+  );
+
+  const deleteDriveMediaFile = useCallback(
+    async (fileId: string): Promise<void> => {
+      await withDriveToken((token) => deleteGoogleDriveFile(fileId, token));
+    },
+    [withDriveToken]
   );
 
   const deleteMediaFile = useCallback(async (url: string): Promise<void> => {
@@ -301,11 +369,16 @@ export function useSignageAdmin(enabled = true) {
     connectedScreenSlugs: state.connectedScreenSlugs,
     isLoading,
     error,
+    driveConnected,
+    connectGoogleDrive,
     refreshState: fetchState,
     createScreen,
     updateScreen,
     deleteScreen,
     uploadMediaFiles,
+    listDriveMediaFiles,
+    pickDriveMediaEntry,
+    deleteDriveMediaFile,
     deleteMediaFile,
     createEvent,
     updateEvent,

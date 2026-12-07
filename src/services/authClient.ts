@@ -1,4 +1,4 @@
-import { signInWithPopup, signOut } from 'firebase/auth';
+import { GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import { ensureOwnerOrRecordLogin } from './firebaseUsersService';
 
@@ -37,6 +37,7 @@ export interface UserAccessRecordDto {
 
 // Stored strictly in JS memory (never localStorage or sessionStorage)
 let inMemoryBearerToken: string | null = null;
+let inMemoryDriveAccessToken: string | null = null;
 
 export function setInMemoryAuthToken(token: string | null): void {
   inMemoryBearerToken = token;
@@ -44,6 +45,18 @@ export function setInMemoryAuthToken(token: string | null): void {
 
 export function getInMemoryAuthToken(): string | null {
   return inMemoryBearerToken;
+}
+
+export function setInMemoryDriveAccessToken(token: string | null): void {
+  inMemoryDriveAccessToken = token;
+}
+
+export function getInMemoryDriveAccessToken(): string | null {
+  return inMemoryDriveAccessToken;
+}
+
+export function clearInMemoryDriveAccessToken(): void {
+  inMemoryDriveAccessToken = null;
 }
 
 export function getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -140,11 +153,33 @@ export async function syncSessionWithBackend(
 
 export async function signInWithFirebaseGoogle(): Promise<SessionStatusResponse> {
   const credential = await signInWithPopup(auth, googleProvider);
+  const oauthCredential = GoogleAuthProvider.credentialFromResult(credential);
+  if (oauthCredential?.accessToken) {
+    setInMemoryDriveAccessToken(oauthCredential.accessToken);
+  }
   if (credential.user.emailVerified) {
     await ensureOwnerOrRecordLogin(credential.user);
   }
   const idToken = await credential.user.getIdToken();
   return syncSessionWithBackend(idToken);
+}
+
+export async function connectGoogleDriveWithPopup(): Promise<string> {
+  const credential = await signInWithPopup(auth, googleProvider);
+  const oauthCredential = GoogleAuthProvider.credentialFromResult(credential);
+  const accessToken = oauthCredential?.accessToken;
+  if (!accessToken) {
+    throw new Error(
+      'Izin akses Google Drive tidak diterima. Pastikan Anda mencentang izin Google Drive saat login.'
+    );
+  }
+  setInMemoryDriveAccessToken(accessToken);
+  if (credential.user.emailVerified) {
+    await ensureOwnerOrRecordLogin(credential.user).catch(() => undefined);
+    const idToken = await credential.user.getIdToken();
+    await syncSessionWithBackend(idToken).catch(() => undefined);
+  }
+  return accessToken;
 }
 
 export async function logoutAuthSession(): Promise<void> {
@@ -153,6 +188,7 @@ export async function logoutAuthSession(): Promise<void> {
     await authFetch('/api/auth/logout', { method: 'POST' });
   } finally {
     setInMemoryAuthToken(null);
+    clearInMemoryDriveAccessToken();
   }
 }
 

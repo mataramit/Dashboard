@@ -34,6 +34,7 @@ import { useSignageAdmin } from './hooks/useSignageAdmin';
 import { appTranslations } from './i18n/appTranslations';
 import { SUPPORTED_LOCALES } from './i18n/translations';
 import {
+  clearInMemoryDriveAccessToken,
   fetchAuthSession,
   getInMemoryAuthToken,
   setInMemoryAuthToken,
@@ -122,6 +123,7 @@ function AdminApp() {
       if (!firebaseUser || !firebaseUser.email) {
         lastSyncedSigRef.current = null;
         setInMemoryAuthToken(null);
+        clearInMemoryDriveAccessToken();
         if (active) {
           setWsAuthToken(null);
           setAuthSession({
@@ -519,6 +521,11 @@ function AdminApp() {
             screens={signage.screens}
             events={signage.events}
             connectedScreenSlugs={signage.connectedScreenSlugs}
+            driveConnected={signage.driveConnected}
+            onConnectDrive={signage.connectGoogleDrive}
+            onListDriveMedia={signage.listDriveMediaFiles}
+            onPickDriveMedia={signage.pickDriveMediaEntry}
+            onDeleteDriveFile={signage.deleteDriveMediaFile}
             onCreateScreen={signage.createScreen}
             onUpdateScreen={signage.updateScreen}
             onDeleteScreen={signage.deleteScreen}

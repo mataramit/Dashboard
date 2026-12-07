@@ -1,13 +1,16 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
   Calendar,
   Check,
+  Cloud,
   Copy,
   ExternalLink,
   Eye,
   Film,
+  FolderOpen,
   Image as ImageIcon,
   Pencil,
   Plus,
@@ -23,6 +26,10 @@ import {
   type ScreenInput,
 } from '../hooks/useSignageAdmin';
 import { appTranslations, type AppTranslation } from '../i18n/appTranslations';
+import {
+  extractGoogleDriveFileId,
+  type DriveSignageFileEntry,
+} from '../services/googleDriveSignageService';
 import type {
   SignageEvent,
   SignageMediaItem,
@@ -36,6 +43,11 @@ interface SignageManagerProps {
   screens: SignageScreen[];
   events: SignageEvent[];
   connectedScreenSlugs: string[];
+  driveConnected?: boolean;
+  onConnectDrive?: () => Promise<string>;
+  onListDriveMedia?: () => Promise<DriveSignageFileEntry[]>;
+  onPickDriveMedia?: (entry: DriveSignageFileEntry) => Promise<SignageMediaItem>;
+  onDeleteDriveFile?: (fileId: string) => Promise<void>;
   onCreateScreen: (input: ScreenInput) => Promise<SignageScreen>;
   onUpdateScreen: (
     id: string,
@@ -81,6 +93,11 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
   screens,
   events,
   connectedScreenSlugs,
+  driveConnected = false,
+  onConnectDrive,
+  onListDriveMedia,
+  onPickDriveMedia,
+  onDeleteDriveFile,
   onCreateScreen,
   onUpdateScreen,
   onDeleteScreen,
@@ -117,6 +134,23 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
   const [confirmDeleteEventId, setConfirmDeleteEventId] = useState<string | null>(
     null
   );
+  const [connectingDrive, setConnectingDrive] = useState(false);
+  const [drivePickerOpen, setDrivePickerOpen] = useState(false);
+  const [drivePickerLoading, setDrivePickerLoading] = useState(false);
+  const [drivePickerFiles, setDrivePickerFiles] = useState<DriveSignageFileEntry[]>(
+    []
+  );
+  const [pickingDriveFileId, setPickingDriveFileId] = useState<string | null>(null);
+  const [pendingDriveMediaDelete, setPendingDriveMediaDelete] = useState<{
+    item: SignageMediaItem;
+    driveFileId: string;
+  } | null>(null);
+  const [deletingDriveFile, setDeletingDriveFile] = useState(false);
+  const [pendingDeleteEvent, setPendingDeleteEvent] = useState<SignageEvent | null>(
+    null
+  );
+  const [alsoDeleteEventDriveFiles, setAlsoDeleteEventDriveFiles] = useState(false);
+  const [deletingEventModal, setDeletingEventModal] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const connectedSet = useMemo(
@@ -269,11 +303,162 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
     });
   };
 
-  const removeMediaItem = (id: string) => {
+  const handleConnectDriveClick = async () => {
+    if (!onConnectDrive) return;
+    setFeedbackError(null);
+    setConnectingDrive(true);
+    try {
+      await onConnectDrive();
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menghubungkan akun Google Drive.'
+      );
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
+
+  const handleOpenDrivePicker = async () => {
+    if (!onListDriveMedia) return;
+    setFeedbackError(null);
+    setDrivePickerOpen(true);
+    setDrivePickerLoading(true);
+    try {
+      const files = await onListDriveMedia();
+      setDrivePickerFiles(files);
+    } catch (err) {
+      setDrivePickerOpen(false);
+      setFeedbackError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memuat daftar media dari Google Drive.'
+      );
+    } finally {
+      setDrivePickerLoading(false);
+    }
+  };
+
+  const handleSelectDriveEntry = async (entry: DriveSignageFileEntry) => {
+    if (!onPickDriveMedia) return;
+    setFeedbackError(null);
+    setPickingDriveFileId(entry.fileId);
+    try {
+      const item = await onPickDriveMedia(entry);
+      setEventForm((prev) => ({
+        ...prev,
+        mediaItems: [...prev.mediaItems, item],
+      }));
+      setDrivePickerOpen(false);
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menambahkan file dari Google Drive.'
+      );
+    } finally {
+      setPickingDriveFileId(null);
+    }
+  };
+
+  const handleRequestRemoveMediaItem = (item: SignageMediaItem) => {
+    const driveId = item.driveFileId || extractGoogleDriveFileId(item.url);
+    if (driveId && onDeleteDriveFile) {
+      setPendingDriveMediaDelete({ item, driveFileId: driveId });
+      return;
+    }
     setEventForm((prev) => ({
       ...prev,
-      mediaItems: prev.mediaItems.filter((item) => item.id !== id),
+      mediaItems: prev.mediaItems.filter((m) => m.id !== item.id),
     }));
+  };
+
+  const handleRemoveMediaFromEventOnly = () => {
+    if (!pendingDriveMediaDelete) return;
+    const targetId = pendingDriveMediaDelete.item.id;
+    setEventForm((prev) => ({
+      ...prev,
+      mediaItems: prev.mediaItems.filter((m) => m.id !== targetId),
+    }));
+    setPendingDriveMediaDelete(null);
+  };
+
+  const handleConfirmDeleteMediaFromDrive = async () => {
+    if (!pendingDriveMediaDelete || !onDeleteDriveFile) return;
+    setDeletingDriveFile(true);
+    setFeedbackError(null);
+    try {
+      await onDeleteDriveFile(pendingDriveMediaDelete.driveFileId);
+      const targetId = pendingDriveMediaDelete.item.id;
+      setEventForm((prev) => ({
+        ...prev,
+        mediaItems: prev.mediaItems.filter((m) => m.id !== targetId),
+      }));
+      setPendingDriveMediaDelete(null);
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menghapus file dari Google Drive.'
+      );
+    } finally {
+      setDeletingDriveFile(false);
+    }
+  };
+
+  const getUnreferencedDriveIdsForEvent = (ev: SignageEvent): string[] => {
+    const usedElsewhere = new Set<string>();
+    for (const other of events) {
+      if (other.id === ev.id) continue;
+      for (const m of other.mediaItems) {
+        const fid = m.driveFileId || extractGoogleDriveFileId(m.url);
+        if (fid) usedElsewhere.add(fid);
+      }
+    }
+    const ids = new Set<string>();
+    for (const m of ev.mediaItems) {
+      const fid = m.driveFileId || extractGoogleDriveFileId(m.url);
+      if (fid && !usedElsewhere.has(fid)) {
+        ids.add(fid);
+      }
+    }
+    return Array.from(ids);
+  };
+
+  const handleRequestDeleteEvent = (ev: SignageEvent) => {
+    const driveIds = getUnreferencedDriveIdsForEvent(ev);
+    if (driveIds.length > 0 && onDeleteDriveFile) {
+      setAlsoDeleteEventDriveFiles(false);
+      setPendingDeleteEvent(ev);
+      return;
+    }
+    setConfirmDeleteEventId(ev.id);
+  };
+
+  const handleConfirmDeleteEventModal = async () => {
+    if (!pendingDeleteEvent) return;
+    setDeletingEventModal(true);
+    setFeedbackError(null);
+    try {
+      const driveIds = alsoDeleteEventDriveFiles
+        ? getUnreferencedDriveIdsForEvent(pendingDeleteEvent)
+        : [];
+      await onDeleteEvent(pendingDeleteEvent.id);
+      if (alsoDeleteEventDriveFiles && driveIds.length > 0 && onDeleteDriveFile) {
+        for (const fid of driveIds) {
+          await onDeleteDriveFile(fid).catch(() => undefined);
+        }
+      }
+      setPendingDeleteEvent(null);
+      setAlsoDeleteEventDriveFiles(false);
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error ? err.message : 'Gagal menghapus event.'
+      );
+    } finally {
+      setDeletingEventModal(false);
+    }
   };
 
   const handleSubmitEvent = async (e: React.FormEvent) => {
@@ -910,38 +1095,84 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                 )}
               </div>
 
-              {/* Multi-file Upload Foto & Video */}
+              {/* Multi-file Upload Foto & Video via Google Drive */}
               <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-medium text-slate-200 block">
-                      {t.mediaListTitle} ({eventForm.mediaItems.length})
-                    </span>
-                    <span className="text-[11px] text-slate-400">
-                      {t.mediaListHint}
-                    </span>
+                <div className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3.5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-medium text-slate-200">
+                          {t.mediaListTitle} ({eventForm.mediaItems.length})
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
+                            driveConnected
+                              ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                              : 'border-[#254578] bg-[#132B52] text-slate-300'
+                          }`}
+                        >
+                          <Cloud className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>
+                            {driveConnected
+                              ? 'Google Drive Terhubung'
+                              : 'Penyimpanan Google Drive'}
+                          </span>
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-400 block">
+                        File foto & video otomatis disimpan ke folder "Aston Inn Mataram - Signage Media" di Google Drive Anda.
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {!driveConnected && onConnectDrive && (
+                        <button
+                          type="button"
+                          disabled={connectingDrive}
+                          onClick={handleConnectDriveClick}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-slate-100 hover:bg-[#193768] disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <Cloud className="w-3.5 h-3.5 text-[#E7C675]" aria-hidden="true" />
+                          <span>
+                            {connectingDrive ? 'Menghubungkan...' : 'Hubungkan Drive'}
+                          </span>
+                        </button>
+                      )}
+
+                      {onListDriveMedia && (
+                        <button
+                          type="button"
+                          disabled={uploadingMedia}
+                          onClick={handleOpenDrivePicker}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-slate-100 hover:bg-[#193768] disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5 text-[#E7C675]" aria-hidden="true" />
+                          <span>Pilih dari Drive</span>
+                        </button>
+                      )}
+
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*,video/mp4,video/webm,video/quicktime"
+                        multiple
+                        onChange={handleMediaFileSelection}
+                        className="hidden"
+                      />
+
+                      <button
+                        type="button"
+                        disabled={uploadingMedia}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-1.5 rounded-xl border border-[#D4A853]/50 bg-[#D4A853] text-xs font-bold text-[#081428] hover:bg-[#E2BA6A] disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <Upload className="w-4 h-4" aria-hidden="true" />
+                        <span>
+                          {uploadingMedia ? t.uploading : 'Unggah ke Google Drive'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
-
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*,video/mp4,video/webm,video/quicktime"
-                    multiple
-                    onChange={handleMediaFileSelection}
-                    className="hidden"
-                  />
-
-                  <button
-                    type="button"
-                    disabled={uploadingMedia}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-[#D4A853]/50 bg-[#132B52] text-xs font-semibold text-[#E7C675] hover:bg-[#193768] disabled:opacity-60 whitespace-nowrap shrink-0 self-start sm:self-auto"
-                  >
-                    <Upload className="w-4 h-4" aria-hidden="true" />
-                    <span>
-                      {uploadingMedia ? t.uploading : t.uploadMedia}
-                    </span>
-                  </button>
                 </div>
 
                 {eventForm.mediaItems.length > 0 && (
@@ -1002,7 +1233,7 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => removeMediaItem(item.id)}
+                              onClick={() => handleRequestRemoveMediaItem(item)}
                               aria-label={t.deleteBtn}
                               className="p-1.5 rounded-lg text-red-300 hover:bg-red-500/20"
                             >
@@ -1157,7 +1388,7 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteEventId(ev.id)}
+                          onClick={() => handleRequestDeleteEvent(ev)}
                           aria-label={`${t.deleteBtn} ${ev.title}`}
                           className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[#254578] bg-[#132B52] text-red-300 hover:bg-red-500/20 hover:border-red-400/40"
                         >
@@ -1172,6 +1403,231 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
           )}
         </div>
       )}
+
+      {/* Modal: Pilih Media yang Sudah Ada di Google Drive */}
+      {drivePickerOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#040B18]/80 backdrop-blur-xs p-2 sm:p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pilih Media dari Google Drive"
+          >
+            <div
+              className="fixed inset-0"
+              onClick={() => setDrivePickerOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 w-full max-w-2xl rounded-2xl bg-[#0E2242] border border-[#254578] shadow-2xl flex flex-col max-h-[calc(100dvh-2rem)] overflow-hidden text-slate-100">
+              <div className="px-4 sm:px-6 py-4 border-b border-[#1E3A63] flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-bold text-white">
+                    Pilih Media dari Google Drive
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Foto & video yang pernah diunggah lewat aplikasi ini.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDrivePickerOpen(false)}
+                  aria-label="Tutup"
+                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-[#132B52] hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
+                {drivePickerLoading ? (
+                  <div className="py-10 text-center text-xs text-slate-300">
+                    Memuat file dari Google Drive...
+                  </div>
+                ) : drivePickerFiles.length === 0 ? (
+                  <div className="py-10 text-center space-y-1.5">
+                    <FolderOpen className="w-8 h-8 text-slate-400 mx-auto" />
+                    <p className="text-sm font-medium text-white">
+                      Belum ada media di Google Drive
+                    </p>
+                    <p className="text-xs text-slate-400">
+                      Klik "Unggah ke Google Drive" untuk menambahkan foto atau video pertama Anda.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {drivePickerFiles.map((entry) => {
+                      const picking = pickingDriveFileId === entry.fileId;
+                      return (
+                        <button
+                          key={entry.fileId}
+                          type="button"
+                          disabled={Boolean(pickingDriveFileId)}
+                          onClick={() => void handleSelectDriveEntry(entry)}
+                          className="text-left p-3 rounded-xl border border-[#254578] bg-[#132B52] hover:border-[#D4A853] hover:bg-[#193768] transition-colors flex items-center gap-3 disabled:opacity-60"
+                        >
+                          <div className="w-12 h-12 rounded-lg bg-[#081428] border border-[#254578] flex items-center justify-center shrink-0 overflow-hidden">
+                            {entry.thumbnailLink ? (
+                              <img
+                                src={entry.thumbnailLink}
+                                alt={entry.name}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : entry.type === 'video' ? (
+                              <Film className="w-5 h-5 text-[#E7C675]" />
+                            ) : (
+                              <ImageIcon className="w-5 h-5 text-[#E7C675]" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-white truncate">
+                              {entry.name}
+                            </p>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              {entry.type === 'video' ? 'Video' : 'Foto'}
+                              {entry.sizeBytes
+                                ? ` · ${(entry.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                                : ''}
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-semibold text-[#E7C675] shrink-0">
+                            {picking ? 'Memilih...' : 'Pilih'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Modal: Konfirmasi Eksplisit Sebelum Menghapus File Google Drive */}
+      {pendingDriveMediaDelete &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[105] flex items-end sm:items-center justify-center bg-[#040B18]/80 backdrop-blur-xs p-2 sm:p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Konfirmasi Hapus Media"
+          >
+            <div
+              className="fixed inset-0"
+              onClick={() => !deletingDriveFile && setPendingDriveMediaDelete(null)}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 w-full max-w-md rounded-2xl bg-[#0E2242] border border-[#254578] shadow-2xl p-5 space-y-4 text-slate-100">
+              <div className="space-y-1.5">
+                <h3 className="font-display text-base font-bold text-white">
+                  Hapus Media Signage?
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  File{' '}
+                  <strong className="text-white">
+                    {pendingDriveMediaDelete.item.originalName}
+                  </strong>{' '}
+                  tersimpan di Google Drive Anda. Pilih apakah hanya melepas dari daftar event ini, atau menghapus permanen dari Google Drive.
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={deletingDriveFile}
+                  onClick={handleRemoveMediaFromEventOnly}
+                  className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-white hover:bg-[#193768] disabled:opacity-60"
+                >
+                  Hapus dari Event Saja (Simpan di Google Drive)
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingDriveFile}
+                  onClick={() => void handleConfirmDeleteMediaFromDrive()}
+                  className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-red-600 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                >
+                  {deletingDriveFile
+                    ? 'Menghapus dari Google Drive...'
+                    : 'Hapus Permanen dari Event & Google Drive'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingDriveFile}
+                  onClick={() => setPendingDriveMediaDelete(null)}
+                  className="w-full min-h-[40px] px-4 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white"
+                >
+                  {t.cancel}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Modal: Konfirmasi Hapus Event dengan Media Google Drive */}
+      {pendingDeleteEvent &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[105] flex items-end sm:items-center justify-center bg-[#040B18]/80 backdrop-blur-xs p-2 sm:p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Konfirmasi Hapus Event"
+          >
+            <div
+              className="fixed inset-0"
+              onClick={() => !deletingEventModal && setPendingDeleteEvent(null)}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 w-full max-w-md rounded-2xl bg-[#0E2242] border border-[#254578] shadow-2xl p-5 space-y-4 text-slate-100">
+              <div className="space-y-1.5">
+                <h3 className="font-display text-base font-bold text-white">
+                  Hapus Event "{pendingDeleteEvent.title}"?
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Event ini memiliki{' '}
+                  {getUnreferencedDriveIdsForEvent(pendingDeleteEvent).length}{' '}
+                  file media di Google Drive yang tidak dipakai oleh event lain.
+                </p>
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={alsoDeleteEventDriveFiles}
+                  onChange={(e) => setAlsoDeleteEventDriveFiles(e.target.checked)}
+                  className="w-4 h-4 mt-0.5 accent-red-500 shrink-0"
+                />
+                <span>
+                  Hapus juga file foto/video terkait secara permanen dari Google Drive saya
+                </span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={deletingEventModal}
+                  onClick={() => setPendingDeleteEvent(null)}
+                  className="min-h-[40px] px-4 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-medium text-slate-200 hover:bg-[#193768]"
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingEventModal}
+                  onClick={() => void handleConfirmDeleteEventModal()}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-red-600 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                >
+                  {deletingEventModal ? 'Menghapus...' : t.deleteBtn}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

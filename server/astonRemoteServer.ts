@@ -244,9 +244,19 @@ export function attachAstonRemote(
   });
 
   const wss = new WebSocketServer({
-    server,
-    path: '/ws',
+    noServer: true,
     maxPayload: 2 * 1024 * 1024,
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const rawUrl = req.url || '/';
+    const pathname = rawUrl.split('?')[0];
+    if (pathname !== '/ws' && pathname !== '/ws/') {
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
   });
 
   const heartbeatInterval = setInterval(() => {

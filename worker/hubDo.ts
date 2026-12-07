@@ -2395,9 +2395,19 @@ export class AstonHubDO implements DurableObject {
         if (!raw || typeof raw !== 'object') continue;
         const item = raw as Partial<SignageMediaItem>;
         const mediaUrl = typeof item.url === 'string' ? item.url.trim() : '';
-        if (!mediaUrl.startsWith('/uploads/') || mediaUrl.includes('..')) {
+        const gdriveMatch = mediaUrl.match(
+          /^\/api\/signage\/gdrive\/([a-zA-Z0-9_-]{10,120})$/
+        );
+        const isLocalUpload =
+          mediaUrl.startsWith('/uploads/') && !mediaUrl.includes('..');
+        if (!gdriveMatch && !isLocalUpload) {
           continue;
         }
+        const rawDriveId =
+          typeof item.driveFileId === 'string' &&
+          /^[a-zA-Z0-9_-]{10,120}$/.test(item.driveFileId.trim())
+            ? item.driveFileId.trim()
+            : gdriveMatch?.[1];
         cleaned.push({
           id:
             typeof item.id === 'string' && item.id.trim()
@@ -2405,6 +2415,7 @@ export class AstonHubDO implements DurableObject {
               : `med-${crypto.randomUUID().slice(0, 8)}`,
           type: item.type === 'video' ? 'video' : 'image',
           url: mediaUrl,
+          ...(rawDriveId ? { driveFileId: rawDriveId } : {}),
           originalName: String(item.originalName || 'media').slice(0, 120),
           mimeType: String(item.mimeType || 'application/octet-stream').slice(
             0,

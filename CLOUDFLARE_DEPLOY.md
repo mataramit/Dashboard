@@ -1,20 +1,20 @@
-# Panduan Pindah ke Cloudflare via GitHub — Aston Inn Mataram - Dashboard
+# Panduan Pindah ke Cloudflare (100% Gratis Tanpa Kartu Kredit) — Aston Inn Mataram - Dashboard
 
-Aplikasi ini sudah disiapkan agar berjalan **100% di Cloudflare** (tanpa perlu PC server menyala 24 jam) melalui **Cloudflare Workers + Durable Objects + R2 Storage + GitHub Actions**.
+Aplikasi ini sudah disiapkan agar berjalan **100% gratis di Cloudflare** (tanpa perlu PC server menyala 24 jam dan **tanpa perlu mengaktifkan Cloudflare R2 / memasukkan kartu kredit**) melalui **Cloudflare Workers + Durable Objects + Google Drive + GitHub Actions**.
 
-## 1. Buat R2 Bucket untuk Media Digital Signage (Gratis hingga 10 GB)
-1. Masuk ke [Cloudflare Dashboard](https://dash.cloudflare.com/) -> **R2 Object Storage** -> **Create bucket**.
-2. Beri nama persis: `aston-signage-media`.
-3. Klik **Create bucket**.
+## 1. Penyimpanan Media Foto & Video di Google Drive
+- Semua foto dan video **Digital Signage** diunggah langsung ke **Google Drive** Anda di folder `Aston Inn Mataram - Signage Media` (kapasitas mengikuti penyimpanan Google Drive Anda, misalnya 8 TB).
+- TV Google / browser akan memutar media melalui proxy `/api/signage/gdrive/:fileId` di Cloudflare Worker secara otomatis.
 
 ## 2. Siapkan Token & Account ID untuk GitHub
-1. Di Cloudflare Dashboard, salin **Account ID** Anda (ada di sidebar kanan halaman Workers & Pages atau R2).
-2. Buka **My Profile -> API Tokens -> Create Token** -> pilih template **Edit Cloudflare Workers**.
-   - Pastikan izin mencakup **Workers Scripts: Edit**, **Workers R2 Storage: Edit**, dan **Account Settings: Read**.
-3. Push project ini ke repository GitHub Anda (branch `main`).
-4. Di GitHub repository, buka **Settings -> Secrets and variables -> Actions -> New repository secret**, lalu tambahkan:
-   - `CLOUDFLARE_API_TOKEN` = API Token dari langkah 2
-   - `CLOUDFLARE_ACCOUNT_ID` = Account ID dari langkah 1
+1. Masuk ke [Cloudflare Dashboard](https://dash.cloudflare.com/) (akun gratis sudah cukup, **tidak perlu menu R2**).
+2. Salin **Account ID** Anda (ada di sidebar kanan halaman **Workers & Pages**).
+3. Buka **My Profile -> API Tokens -> Create Token** -> pilih template **Edit Cloudflare Workers**.
+   - Pastikan izin mencakup **Workers Scripts: Edit** dan **Account Settings: Read**.
+4. Push project ini ke repository GitHub Anda (branch `main`).
+5. Di GitHub repository, buka **Settings -> Secrets and variables -> Actions -> New repository secret**, lalu tambahkan:
+   - `CLOUDFLARE_API_TOKEN` = API Token dari langkah 3
+   - `CLOUDFLARE_ACCOUNT_ID` = Account ID dari langkah 2
 
 Setiap kali ada push ke branch `main` (atau klik **Run workflow** di tab **Actions**), GitHub otomatis melakukan `npm run build` dan deploy ke Cloudflare!
 
@@ -26,10 +26,10 @@ Setelah deploy pertama selesai, buka **Cloudflare Dashboard -> Workers & Pages -
 *(Alternatif lewat terminal lokal: `npx wrangler secret put GEMINI_API_KEY` dan `npx wrangler secret put SESSION_SECRET`)*
 
 ## 4. Daftarkan Domain Cloudflare di Firebase Authentication
-Agar **Login dengan Google** berfungsi di domain `.workers.dev` (atau custom domain hotel Anda):
+Agar **Login dengan Google** & **Upload ke Google Drive** berfungsi di domain `.workers.dev` (atau custom domain hotel Anda):
 1. Buka **Firebase Console** -> project **gen-lang-client-0452296922** -> **Authentication** -> **Settings** -> **Authorized domains**.
 2. Klik **Add domain**, lalu masukkan domain Worker Anda (contoh: `aston-inn-mataram-dashboard.<subdomain>.workers.dev` atau domain custom hotel).
 
 ## 5. Catatan Armada TV & Remote PC
-- **Armada TV (APK)**: Karena TV Android berkomunikasi outbound via HTTPS ke `/api/agent/pair`, `/api/agent/heartbeat`, dan `/api/agent/ack`, ubah URL server di pengaturan APK ke URL Cloudflare Worker Anda — tidak perlu PC server lokal lagi.
-- **Remote PC**: Signaling WebRTC (`/ws`) dan relay sudah berjalan di Durable Object `AstonHubDO`, jadi cukup buka dashboard di PC manapun tanpa server lokal.
+- **Armada TV (APK)**: Karena TV Android berkomunikasi outbound via HTTPS ke `/api/agent/pair`, `/api/agent/heartbeat`, dan `/api/agent/ack`, arahkan URL server di pengaturan APK ke URL Cloudflare Worker Anda — tidak perlu PC server lokal lagi.
+- **Remote PC**: Signaling WebRTC (`/ws`) berjalan di Durable Object `AstonHubDO`, jadi cukup buka dashboard di PC manapun tanpa server lokal.

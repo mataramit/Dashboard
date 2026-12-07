@@ -18,6 +18,4 @@ class_name = "AstonHubDO"
 tag = "v1"
 new_sqlite_classes = ["AstonHubDO"]
 
-[[r2_buckets]]
-binding = "SIGNAGE_BUCKET"
-bucket_name = "aston-signage-media"
+# Media Digital Signage disimpan di Google Drive pengguna (tidak perlu Cloudflare R2 / kartu kredit).

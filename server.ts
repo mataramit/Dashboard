@@ -7,6 +7,8 @@ import http from 'http';
 import multer from 'multer';
 import net from 'net';
 import path from 'path';
+import { Readable } from 'stream';
+import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -2035,6 +2037,94 @@ async function startServer() {
     res.status(404).json({ error: 'Media tidak ditemukan.' });
   });
 
+  const DRIVE_FILE_ID_REGEX = /^[a-zA-Z0-9_-]{10,120}$/;
+
+  const handleGoogleDriveMediaProxy = async (
+    req: express.Request,
+    res: express.Response
+  ) => {
+    const fileId = String(req.params.fileId || '').trim();
+    if (!DRIVE_FILE_ID_REGEX.test(fileId)) {
+      res.status(400).json({ error: 'ID media Google Drive tidak valid.' });
+      return;
+    }
+
+    const upstreamHeaders: Record<string, string> = {
+      'User-Agent': 'AstonInnMataramSignage/1.0',
+    };
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && rangeHeader) {
+      upstreamHeaders.Range = rangeHeader;
+    }
+
+    const isHead = req.method.toUpperCase() === 'HEAD';
+    const downloadUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
+    let upstream = await fetch(downloadUrl, {
+      method: isHead ? 'HEAD' : 'GET',
+      headers: upstreamHeaders,
+      redirect: 'follow',
+    }).catch(() => null);
+
+    let contentType = upstream?.headers.get('content-type') || '';
+    if (!upstream || !upstream.ok || contentType.includes('text/html')) {
+      const lh3Url = `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=s2048`;
+      const fallbackRes = await fetch(lh3Url, {
+        method: isHead ? 'HEAD' : 'GET',
+        headers: { 'User-Agent': 'AstonInnMataramSignage/1.0' },
+        redirect: 'follow',
+      }).catch(() => null);
+
+      const fallbackType = fallbackRes?.headers.get('content-type') || '';
+      if (fallbackRes && fallbackRes.ok && !fallbackType.includes('text/html')) {
+        upstream = fallbackRes;
+        contentType = fallbackType;
+      } else {
+        res.status(404).json({
+          error:
+            'Media Google Drive tidak ditemukan atau belum dibagikan untuk publik.',
+        });
+        return;
+      }
+    }
+
+    res.status(upstream.status);
+    res.setHeader('Content-Type', contentType || 'application/octet-stream');
+    const contentLength = upstream.headers.get('content-length');
+    if (contentLength) {
+      res.setHeader('Content-Length', contentLength);
+    }
+    const contentRange = upstream.headers.get('content-range');
+    if (contentRange) {
+      res.setHeader('Content-Range', contentRange);
+    }
+    res.setHeader(
+      'Accept-Ranges',
+      upstream.headers.get('accept-ranges') || 'bytes'
+    );
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+
+    if (isHead || !upstream.body) {
+      res.end();
+      return;
+    }
+
+    const nodeStream = Readable.fromWeb(
+      upstream.body as unknown as NodeReadableStream<Uint8Array>
+    );
+    nodeStream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(502).end();
+      } else {
+        res.end();
+      }
+    });
+    nodeStream.pipe(res);
+  };
+
+  app.get('/api/signage/gdrive/:fileId', handleGoogleDriveMediaProxy);
+  app.head('/api/signage/gdrive/:fileId', handleGoogleDriveMediaProxy);
+
   const IMAGE_MIME_TO_EXT: Record<string, string> = {
     'image/jpeg': '.jpg',
     'image/jpg': '.jpg',
@@ -2297,7 +2387,16 @@ async function startServer() {
       if (!raw || typeof raw !== 'object') continue;
       const item = raw as Partial<SignageMediaItem>;
       const url = typeof item.url === 'string' ? item.url.trim() : '';
-      if (!url.startsWith('/uploads/') || url.includes('..')) continue;
+      const gdriveMatch = url.match(
+        /^\/api\/signage\/gdrive\/([a-zA-Z0-9_-]{10,120})$/
+      );
+      const isLocalUpload = url.startsWith('/uploads/') && !url.includes('..');
+      if (!gdriveMatch && !isLocalUpload) continue;
+      const rawDriveId =
+        typeof item.driveFileId === 'string' &&
+        /^[a-zA-Z0-9_-]{10,120}$/.test(item.driveFileId.trim())
+          ? item.driveFileId.trim()
+          : gdriveMatch?.[1];
       cleaned.push({
         id:
           typeof item.id === 'string' && item.id.trim()
@@ -2305,6 +2404,7 @@ async function startServer() {
             : `med-${crypto.randomUUID().slice(0, 8)}`,
         type: item.type === 'video' ? 'video' : 'image',
         url,
+        ...(rawDriveId ? { driveFileId: rawDriveId } : {}),
         originalName: String(item.originalName || 'media').slice(0, 120),
         mimeType: String(item.mimeType || 'application/octet-stream').slice(0, 80),
       });

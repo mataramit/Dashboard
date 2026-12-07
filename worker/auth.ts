@@ -5,7 +5,8 @@ export const SESSION_COOKIE_NAME = 'aston_session';
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const FIREBASE_PROJECT_ID = firebaseAppletConfig.projectId;
 export const FIREBASE_DATABASE_ID =
-  firebaseAppletConfig.firestoreDatabaseId || '(default)';
+  (firebaseAppletConfig as { firestoreDatabaseId?: string })
+    .firestoreDatabaseId || '(default)';
 
 const FIREBASE_JWKS_URL =
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';

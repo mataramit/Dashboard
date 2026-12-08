@@ -3,6 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   Check,
   ChevronDown,
+  ClipboardList,
   Globe,
   LayoutDashboard,
   LogIn,
@@ -12,6 +13,7 @@ import {
   Tv,
   UserCheck,
   Users,
+  Wrench,
 } from 'lucide-react';
 import AstonRemoteDesk from './aston-remote/AstonRemoteDesk';
 import { RemoteDeskProvider } from './aston-remote/context/RemoteDeskContext';
@@ -19,6 +21,7 @@ import { DashboardOverview } from './components/DashboardOverview';
 import { DashboardTvWorkspace } from './components/displaygrid/DashboardTvWorkspace';
 import { TvKioskClient } from './components/displaygrid/TvKioskClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FoWorkspace } from './components/fo/FoWorkspace';
 import { LoginModal } from './components/LoginModal';
 import {
   OfflineIndicator,
@@ -27,6 +30,7 @@ import {
 import { SignageManager } from './components/SignageManager';
 import { TvSignagePlayer } from './components/TvSignagePlayer';
 import { UsersManager } from './components/UsersManager';
+import { WorkOrderWorkspace } from './components/workorder/WorkOrderWorkspace';
 import { auth } from './firebase';
 import { usePmsMonitor } from './hooks/usePmsMonitor';
 import { usePWAInstall } from './hooks/usePWAInstall';
@@ -36,7 +40,9 @@ import { SUPPORTED_LOCALES } from './i18n/translations';
 import {
   clearInMemoryDriveAccessToken,
   fetchAuthSession,
+  getActiveAuthMode,
   getInMemoryAuthToken,
+  isDriveLinkPopupActive,
   setInMemoryAuthToken,
   syncSessionWithBackend,
   type MenuPermissionKey,
@@ -48,7 +54,14 @@ import {
 } from './services/firebaseUsersService';
 import type { SupportedLocale } from './types/fleet';
 
-type TabKey = 'dashboard' | 'signage' | 'dashboard-tv' | 'remote' | 'users';
+type TabKey =
+  | 'dashboard'
+  | 'signage'
+  | 'dashboard-tv'
+  | 'fo'
+  | 'workorder'
+  | 'remote'
+  | 'users';
 
 const LOCALE_STORAGE_KEY = 'aston_ui_locale_v1';
 
@@ -95,7 +108,11 @@ function AdminApp() {
   const refreshAuthSession = useCallback(async () => {
     try {
       const currentUser = auth.currentUser;
-      if (currentUser && currentUser.emailVerified) {
+      if (
+        currentUser &&
+        currentUser.emailVerified &&
+        getActiveAuthMode() !== 'staff'
+      ) {
         const idToken = await currentUser.getIdToken();
         const synced = await syncSessionWithBackend(idToken);
         setWsAuthToken(getInMemoryAuthToken() ?? idToken);
@@ -121,6 +138,20 @@ function AdminApp() {
       }
 
       if (!firebaseUser || !firebaseUser.email) {
+        if (isDriveLinkPopupActive()) {
+          return;
+        }
+        try {
+          const cookieSession = await fetchAuthSession();
+          if (!active) return;
+          if (cookieSession.authenticated && cookieSession.user) {
+            setWsAuthToken(getInMemoryAuthToken());
+            setAuthSession(cookieSession);
+            return;
+          }
+        } catch {
+          // Fallback to unauthenticated state below
+        }
         lastSyncedSigRef.current = null;
         setInMemoryAuthToken(null);
         clearInMemoryDriveAccessToken();
@@ -137,6 +168,10 @@ function AdminApp() {
         return;
       }
 
+      if (isDriveLinkPopupActive()) {
+        return;
+      }
+
       try {
         if (firebaseUser.emailVerified) {
           await ensureOwnerOrRecordLogin(firebaseUser).catch(() => undefined);
@@ -146,7 +181,7 @@ function AdminApp() {
         if (!active) return;
 
         lastSyncedSigRef.current = synced.user
-          ? `${synced.user.isRegistered}:${synced.user.isActive}:${synced.user.permissions.join(',')}`
+          ? `${synced.user.isRegistered}:${synced.user.isActive}:${synced.user.permissions.join(',')}:${synced.user.department || ''}:${synced.user.whatsappNumber || ''}:${Boolean(synced.user.isDepartmentAdmin)}`
           : 'none';
         setWsAuthToken(getInMemoryAuthToken() ?? idToken);
         setAuthSession(synced);
@@ -157,8 +192,8 @@ function AdminApp() {
             (record) => {
               if (!active) return;
               const sig = record
-                ? `true:${record.isActive}:${record.permissions.join(',')}`
-                : 'false:false:';
+                ? `true:${record.isActive}:${record.permissions.join(',')}:${record.department || ''}:${record.whatsappNumber || ''}:${Boolean(record.isDepartmentAdmin)}`
+                : 'false:false::::';
 
               setAuthSession((prev) => {
                 if (!prev?.user) return prev;
@@ -171,6 +206,10 @@ function AdminApp() {
                     isRegistered: Boolean(record),
                     isActive: Boolean(record?.isActive),
                     isOwner: Boolean(record?.isOwner),
+                    department: record?.department ?? prev.user.department,
+                    whatsappNumber:
+                      record?.whatsappNumber ?? prev.user.whatsappNumber,
+                    isDepartmentAdmin: Boolean(record?.isDepartmentAdmin),
                     permissions: record?.isActive ? record.permissions : [],
                   },
                 };
@@ -226,6 +265,13 @@ function AdminApp() {
 
   const canSignage = hasMenuAccess('signage');
   const canDashboardTv = hasMenuAccess('dashboard-tv');
+  const canFo =
+    hasMenuAccess('fo') ||
+    hasMenuAccess('fo-fuel') ||
+    hasMenuAccess('fo-car-log') ||
+    hasMenuAccess('fo-offer-handle') ||
+    hasMenuAccess('fo-settings');
+  const canWorkOrder = hasMenuAccess('workorder');
   const canRemote = hasMenuAccess('remote');
   const canUsers = hasMenuAccess('users');
 
@@ -246,6 +292,20 @@ function AdminApp() {
         icon: Monitor,
       });
     }
+    if (canFo) {
+      tabs.push({
+        id: 'fo',
+        label: appT.nav.fo,
+        icon: ClipboardList,
+      });
+    }
+    if (canWorkOrder) {
+      tabs.push({
+        id: 'workorder',
+        label: appT.nav.workorder,
+        icon: Wrench,
+      });
+    }
     if (canRemote) {
       tabs.push({
         id: 'remote',
@@ -260,13 +320,17 @@ function AdminApp() {
   }, [
     appT.nav.dashboard,
     appT.nav.dashboardTv,
+    appT.nav.fo,
     appT.nav.remote,
     appT.nav.signage,
     appT.nav.users,
+    appT.nav.workorder,
     canDashboardTv,
+    canFo,
     canRemote,
     canSignage,
     canUsers,
+    canWorkOrder,
   ]);
 
   useEffect(() => {
@@ -328,6 +392,13 @@ function AdminApp() {
   }
 
   const signedInUser = authSession?.authenticated ? authSession.user : null;
+  const isRemoteAdmin = Boolean(
+    signedInUser?.isRegistered &&
+      signedInUser?.isActive &&
+      (signedInUser.isOwner ||
+        (signedInUser.permissions.includes('users') &&
+          signedInUser.permissions.includes('remote')))
+  );
   const showMobileNav = visibleNavTabs.length > 1;
   const mobileGridClass =
     visibleNavTabs.length === 2
@@ -338,17 +409,23 @@ function AdminApp() {
           ? 'grid-cols-4'
           : visibleNavTabs.length === 5
             ? 'grid-cols-5'
-            : 'grid-cols-6';
+            : visibleNavTabs.length === 6
+              ? 'grid-cols-6'
+              : 'grid-cols-7';
 
   return (
-    <RemoteDeskProvider authToken={wsAuthToken} isRemoteAuthorized={canRemote}>
+    <RemoteDeskProvider
+      authToken={wsAuthToken}
+      isRemoteAuthorized={canRemote}
+      isRemoteAdmin={isRemoteAdmin}
+    >
       <div
-        className={`min-h-screen flex flex-col bg-[#081428] text-slate-100 overflow-x-clip ${
+        className={`min-h-screen flex flex-col bg-[#081428] text-slate-100 overflow-x-clip print:bg-white print:text-slate-900 print:pb-0 ${
           showMobileNav ? 'pb-24 md:pb-10' : 'pb-6 md:pb-10'
         }`}
       >
         {/* Top Bar: Brand + Permission-Filtered Desktop Nav + Controls (Mobile-Safe Width) */}
-        <header className="sticky top-0 z-30 h-14 md:h-16 bg-[#0B1B36]/95 backdrop-blur-md border-b border-[#1E3A63] w-full">
+        <header className="print:hidden sticky top-0 z-30 h-14 md:h-16 bg-[#0B1B36]/95 backdrop-blur-md border-b border-[#1E3A63] w-full">
           <div className="max-w-6xl mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
             <a
               href="#top"
@@ -363,7 +440,7 @@ function AdminApp() {
 
           <nav
             aria-label={appT.nav.mainAria}
-            className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium shrink-0"
+            className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium shrink-0"
           >
             {visibleNavTabs.map((item) => (
               <button
@@ -547,6 +624,20 @@ function AdminApp() {
           />
         )}
 
+        {activeTab === 'fo' && canFo && (
+          <FoWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
+        {activeTab === 'workorder' && canWorkOrder && (
+          <WorkOrderWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
         {activeTab === 'remote' && canRemote && (
           <AstonRemoteDesk
             onNavigateDashboard={() => setActiveTab('dashboard')}
@@ -567,7 +658,7 @@ function AdminApp() {
       {showMobileNav && (
         <nav
           aria-label={appT.nav.mobileAria}
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0B1B36]/95 backdrop-blur-md border-t border-[#1E3A63] pb-safe"
+          className="print:hidden md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0B1B36]/95 backdrop-blur-md border-t border-[#1E3A63] pb-safe"
         >
           <div className={`grid ${mobileGridClass} h-14 items-center`}>
             {visibleNavTabs.map((item) => {

@@ -99,6 +99,7 @@ export interface RemoteInputEvent {
     | 'dblclick'
     | 'keydown'
     | 'keyup'
+    | 'text'
     | 'scroll'
     | 'shortcut';
   xRatio?: number;
@@ -106,6 +107,7 @@ export interface RemoteInputEvent {
   button?: number;
   key?: string;
   code?: string;
+  text?: string;
   ctrlKey?: boolean;
   altKey?: boolean;
   shiftKey?: boolean;

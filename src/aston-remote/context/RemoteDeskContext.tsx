@@ -10,15 +10,17 @@ const RemoteDeskContext = createContext<RemoteDeskContextValue | null>(null);
 interface RemoteDeskProviderProps {
   authToken?: string | null;
   isRemoteAuthorized?: boolean;
+  isRemoteAdmin?: boolean;
   children: React.ReactNode;
 }
 
 export const RemoteDeskProvider: React.FC<RemoteDeskProviderProps> = ({
   authToken = null,
   isRemoteAuthorized = false,
+  isRemoteAdmin = false,
   children,
 }) => {
-  const desk = useRemoteDesk({ authToken, isRemoteAuthorized });
+  const desk = useRemoteDesk({ authToken, isRemoteAuthorized, isRemoteAdmin });
 
   return (
     <RemoteDeskContext.Provider value={desk}>

@@ -59,10 +59,10 @@ function loadFixedProfile(): StoredFixedProfile | null {
 function loadAutoSharePref(): boolean {
   try {
     const raw = localStorage.getItem(AUTO_SHARE_KEY);
-    if (raw === null) return true;
+    if (raw === null) return false;
     return raw === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -89,10 +89,15 @@ export interface PeerLookupResult {
 export interface UseRemoteDeskOptions {
   authToken?: string | null;
   isRemoteAuthorized?: boolean;
+  isRemoteAdmin?: boolean;
 }
 
 export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
-  const { authToken = null, isRemoteAuthorized = false } = options;
+  const {
+    authToken = null,
+    isRemoteAuthorized = false,
+    isRemoteAdmin = false,
+  } = options;
 
   const initialProfile = detectDeviceProfile();
   const savedFixed = loadFixedProfile();
@@ -124,6 +129,11 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
   const [localAgentConnected, setLocalAgentConnected] = useState<boolean>(false);
   const [localAgentPlatform, setLocalAgentPlatform] = useState<string | null>(null);
   const [remoteHostAgentReady, setRemoteHostAgentReady] = useState<boolean>(false);
+
+  // Admin Fix Password status
+  const [adminFixConfigured, setAdminFixConfigured] = useState<boolean>(false);
+  const [adminFixUpdatedAt, setAdminFixUpdatedAt] = useState<number | null>(null);
+  const [adminFixSaving, setAdminFixSaving] = useState<boolean>(false);
 
   const [phase, setPhase] = useState<ConnectionPhase>('connecting-ws');
   const [role, setRole] = useState<SessionRole>('idle');
@@ -233,6 +243,118 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     }
   }, [isRemoteAuthorized]);
 
+  const refreshAdminFixStatus = useCallback(async () => {
+    if (!isRemoteAdmin) {
+      setAdminFixConfigured(false);
+      setAdminFixUpdatedAt(null);
+      return;
+    }
+    try {
+      const headers: Record<string, string> = {};
+      if (authTokenRef.current) {
+        headers.Authorization = `Bearer ${authTokenRef.current}`;
+      }
+      const res = await fetch('/api/remote/admin-password/status', {
+        credentials: 'include',
+        headers,
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        configured?: boolean;
+        updatedAt?: number | null;
+      };
+      setAdminFixConfigured(Boolean(data.configured));
+      setAdminFixUpdatedAt(typeof data.updatedAt === 'number' ? data.updatedAt : null);
+    } catch {
+      // Ignore transient status fetch error
+    }
+  }, [isRemoteAdmin]);
+
+  useEffect(() => {
+    void refreshAdminFixStatus();
+  }, [refreshAdminFixStatus, authToken]);
+
+  const saveAdminFixPassword = useCallback(
+    async (rawFixPassword: string): Promise<boolean> => {
+      const trimmed = rawFixPassword.trim();
+      if (trimmed.length < 4 || trimmed.length > 32) {
+        setErrorNotice('Fix Password Admin harus 4–32 karakter.');
+        return false;
+      }
+      setErrorNotice(null);
+      setAdminFixSaving(true);
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (authTokenRef.current) {
+          headers.Authorization = `Bearer ${authTokenRef.current}`;
+        }
+        const res = await fetch('/api/remote/admin-password', {
+          method: 'PUT',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({ fixPassword: trimmed }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          configured?: boolean;
+          updatedAt?: number | null;
+          error?: string;
+        };
+        if (!res.ok) {
+          setErrorNotice(data.error || 'Gagal menyimpan Fix Password Admin.');
+          return false;
+        }
+        setAdminFixConfigured(Boolean(data.configured));
+        setAdminFixUpdatedAt(typeof data.updatedAt === 'number' ? data.updatedAt : Date.now());
+        setStatusNotice('Fix Password Admin berhasil disimpan.');
+        return true;
+      } catch {
+        setErrorNotice('Gagal menghubungi server untuk menyimpan Fix Password Admin.');
+        return false;
+      } finally {
+        setAdminFixSaving(false);
+      }
+    },
+    []
+  );
+
+  const clearAdminFixPassword = useCallback(async (): Promise<boolean> => {
+    setErrorNotice(null);
+    setAdminFixSaving(true);
+    try {
+      const headers: Record<string, string> = {
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authTokenRef.current) {
+        headers.Authorization = `Bearer ${authTokenRef.current}`;
+      }
+      const res = await fetch('/api/remote/admin-password', {
+        method: 'DELETE',
+        credentials: 'include',
+        headers,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        configured?: boolean;
+        error?: string;
+      };
+      if (!res.ok) {
+        setErrorNotice(data.error || 'Gagal menghapus Fix Password Admin.');
+        return false;
+      }
+      setAdminFixConfigured(Boolean(data.configured));
+      setAdminFixUpdatedAt(null);
+      setStatusNotice('Fix Password Admin dihapus.');
+      return true;
+    } catch {
+      setErrorNotice('Gagal menghubungi server.');
+      return false;
+    } finally {
+      setAdminFixSaving(false);
+    }
+  }, []);
+
   useEffect(() => {
     autoAcceptRef.current = autoAccept;
   }, [autoAccept]);
@@ -255,6 +377,19 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
       }
     }
   }, []);
+
+  const syncHostScreenHintToAgent = useCallback(() => {
+    const videoTrack = localStreamRef.current?.getVideoTracks()[0];
+    if (!videoTrack || !localAgentConnectedRef.current) return;
+    const settings = videoTrack.getSettings();
+    if (settings.width && settings.height) {
+      sendToLocalAgent({
+        type: 'screen-hint',
+        width: settings.width,
+        height: settings.height,
+      });
+    }
+  }, [sendToLocalAgent]);
 
   const setAutoShareOnOpen = useCallback((enabled: boolean) => {
     setAutoShareOnOpenState(enabled);
@@ -424,11 +559,12 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
               type?: string;
               platform?: string;
             };
-            if (msg.type === 'agent-ready') {
+              if (msg.type === 'agent-ready') {
               localAgentConnectedRef.current = true;
               localAgentPlatformRef.current = msg.platform ?? 'desktop';
               setLocalAgentConnected(true);
               setLocalAgentPlatform(msg.platform ?? 'desktop');
+              syncHostScreenHintToAgent();
               if (roleRef.current === 'host' && activeSessionRef.current) {
                 void sendEncryptedEnvelope('control', {
                   action: 'host-agent-state',
@@ -484,7 +620,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
       }
       agentWsRef.current = null;
     };
-  }, [sendEncryptedEnvelope]);
+  }, [sendEncryptedEnvelope, syncHostScreenHintToAgent]);
 
   const handleEncryptedEnvelope = useCallback(
     async (envelope: EncryptedEnvelope) => {
@@ -553,6 +689,8 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
               'click',
               `${evt.type === 'dblclick' ? 'Klik ganda' : `Klik ${evt.button === 2 ? 'kanan' : 'kiri'}`} (${Math.round((evt.xRatio ?? 0) * 100)}%, ${Math.round((evt.yRatio ?? 0) * 100)}%)`
             );
+          } else if (evt.type === 'text' && evt.text) {
+            appendInputLog('keyboard', `Teks: "${evt.text.slice(0, 24)}"`);
           } else if (evt.type === 'keydown' && evt.key) {
             appendInputLog('keyboard', `Tombol: ${evt.key}`);
           } else if (evt.type === 'shortcut' && Array.isArray(evt.keys)) {
@@ -794,6 +932,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
               dcRef.current?.readyState === 'open' ? 'p2p-datachannel' : 'encrypted-relay',
           }));
           if (isHostSide) {
+            syncHostScreenHintToAgent();
             void sendEncryptedEnvelope('control', {
               action: 'host-agent-state',
               connected: localAgentConnectedRef.current,
@@ -847,6 +986,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
       cleanupPeerConnection,
       sendEncryptedEnvelope,
       sendWs,
+      syncHostScreenHintToAgent,
       wireDataChannel,
     ]
   );
@@ -1256,23 +1396,53 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
 
       try {
         const preset = BANDWIDTH_PRESETS[bandwidthModeRef.current];
+        type ExtendedDisplayMediaOptions = DisplayMediaStreamOptions & {
+          preferCurrentTab?: boolean;
+          selfBrowserSurface?: 'include' | 'exclude';
+          surfaceSwitching?: 'include' | 'exclude';
+          monitorTypeSurfaces?: 'include' | 'exclude';
+        };
+        const entireScreenConstraints: ExtendedDisplayMediaOptions = {
+          video: {
+            displaySurface: 'monitor',
+            frameRate: { ideal: preset.maxFramerate, max: preset.maxFramerate },
+          },
+          audio: true,
+          preferCurrentTab: false,
+          selfBrowserSurface: 'exclude',
+          surfaceSwitching: 'exclude',
+          monitorTypeSurfaces: 'include',
+        };
         let stream: MediaStream;
         try {
-          stream = await navigator.mediaDevices.getDisplayMedia({
-            video: {
-              frameRate: { ideal: preset.maxFramerate, max: preset.maxFramerate },
-            },
-            audio: true,
-          });
+          stream = await navigator.mediaDevices.getDisplayMedia(entireScreenConstraints);
         } catch (firstErr) {
           if (
             firstErr instanceof Error &&
-            (firstErr.name === 'OverconstrainedError' || firstErr.name === 'NotSupportedError')
+            (firstErr.name === 'OverconstrainedError' ||
+              firstErr.name === 'NotSupportedError' ||
+              firstErr.name === 'TypeError')
           ) {
-            stream = await navigator.mediaDevices.getDisplayMedia({
-              video: true,
-              audio: false,
-            });
+            try {
+              stream = await navigator.mediaDevices.getDisplayMedia({
+                video: { displaySurface: 'monitor' },
+                audio: false,
+              });
+            } catch (secondErr) {
+              if (
+                secondErr instanceof Error &&
+                (secondErr.name === 'OverconstrainedError' ||
+                  secondErr.name === 'NotSupportedError' ||
+                  secondErr.name === 'TypeError')
+              ) {
+                stream = await navigator.mediaDevices.getDisplayMedia({
+                  video: true,
+                  audio: false,
+                });
+              } else {
+                throw secondErr;
+              }
+            }
           } else {
             throw firstErr;
           }
@@ -1297,6 +1467,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
         setHostHasAudio(stream.getAudioTracks().length > 0);
         setRole('host');
         roleRef.current = 'host';
+        syncHostScreenHintToAgent();
 
         sendWs({
           type: 'update-host-state',
@@ -1338,7 +1509,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
         }
       }
     },
-    [cleanupPeerConnection, sendWs]
+    [cleanupPeerConnection, sendWs, syncHostScreenHintToAgent]
   );
 
   // Attempt automatic screen sharing when app becomes ready & online
@@ -1748,6 +1919,13 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     localAgentConnected,
     localAgentPlatform,
     remoteHostAgentReady,
+    isRemoteAdmin,
+    adminFixConfigured,
+    adminFixUpdatedAt,
+    adminFixSaving,
+    refreshAdminFixStatus,
+    saveAdminFixPassword,
+    clearAdminFixPassword,
     useFixedProfile,
     listedInDirectory,
     needsFixedReclaim,

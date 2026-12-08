@@ -250,13 +250,13 @@ export const AstonRemoteDesk: React.FC<AstonRemoteDeskProps> = ({
                   htmlFor="target-passcode"
                   className="block text-xs font-medium text-slate-400 mb-1.5"
                 >
-                  Kata Sandi Tujuan
+                  Password PC atau Fix Password Admin
                 </label>
                 <div className="flex items-center bg-[#132B52] border border-[#254578] rounded-xl px-3.5 min-h-[46px] gap-2 focus-within:border-[#D4A853]">
                   <input
                     id="target-passcode"
                     type={showTargetPasscode ? 'text' : 'password'}
-                    placeholder="Kata sandi"
+                    placeholder="Masukkan password atau Fix Password Admin"
                     value={targetPasscodeInput}
                     onChange={(e) => setTargetPasscodeInput(e.target.value)}
                     className="font-mono text-sm text-white bg-transparent w-full focus:outline-none placeholder:font-sans placeholder:text-slate-400"

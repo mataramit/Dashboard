@@ -2,12 +2,29 @@ import { GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import { ensureOwnerOrRecordLogin } from './firebaseUsersService';
 
-export type MenuPermissionKey = 'signage' | 'dashboard-tv' | 'remote' | 'users';
+export type MenuPermissionKey =
+  | 'signage'
+  | 'dashboard-tv'
+  | 'fo'
+  | 'fo-fuel'
+  | 'fo-car-log'
+  | 'fo-offer-handle'
+  | 'fo-settings'
+  | 'workorder'
+  | 'remote'
+  | 'users';
+
+export type UserAuthType = 'google' | 'staff';
 
 export interface AuthUserSession {
   email: string;
   name: string;
   picture?: string;
+  authType?: UserAuthType;
+  username?: string;
+  department?: string;
+  whatsappNumber?: string;
+  isDepartmentAdmin?: boolean;
   isRegistered: boolean;
   isActive: boolean;
   isOwner: boolean;
@@ -24,8 +41,13 @@ export interface SessionStatusResponse {
 
 export interface UserAccessRecordDto {
   id: string;
+  authType?: UserAuthType;
   email: string;
+  username?: string;
   displayName: string;
+  department?: string;
+  whatsappNumber?: string;
+  isDepartmentAdmin?: boolean;
   avatarUrl?: string;
   isActive: boolean;
   isOwner: boolean;
@@ -35,9 +57,19 @@ export interface UserAccessRecordDto {
   lastLoginAt?: string;
 }
 
+export function normalizeWhatsAppDisplay(raw?: string): string {
+  if (!raw) return '';
+  let digits = raw.replace(/\D/g, '').slice(0, 20);
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+  return digits.slice(0, 18);
+}
+
 // Stored strictly in JS memory (never localStorage or sessionStorage)
 let inMemoryBearerToken: string | null = null;
 let inMemoryDriveAccessToken: string | null = null;
+let activeAuthMode: UserAuthType | null = null;
+let drivePopupLinking = false;
 
 export function setInMemoryAuthToken(token: string | null): void {
   inMemoryBearerToken = token;
@@ -45,6 +77,18 @@ export function setInMemoryAuthToken(token: string | null): void {
 
 export function getInMemoryAuthToken(): string | null {
   return inMemoryBearerToken;
+}
+
+export function setActiveAuthMode(mode: UserAuthType | null): void {
+  activeAuthMode = mode;
+}
+
+export function getActiveAuthMode(): UserAuthType | null {
+  return activeAuthMode;
+}
+
+export function isDriveLinkPopupActive(): boolean {
+  return drivePopupLinking;
 }
 
 export function setInMemoryDriveAccessToken(token: string | null): void {
@@ -116,7 +160,7 @@ export function formatFirebaseAuthError(err: unknown): string {
     }
     return err.message;
   }
-  return 'Gagal login dengan Google.';
+  return 'Gagal login.';
 }
 
 export async function fetchAuthSession(): Promise<SessionStatusResponse> {
@@ -124,7 +168,15 @@ export async function fetchAuthSession(): Promise<SessionStatusResponse> {
   if (!res.ok) {
     throw new Error('Gagal memeriksa status login.');
   }
-  return res.json() as Promise<SessionStatusResponse>;
+  const data = (await res.json()) as SessionStatusResponse;
+  if (data.authenticated && data.user) {
+    setActiveAuthMode(
+      data.user.authType ?? (data.user.username ? 'staff' : 'google')
+    );
+  } else {
+    setActiveAuthMode(null);
+  }
+  return data;
 }
 
 export async function syncSessionWithBackend(
@@ -142,6 +194,7 @@ export async function syncSessionWithBackend(
   if (typeof data.token === 'string' && data.token) {
     setInMemoryAuthToken(data.token);
   }
+  setActiveAuthMode('google');
   return {
     authenticated: Boolean(data.authenticated),
     firebaseAuthEnabled: Boolean(data.firebaseAuthEnabled),
@@ -164,22 +217,62 @@ export async function signInWithFirebaseGoogle(): Promise<SessionStatusResponse>
   return syncSessionWithBackend(idToken);
 }
 
+export async function loginWithStaffCredentials(
+  username: string,
+  password: string
+): Promise<SessionStatusResponse> {
+  const res = await authFetch('/api/auth/staff-login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: username.trim(), password }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Username atau password karyawan salah.');
+  }
+  if (typeof data.token === 'string' && data.token) {
+    setInMemoryAuthToken(data.token);
+  }
+  setActiveAuthMode('staff');
+  return {
+    authenticated: Boolean(data.authenticated),
+    firebaseAuthEnabled: Boolean(data.firebaseAuthEnabled),
+    googleOAuthConfigured: Boolean(data.googleOAuthConfigured),
+    callbackUrls: Array.isArray(data.callbackUrls) ? data.callbackUrls : [],
+    user: data.user ?? null,
+  };
+}
+
+/**
+ * Connects Google Drive access token via popup.
+ * If currently signed in as a username/password staff user, keeps their staff
+ * session intact without overwriting it with the Drive popup Google profile.
+ */
 export async function connectGoogleDriveWithPopup(): Promise<string> {
-  const credential = await signInWithPopup(auth, googleProvider);
-  const oauthCredential = GoogleAuthProvider.credentialFromResult(credential);
-  const accessToken = oauthCredential?.accessToken;
-  if (!accessToken) {
-    throw new Error(
-      'Izin akses Google Drive tidak diterima. Pastikan Anda mencentang izin Google Drive saat login.'
-    );
+  const isStaffSession = activeAuthMode === 'staff';
+  drivePopupLinking = isStaffSession;
+  try {
+    const credential = await signInWithPopup(auth, googleProvider);
+    const oauthCredential = GoogleAuthProvider.credentialFromResult(credential);
+    const accessToken = oauthCredential?.accessToken;
+    if (!accessToken) {
+      throw new Error(
+        'Izin akses Google Drive tidak diterima. Pastikan Anda mencentang izin Google Drive saat login.'
+      );
+    }
+    setInMemoryDriveAccessToken(accessToken);
+
+    if (isStaffSession) {
+      await signOut(auth).catch(() => undefined);
+    } else if (credential.user.emailVerified) {
+      await ensureOwnerOrRecordLogin(credential.user).catch(() => undefined);
+      const idToken = await credential.user.getIdToken();
+      await syncSessionWithBackend(idToken).catch(() => undefined);
+    }
+    return accessToken;
+  } finally {
+    drivePopupLinking = false;
   }
-  setInMemoryDriveAccessToken(accessToken);
-  if (credential.user.emailVerified) {
-    await ensureOwnerOrRecordLogin(credential.user).catch(() => undefined);
-    const idToken = await credential.user.getIdToken();
-    await syncSessionWithBackend(idToken).catch(() => undefined);
-  }
-  return accessToken;
 }
 
 export async function logoutAuthSession(): Promise<void> {
@@ -188,22 +281,40 @@ export async function logoutAuthSession(): Promise<void> {
     await authFetch('/api/auth/logout', { method: 'POST' });
   } finally {
     setInMemoryAuthToken(null);
+    setActiveAuthMode(null);
     clearInMemoryDriveAccessToken();
   }
 }
 
-export async function fetchUsersList(): Promise<UserAccessRecordDto[]> {
+export async function fetchUsersDirectory(): Promise<{
+  users: UserAccessRecordDto[];
+  departments: string[];
+}> {
   const res = await authFetch('/api/users', { cache: 'no-store' });
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Gagal memuat daftar pengguna.');
   }
-  return Array.isArray(data.users) ? data.users : [];
+  return {
+    users: Array.isArray(data.users) ? data.users : [],
+    departments: Array.isArray(data.departments) ? data.departments : [],
+  };
+}
+
+export async function fetchUsersList(): Promise<UserAccessRecordDto[]> {
+  const dir = await fetchUsersDirectory();
+  return dir.users;
 }
 
 export async function createOrUpdateUserAccess(payload: {
-  email: string;
+  authType?: UserAuthType;
+  email?: string;
+  username?: string;
+  password?: string;
   displayName: string;
+  department?: string;
+  whatsappNumber: string;
+  isDepartmentAdmin?: boolean;
   permissions: MenuPermissionKey[];
   isActive: boolean;
 }): Promise<UserAccessRecordDto> {
@@ -223,8 +334,13 @@ export async function updateUserAccess(
   id: string,
   patch: {
     displayName?: string;
+    department?: string;
+    whatsappNumber?: string;
+    isDepartmentAdmin?: boolean;
     permissions?: MenuPermissionKey[];
     isActive?: boolean;
+    username?: string;
+    password?: string;
   }
 ): Promise<UserAccessRecordDto> {
   const res = await authFetch(`/api/users/${encodeURIComponent(id)}`, {

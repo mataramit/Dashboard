@@ -8,6 +8,8 @@ export interface AppTranslation {
     dashboard: string;
     signage: string;
     dashboardTv: string;
+    fo: string;
+    workorder: string;
     remote: string;
     users: string;
     manual: string;
@@ -241,7 +243,9 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mobileAria: 'Navigasi seluler',
       dashboard: 'Dashboard',
       signage: 'Signage',
-      dashboardTv: 'Dashboard TV',
+      dashboardTv: 'TV',
+      fo: 'FO',
+      workorder: 'Work Order',
       remote: 'Remote',
       users: 'Pengguna',
       manual: 'Manual',
@@ -466,9 +470,9 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       errTranslateText: 'Gagal menerjemahkan teks.',
     },
     tvWorkspace: {
-      toolbarAria: 'Kontrol Dashboard TV',
-      title: 'Dashboard TV Hotel',
-      connectErrorTitle: 'Gagal Terhubung ke Server Dashboard TV',
+      toolbarAria: 'Kontrol TV',
+      title: 'TV Hotel',
+      connectErrorTitle: 'Gagal Terhubung ke Server TV',
       connectErrorDesc: 'Tidak dapat memuat telemetri Google TV.',
       retry: 'Coba Lagi',
     },
@@ -479,7 +483,9 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mobileAria: 'Mobile navigation',
       dashboard: 'Dashboard',
       signage: 'Signage',
-      dashboardTv: 'TV Fleet',
+      dashboardTv: 'TV',
+      fo: 'FO',
+      workorder: 'Work Orders',
       remote: 'Remote',
       users: 'Users',
       manual: 'Manual',
@@ -717,7 +723,9 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mobileAria: 'モバイルナビゲーション',
       dashboard: 'ダッシュボード',
       signage: 'サイネージ',
-      dashboardTv: 'TV管理',
+      dashboardTv: 'TV',
+      fo: 'FO',
+      workorder: '作業指示',
       remote: 'リモート',
       users: 'ユーザー',
       manual: 'マニュアル',
@@ -955,7 +963,9 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mobileAria: 'Navegación móvil',
       dashboard: 'Panel',
       signage: 'Señalización',
-      dashboardTv: 'Panel TV',
+      dashboardTv: 'TV',
+      fo: 'FO',
+      workorder: 'Órdenes',
       remote: 'Remoto',
       users: 'Usuarios',
       manual: 'Manual',
@@ -1193,7 +1203,9 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mobileAria: 'Mobile Navigation',
       dashboard: 'Dashboard',
       signage: 'Signage',
-      dashboardTv: 'TV-Flotte',
+      dashboardTv: 'TV',
+      fo: 'FO',
+      workorder: 'Aufträge',
       remote: 'Remote',
       users: 'Benutzer',
       manual: 'Handbuch',

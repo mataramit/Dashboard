@@ -364,10 +364,10 @@ export const OfficeFleetPanel: React.FC<OfficeFleetPanelProps> = ({
               type="password"
               autoFocus
               required
-              placeholder="Kata sandi"
+              placeholder="Password PC atau Fix Password Admin"
               value={connectPasscode}
               onChange={(e) => setConnectPasscode(e.target.value)}
-              className="w-full px-3.5 min-h-[44px] text-sm font-mono bg-[#132B52] border border-[#254578] rounded-xl text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+              className="w-full px-3.5 min-h-[44px] text-sm font-mono bg-[#132B52] border border-[#254578] rounded-xl text-white placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
             />
 
             <div className="flex items-center justify-end gap-2">

@@ -123,7 +123,7 @@ export function TvKioskClient() {
           >
             <div>
               <label className="block text-xs font-medium text-slate-200 mb-2">
-                Masukkan 6-Digit Pairing Code dari Dashboard TV
+                Masukkan 6-Digit Pairing Code dari menu TV
               </label>
               <input
                 type="text"

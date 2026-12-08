@@ -287,7 +287,7 @@ export function TvSetupGuideView({
         )}
         <div className="flex items-center gap-2 text-xs text-emerald-300">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>Lihat menu Manual → Dashboard TV untuk panduan lengkap langkah pemasangan.</span>
+          <span>Lihat menu Manual → TV untuk panduan lengkap langkah pemasangan.</span>
         </div>
       </section>
     </div>

@@ -7,7 +7,6 @@ import {
   Mic,
   Send,
   Square,
-  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -29,15 +28,6 @@ import { LanguageDropdown } from './LanguageDropdown';
 interface TranslatorPanelProps {
   t: AppTranslation['translator'];
   locale: SupportedLocale;
-}
-
-interface SessionHistoryEntry {
-  id: string;
-  sourceLang: string;
-  targetLang: string;
-  sourceText: string;
-  translatedText: string;
-  timestamp: string;
 }
 
 type ListenMode = 'continuous' | 'single';
@@ -85,26 +75,7 @@ declare global {
   }
 }
 
-const SESSION_HISTORY_KEY = 'aston_inn_mataram_session_history_v1';
 const SILENCE_HOLD_MS = 2000; // 2 seconds silence pause before translating
-
-function loadSessionHistory(): SessionHistoryEntry[] {
-  try {
-    const raw = sessionStorage.getItem(SESSION_HISTORY_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SessionHistoryEntry[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function formatNowTime(): string {
-  return new Date().toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
 
 function pickAudioMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return 'audio/webm';
@@ -143,8 +114,6 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
   const [translatedText, setTranslatedText] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [copied, setCopied] = useState<boolean>(false);
-
-  const [history, setHistory] = useState<SessionHistoryEntry[]>(loadSessionHistory);
 
   const tRef = useRef(t);
   const sourceLangRef = useRef(sourceLang);
@@ -193,14 +162,6 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
   useEffect(() => {
     autoSpeakRef.current = autoSpeak;
   }, [autoSpeak]);
-
-  useEffect(() => {
-    try {
-      sessionStorage.setItem(SESSION_HISTORY_KEY, JSON.stringify(history));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [history]);
 
   const hasWebSpeech =
     typeof window !== 'undefined' &&
@@ -360,16 +321,6 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
 
         setLastTranslatedPair({ from: fromLang, to: toLang });
         setTranslatedText(result.translatedText);
-
-        const entry: SessionHistoryEntry = {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          sourceLang: fromLang,
-          targetLang: toLang,
-          sourceText: spoken,
-          translatedText: result.translatedText,
-          timestamp: formatNowTime(),
-        };
-        setHistory((prev) => [entry, ...prev].slice(0, 40));
 
         if (autoSpeakRef.current) {
           const targetConfig = getBilingualLanguageByCode(toLang);
@@ -713,16 +664,6 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
           setSourceText(result.transcript);
           setTranslatedText(result.translatedText);
 
-          const entry: SessionHistoryEntry = {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            sourceLang: turnPair.from,
-            targetLang: turnPair.to,
-            sourceText: result.transcript,
-            translatedText: result.translatedText,
-            timestamp: formatNowTime(),
-          };
-          setHistory((prev) => [entry, ...prev].slice(0, 40));
-
           if (autoSpeakRef.current) {
             const targetConfig = getBilingualLanguageByCode(turnPair.to);
             await speakTranslatedText(
@@ -924,16 +865,6 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
       setLastTranslatedPair(pair);
       setTranslatedText(result.translatedText);
 
-      const entry: SessionHistoryEntry = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        sourceLang: pair.from,
-        targetLang: pair.to,
-        sourceText: clean,
-        translatedText: result.translatedText,
-        timestamp: formatNowTime(),
-      };
-      setHistory((prev) => [entry, ...prev].slice(0, 40));
-
       if (autoSpeakRef.current) {
         const targetConfig = getBilingualLanguageByCode(pair.to);
         await speakTranslatedText(
@@ -972,15 +903,6 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
     }
   };
 
-  const handleClearHistory = () => {
-    setHistory([]);
-    try {
-      sessionStorage.removeItem(SESSION_HISTORY_KEY);
-    } catch {
-      // Ignore
-    }
-  };
-
   const activePair = getTurnPair(turnDirection);
   const sourceConfig = getBilingualLanguageByCode(sourceLang);
   const targetConfig = getBilingualLanguageByCode(targetLang);
@@ -992,9 +914,9 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
     silenceCountdownMs !== null ? (silenceCountdownMs / 1000).toFixed(1) : null;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
-      {/* Left Column: Direct 2-Language Controls + Dual Translation Card + Voice Bar */}
-      <section className="lg:col-span-7 space-y-4 min-w-0">
+    <div className="w-full">
+      {/* Direct 2-Language Controls + Dual Translation Card + Voice Bar */}
+      <section className="space-y-4 min-w-0">
         {/* Language Selector Card */}
         <div className="bg-[#0E2242] rounded-2xl border border-[#1E3A63] p-3.5 sm:p-4">
           <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2 sm:gap-3">
@@ -1381,88 +1303,6 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
           </button>
         </div>
       </section>
-
-      {/* Right Column: Ephemeral Session History */}
-      <aside className="lg:col-span-5 bg-[#0E2242] rounded-2xl border border-[#1E3A63] overflow-hidden min-w-0">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-[#1E3A63] flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="font-display text-sm font-bold text-white">
-              {t.sessionHistoryTitle}
-            </h2>
-            {t.sessionHistorySubtitle && (
-              <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-                {t.sessionHistorySubtitle}
-              </p>
-            )}
-          </div>
-
-          {history.length > 0 && (
-            <button
-              type="button"
-              onClick={handleClearHistory}
-              className="min-h-[40px] px-2.5 rounded-lg text-xs font-medium text-slate-300 hover:text-red-300 hover:bg-red-500/15 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{t.clearHistoryBtn}</span>
-            </button>
-          )}
-        </div>
-
-        {history.length === 0 ? (
-          <div className="px-5 py-10 text-center">
-            <p className="text-sm font-medium text-slate-300">
-              {t.emptyHistoryTitle}
-            </p>
-            {t.emptyHistoryDesc && (
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                {t.emptyHistoryDesc}
-              </p>
-            )}
-          </div>
-        ) : (
-          <ul className="divide-y divide-[#1E3A63] max-h-[380px] lg:max-h-[520px] overflow-y-auto">
-            {history.map((item) => {
-              const s = getBilingualLanguageByCode(item.sourceLang);
-              const target = getBilingualLanguageByCode(item.targetLang);
-              return (
-                <li
-                  key={item.id}
-                  className="px-4 sm:px-5 py-3.5 hover:bg-[#132B52] transition-colors"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                        <span className="font-semibold text-[#E7C675]">
-                          {s.shortCode} → {target.shortCode}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">{item.timestamp}</span>
-                      </div>
-                      <p className="mt-1 text-xs text-slate-300 leading-snug break-words">
-                        {item.sourceText}
-                      </p>
-                      <p className="mt-1 text-sm font-semibold text-white leading-snug break-words">
-                        {item.translatedText}
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleReplayAudio(item.translatedText, item.targetLang)
-                      }
-                      aria-label={`${t.replayAriaPrefix} ${item.translatedText}`}
-                      className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl border border-[#254578] bg-[#132B52] text-[#E7C675] hover:border-[#D4A853] hover:bg-[#193768] active:scale-[0.95] transition-all"
-                    >
-                      <Volume2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </aside>
     </div>
   );
 };

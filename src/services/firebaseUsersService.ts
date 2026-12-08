@@ -18,6 +18,12 @@ export const OWNER_ADMIN_EMAIL = 'mataramit@astonhotelsinternational.com';
 export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'signage',
   'dashboard-tv',
+  'fo',
+  'fo-fuel',
+  'fo-car-log',
+  'fo-offer-handle',
+  'fo-settings',
+  'workorder',
   'remote',
   'users',
 ];
@@ -97,6 +103,15 @@ function docToUserAccessDto(
     ),
     avatarUrl:
       typeof data.avatarUrl === 'string' ? data.avatarUrl : undefined,
+    department:
+      typeof data.department === 'string' && data.department.trim()
+        ? data.department.trim().slice(0, 80)
+        : undefined,
+    whatsappNumber:
+      typeof data.whatsappNumber === 'string' && data.whatsappNumber.trim()
+        ? data.whatsappNumber.replace(/\D/g, '').slice(0, 20)
+        : undefined,
+    isDepartmentAdmin: Boolean(data.isDepartmentAdmin),
     isActive: isOwner ? true : Boolean(data.isActive),
     isOwner,
     permissions: perms,
@@ -155,10 +170,7 @@ export async function ensureOwnerOrRecordLogin(
     };
     if (
       currentDto.isOwner &&
-      !currentDto.permissions.includes('remote') &&
-      currentDto.permissions.includes('signage') &&
-      currentDto.permissions.includes('dashboard-tv') &&
-      currentDto.permissions.includes('users')
+      !ALL_MENU_PERMISSIONS.every((p) => currentDto.permissions.includes(p))
     ) {
       patch.permissions = [...ALL_MENU_PERMISSIONS];
       currentDto.permissions = [...ALL_MENU_PERMISSIONS];
@@ -239,9 +251,20 @@ export function subscribeAllUserAccess(
   );
 }
 
+function sanitizeWaNumberForFirestore(raw: string | undefined): string {
+  if (!raw) return '';
+  let digits = raw.replace(/\D/g, '').slice(0, 20);
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+  return digits.slice(0, 18);
+}
+
 export async function saveGmailUserAccess(input: {
   email: string;
   displayName: string;
+  department?: string;
+  whatsappNumber?: string;
+  isDepartmentAdmin?: boolean;
   permissions: MenuPermissionKey[];
   isActive: boolean;
   actorUid: string;
@@ -258,6 +281,9 @@ export async function saveGmailUserAccess(input: {
   }
 
   const displayName = sanitizeDisplayName(input.displayName, email);
+  const department = (input.department ?? '').trim().slice(0, 80);
+  const whatsappNumber = sanitizeWaNumberForFirestore(input.whatsappNumber);
+  const isDepartmentAdmin = Boolean(input.isDepartmentAdmin);
   const isActive = isOwner ? true : Boolean(input.isActive);
   const path = `userAccess/${email}`;
   const ref = doc(db, 'userAccess', email);
@@ -267,6 +293,9 @@ export async function saveGmailUserAccess(input: {
     if (existingSnap.exists()) {
       await updateDoc(ref, {
         displayName,
+        department,
+        ...(whatsappNumber ? { whatsappNumber } : {}),
+        isDepartmentAdmin,
         permissions,
         isActive,
         isOwner,
@@ -276,6 +305,9 @@ export async function saveGmailUserAccess(input: {
       await setDoc(ref, {
         email,
         displayName,
+        ...(department ? { department } : {}),
+        ...(whatsappNumber ? { whatsappNumber } : {}),
+        isDepartmentAdmin,
         isActive,
         isOwner,
         permissions,
@@ -295,6 +327,9 @@ export async function saveGmailUserAccess(input: {
       id: email,
       email,
       displayName,
+      department: department || undefined,
+      whatsappNumber: whatsappNumber || undefined,
+      isDepartmentAdmin,
       isActive,
       isOwner,
       permissions,
@@ -310,6 +345,9 @@ export async function updateGmailUserAccess(
   emailKey: string,
   patch: {
     displayName?: string;
+    department?: string;
+    whatsappNumber?: string;
+    isDepartmentAdmin?: boolean;
     permissions?: MenuPermissionKey[];
     isActive?: boolean;
   }
@@ -325,6 +363,15 @@ export async function updateGmailUserAccess(
 
   if (patch.displayName !== undefined) {
     updatePayload.displayName = sanitizeDisplayName(patch.displayName, email);
+  }
+  if (patch.department !== undefined) {
+    updatePayload.department = patch.department.trim().slice(0, 80);
+  }
+  if (patch.whatsappNumber !== undefined) {
+    updatePayload.whatsappNumber = sanitizeWaNumberForFirestore(patch.whatsappNumber);
+  }
+  if (patch.isDepartmentAdmin !== undefined) {
+    updatePayload.isDepartmentAdmin = Boolean(patch.isDepartmentAdmin);
   }
   if (patch.permissions !== undefined) {
     const cleanPerms = sanitizePermissions(patch.permissions);

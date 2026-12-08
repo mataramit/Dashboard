@@ -2,6 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
+  Building2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
   LogOut,
   ShieldCheck,
   UserCheck,
@@ -10,6 +15,7 @@ import {
 import {
   fetchAuthSession,
   formatFirebaseAuthError,
+  loginWithStaffCredentials,
   logoutAuthSession,
   signInWithFirebaseGoogle,
   type MenuPermissionKey,
@@ -23,9 +29,17 @@ interface LoginModalProps {
   onSessionChange: (nextSession: SessionStatusResponse) => void;
 }
 
+type LoginTabMode = 'staff' | 'admin';
+
 const MENU_LABELS: Record<MenuPermissionKey, string> = {
   signage: 'Signage',
-  'dashboard-tv': 'Dashboard TV',
+  'dashboard-tv': 'TV',
+  fo: 'FO (Semua)',
+  'fo-fuel': 'FO · BBM',
+  'fo-car-log': 'FO · Car Log',
+  'fo-offer-handle': 'FO · Offer Handle',
+  'fo-settings': 'FO · Pengaturan',
+  workorder: 'Work Order',
   remote: 'Remote',
   users: 'Pengguna',
 };
@@ -36,6 +50,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   session,
   onSessionChange,
 }) => {
+  const [loginMode, setLoginMode] = useState<LoginTabMode>('staff');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -43,6 +61,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     if (!open) {
       setErrorMsg(null);
       setIsLoading(false);
+      setPassword('');
+      setShowPassword(false);
       return;
     }
 
@@ -63,6 +83,32 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   }
 
   const user = session?.user ?? null;
+
+  const handleStaffLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const cleanUsername = username.trim();
+    if (!cleanUsername || !password) {
+      setErrorMsg('Masukkan username dan password karyawan.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const updated = await loginWithStaffCredentials(cleanUsername, password);
+      onSessionChange(updated);
+      setPassword('');
+      onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Username atau password karyawan salah.'
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
@@ -102,6 +148,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   };
 
+  const identitySubtitle = user
+    ? user.authType === 'staff'
+      ? `Karyawan · @${user.username || user.email.split('@')[0]}`
+      : user.email
+    : loginMode === 'staff'
+      ? 'Login karyawan menggunakan username dan kata sandi.'
+      : 'Login admin menggunakan akun Google terdaftar.';
+
   return createPortal(
     <div
       className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#040B18]/75 backdrop-blur-xs p-2 sm:p-6"
@@ -123,10 +177,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               id="aston-login-modal-title"
               className="font-display text-base sm:text-lg font-bold text-white leading-snug"
             >
-              {user ? 'Akun Pengguna' : 'Login Staf Aston Inn Mataram - Dashboard'}
+              {user ? 'Akun Pengguna' : 'Login Aston Inn Mataram - Dashboard'}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-300 leading-snug">
-              {user ? user.email : 'Masuk dengan akun Google terdaftar.'}
+            <p className="mt-0.5 text-xs text-slate-300 leading-snug truncate">
+              {identitySubtitle}
             </p>
           </div>
           <button
@@ -161,7 +215,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   />
                 ) : (
                   <div className="w-11 h-11 rounded-full bg-[#081428] text-[#E7C675] flex items-center justify-center font-bold text-base shrink-0 border border-[#254578]">
-                    {(user.name || user.email).charAt(0).toUpperCase()}
+                    {(user.name || user.username || user.email)
+                      .charAt(0)
+                      .toUpperCase()}
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
@@ -176,7 +232,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-slate-300 truncate mt-0.5">{user.email}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-300">
+                    <span className="truncate">
+                      {user.authType === 'staff'
+                        ? `@${user.username || user.email.split('@')[0]}`
+                        : user.email}
+                    </span>
+                    {user.department && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-500">
+                          ·
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[#E7C675] font-medium">
+                          <Building2 className="w-3 h-3 shrink-0" />
+                          {user.department}
+                        </span>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -185,7 +258,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 <div className="rounded-xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs sm:text-sm text-amber-200 space-y-1">
                   <p className="font-semibold">Akses Menu Belum Aktif</p>
                   <p className="text-xs text-amber-200/90 leading-relaxed">
-                    Hubungi admin utama untuk mengaktifkan izin menu untuk email ini.
+                    Hubungi admin utama untuk mengaktifkan izin menu untuk akun ini.
                   </p>
                 </div>
               ) : (
@@ -211,33 +284,164 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               )}
             </div>
           ) : (
-            <div className="space-y-3">
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={isLoading}
-                className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-semibold text-sm flex items-center justify-center gap-2.5 shadow-sm transition-colors"
+            <div className="space-y-4">
+              {/* 2 Login Options Switcher: Karyawan (User/Password) vs Admin (Google) */}
+              <div
+                role="tablist"
+                aria-label="Pilihan metode login"
+                className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#071122] border border-[#1E3A63]"
               >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#EA4335"
-                    d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.04 3.02l3.3 2.56c1.92-1.77 3.03-4.38 3.03-7.48 0-.72-.06-1.41-.19-2.08H12z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M12 22c2.7 0 4.97-.9 6.63-2.44l-3.3-2.56c-.91.61-2.08.97-3.33.97-2.56 0-4.73-1.73-5.51-4.05H3.08v2.64A9.99 9.99 0 0 0 12 22z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M6.49 13.92A5.98 5.98 0 0 1 6.18 12c0-.66.11-1.31.31-1.92V7.44H3.08A9.99 9.99 0 0 0 2 12c0 1.61.39 3.14 1.08 4.56l3.41-2.64z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 6.03c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.96 3.04 14.7 2 12 2 8.09 2 4.71 4.24 3.08 7.44l3.41 2.64c.78-2.32 2.95-4.05 5.51-4.05z"
-                  />
-                </svg>
-                <span>{isLoading ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={loginMode === 'staff'}
+                  onClick={() => {
+                    setLoginMode('staff');
+                    setErrorMsg(null);
+                  }}
+                  className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 ${
+                    loginMode === 'staff'
+                      ? 'bg-[#D4A853] text-[#081428]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                  <span>Karyawan</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={loginMode === 'admin'}
+                  onClick={() => {
+                    setLoginMode('admin');
+                    setErrorMsg(null);
+                  }}
+                  className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 ${
+                    loginMode === 'admin'
+                      ? 'bg-[#D4A853] text-[#081428]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>Admin (Google)</span>
+                </button>
+              </div>
+
+              {loginMode === 'staff' ? (
+                <form onSubmit={handleStaffLogin} className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="staff-login-username"
+                      className="block text-xs font-semibold text-slate-300"
+                    >
+                      Username Karyawan
+                    </label>
+                    <input
+                      id="staff-login-username"
+                      type="text"
+                      autoComplete="username"
+                      required
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="contoh: lia.finance"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="staff-login-password"
+                      className="block text-xs font-semibold text-slate-300"
+                    >
+                      Kata Sandi
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="staff-login-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        required
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Masukkan kata sandi"
+                        className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={
+                          showPassword
+                            ? 'Sembunyikan kata sandi'
+                            : 'Tampilkan kata sandi'
+                        }
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isLoading}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    {isLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <KeyRound className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {isLoading ? 'Memverifikasi...' : 'Masuk Karyawan'}
+                    </span>
+                  </button>
+                </form>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Khusus Admin / Supervisor yang terdaftar menggunakan akun
+                    Google.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={isLoading}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2.5 shadow-sm transition-colors whitespace-nowrap"
+                  >
+                    <svg
+                      className="w-4 h-4 shrink-0"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fill="#EA4335"
+                        d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.04 3.02l3.3 2.56c1.92-1.77 3.03-4.38 3.03-7.48 0-.72-.06-1.41-.19-2.08H12z"
+                      />
+                      <path
+                        fill="#4285F4"
+                        d="M12 22c2.7 0 4.97-.9 6.63-2.44l-3.3-2.56c-.91.61-2.08.97-3.33.97-2.56 0-4.73-1.73-5.51-4.05H3.08v2.64A9.99 9.99 0 0 0 12 22z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M6.49 13.92A5.98 5.98 0 0 1 6.18 12c0-.66.11-1.31.31-1.92V7.44H3.08A9.99 9.99 0 0 0 2 12c0 1.61.39 3.14 1.08 4.56l3.41-2.64z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 6.03c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.96 3.04 14.7 2 12 2 8.09 2 4.71 4.24 3.08 7.44l3.41 2.64c.78-2.32 2.95-4.05 5.51-4.05z"
+                      />
+                    </svg>
+                    <span>
+                      {isLoading
+                        ? 'Menghubungkan...'
+                        : 'Masuk dengan Google (Admin)'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -249,7 +453,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm font-medium text-slate-200 hover:bg-[#193768]"
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm font-medium text-slate-200 hover:bg-[#193768] whitespace-nowrap"
               >
                 Tutup
               </button>
@@ -257,9 +461,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 type="button"
                 onClick={handleLogout}
                 disabled={isLoading}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold whitespace-nowrap"
               >
-                <LogOut className="w-4 h-4" />
+                <LogOut className="w-4 h-4 shrink-0" />
                 <span>Keluar</span>
               </button>
             </>

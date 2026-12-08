@@ -3,6 +3,19 @@ import {
   isForceLogoutExcludedPackage,
   type PersistedFleetState,
 } from '../server/fleetStore';
+import {
+  FoStore,
+  type CarLogDirection,
+  type FoActorInfo,
+  type FoDatabaseState,
+  type OfferHandleStatus,
+  type WorkOrderStatus,
+} from '../server/foStore';
+import { dispatchWorkOrderWhatsApp } from '../server/waNotifier';
+import {
+  hashPasswordPbkdf2,
+  verifyPasswordPbkdf2,
+} from '../server/passwordHash';
 import type {
   ActivePlaylistSlide,
   PublicScreenPayload,
@@ -38,23 +51,38 @@ import type {
   MenuPermissionKey,
   ResolvedSessionUser,
   SessionTokenPayload,
+  UserAuthType,
 } from './types';
 
 export const OWNER_ADMIN_EMAIL = 'mataramit@astonhotelsinternational.com';
 const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'signage',
   'dashboard-tv',
+  'fo',
+  'fo-fuel',
+  'fo-car-log',
+  'fo-offer-handle',
+  'fo-settings',
+  'workorder',
   'remote',
   'users',
 ];
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const USERNAME_REGEX = /^[a-z0-9._-]{3,40}$/;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const OAUTH_EXCHANGE_TTL_MS = 2 * 60 * 1000;
 
 interface UserAccessRecord {
   id: string;
+  authType?: UserAuthType;
   email: string;
+  username?: string;
+  passwordHash?: string;
+  passwordSalt?: string;
   displayName: string;
+  department?: string;
+  whatsappNumber?: string;
+  isDepartmentAdmin?: boolean;
   avatarUrl?: string;
   isActive: boolean;
   isOwner: boolean;
@@ -63,6 +91,11 @@ interface UserAccessRecord {
   updatedAt: string;
   lastLoginAt?: string;
 }
+
+type PublicUserAccessRecord = Omit<
+  UserAccessRecord,
+  'passwordHash' | 'passwordSalt'
+>;
 
 interface UsersDatabase {
   users: UserAccessRecord[];
@@ -81,6 +114,12 @@ interface PersistedHostRecord {
   passcodeHashHex: string;
   autoAccept: boolean;
   listedInDirectory: boolean;
+  updatedAt: number;
+}
+
+interface AdminRemoteConfig {
+  passcodeSalt: string;
+  passcodeHashHex: string;
   updatedAt: number;
 }
 
@@ -133,8 +172,43 @@ function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
+function normalizeUsername(raw: string): string {
+  return raw.trim().toLowerCase().slice(0, 40);
+}
+
 function isValidEmailFormat(email: string): boolean {
   return email.length <= 200 && EMAIL_REGEX.test(email);
+}
+
+function isValidUsernameFormat(username: string): boolean {
+  return USERNAME_REGEX.test(username);
+}
+
+function sanitizeDepartment(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().slice(0, 80);
+  return clean || undefined;
+}
+
+function normalizeWhatsAppNumber(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let digits = raw.replace(/\D/g, '').slice(0, 20);
+  if (!digits) return '';
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+  return digits.slice(0, 18);
+}
+
+function isValidWhatsAppNumber(normalized: string): boolean {
+  return /^[1-9][0-9]{7,16}$/.test(normalized);
+}
+
+function toPublicUserRecord(user: UserAccessRecord): PublicUserAccessRecord {
+  const { passwordHash: _h, passwordSalt: _s, ...pub } = user;
+  return {
+    ...pub,
+    authType: pub.authType ?? (pub.username ? 'staff' : 'google'),
+  };
 }
 
 function sanitizePermissions(raw: unknown): MenuPermissionKey[] {
@@ -157,8 +231,10 @@ function createUsersSeed(): UsersDatabase {
     users: [
       {
         id: 'usr-owner-aston-it',
+        authType: 'google',
         email: OWNER_ADMIN_EMAIL,
         displayName: 'Aston Inn Mataram IT',
+        department: 'IT',
         isActive: true,
         isOwner: true,
         permissions: [...ALL_MENU_PERMISSIONS],
@@ -290,7 +366,9 @@ export class AstonHubDO implements DurableObject {
   private usersDb: UsersDatabase = createUsersSeed();
   private signageDb: SignageDatabase = createSignageSeed();
   private fleetStore!: FleetStore;
+  private foStore!: FoStore;
   private persistedHosts = new Map<string, PersistedHostRecord>();
+  private adminRemoteConfig: AdminRemoteConfig | null = null;
   private remoteSessions = new Map<string, ActiveRemoteSession>();
   private oauthStates = new Map<string, OAuthStateEntry>();
   private oauthExchangeCodes = new Map<string, OAuthExchangeEntry>();
@@ -348,6 +426,17 @@ export class AstonHubDO implements DurableObject {
         }
       }
 
+      const storedAdminRemote =
+        await this.ctx.storage.get<AdminRemoteConfig>('adminRemoteConfig');
+      if (
+        storedAdminRemote &&
+        typeof storedAdminRemote.passcodeSalt === 'string' &&
+        typeof storedAdminRemote.passcodeHashHex === 'string' &&
+        storedAdminRemote.passcodeHashHex.length > 0
+      ) {
+        this.adminRemoteConfig = storedAdminRemote;
+      }
+
       const storedSessions =
         await this.ctx.storage.get<ActiveRemoteSession[]>('remoteSessions');
       if (Array.isArray(storedSessions)) {
@@ -370,6 +459,16 @@ export class AstonHubDO implements DurableObject {
       });
       this.fleetStore.subscribe((event, payload) => {
         this.broadcastFleetSse(event, payload);
+      });
+
+      const storedFo =
+        await this.ctx.storage.get<FoDatabaseState>('foState');
+      this.foStore = new FoStore({
+        skipDisk: true,
+        initialState: storedFo ?? undefined,
+        onChange: (state) => {
+          void this.ctx.storage.put('foState', state);
+        },
       });
 
       this.initialized = true;
@@ -396,8 +495,10 @@ export class AstonHubDO implements DurableObject {
     if (idx === -1) {
       db.users.unshift({
         id: 'usr-owner-aston-it',
+        authType: 'google',
         email: OWNER_ADMIN_EMAIL,
         displayName: 'Aston Inn Mataram IT',
+        department: 'IT',
         isActive: true,
         isOwner: true,
         permissions: [...ALL_MENU_PERMISSIONS],
@@ -408,17 +509,21 @@ export class AstonHubDO implements DurableObject {
     } else {
       const owner = db.users[idx];
       const perms = new Set<MenuPermissionKey>(owner.permissions);
-      if (!perms.has('users')) {
-        perms.add('users');
-        changed = true;
+      for (const p of ALL_MENU_PERMISSIONS) {
+        if (!perms.has(p)) {
+          perms.add(p);
+          changed = true;
+        }
       }
-      if (!owner.isOwner || !owner.isActive) {
+      if (!owner.isOwner || !owner.isActive || owner.authType !== 'google') {
         changed = true;
       }
       if (changed) {
         db.users[idx] = {
           ...owner,
+          authType: 'google',
           email: OWNER_ADMIN_EMAIL,
+          department: owner.department || 'IT',
           isOwner: true,
           isActive: true,
           permissions: ALL_MENU_PERMISSIONS.filter((p) => perms.has(p)),
@@ -439,12 +544,55 @@ export class AstonHubDO implements DurableObject {
     );
   }
 
+  private findUserByUsername(username: string): UserAccessRecord | null {
+    const target = normalizeUsername(username);
+    if (!target) return null;
+    return (
+      this.usersDb.users.find(
+        (u) =>
+          (u.authType === 'staff' || Boolean(u.username)) &&
+          normalizeUsername(u.username || '') === target
+      ) ?? null
+    );
+  }
+
+  private findUserByIdentity(identity: {
+    authType?: UserAuthType;
+    email?: string;
+    username?: string;
+  }): UserAccessRecord | null {
+    if (identity.authType === 'staff' || identity.username) {
+      const byUsername = this.findUserByUsername(identity.username || '');
+      if (byUsername) return byUsername;
+    }
+    if (identity.email) {
+      return this.findUserByEmail(identity.email);
+    }
+    return null;
+  }
+
+  private findDepartmentAdmins(department: string): PublicUserAccessRecord[] {
+    const cleanTarget = (department || '').trim().toLowerCase();
+    if (!cleanTarget) return [];
+    return this.usersDb.users
+      .filter((u) => {
+        if (!u.isActive || !u.isDepartmentAdmin) return false;
+        if ((u.department || '').trim().toLowerCase() !== cleanTarget) return false;
+        const wa = normalizeWhatsAppNumber(u.whatsappNumber || '');
+        return isValidWhatsAppNumber(wa);
+      })
+      .map(toPublicUserRecord);
+  }
+
   private upsertUser(input: {
     email: string;
     displayName: string;
+    department?: string;
+    whatsappNumber?: string;
+    isDepartmentAdmin?: boolean;
     permissions: MenuPermissionKey[];
     isActive: boolean;
-  }): UserAccessRecord {
+  }): PublicUserAccessRecord {
     const email = normalizeEmail(input.email);
     if (!isValidEmailFormat(email)) {
       throw new Error('Format alamat email Google tidak valid.');
@@ -455,17 +603,36 @@ export class AstonHubDO implements DurableObject {
     if (isOwner && !cleanPerms.includes('users')) {
       cleanPerms.push('users');
     }
+    const cleanDept = sanitizeDepartment(input.department);
+    const cleanWa =
+      input.whatsappNumber !== undefined
+        ? normalizeWhatsAppNumber(input.whatsappNumber)
+        : undefined;
+    if (cleanWa !== undefined && cleanWa !== '' && !isValidWhatsAppNumber(cleanWa)) {
+      throw new Error('Format nomor WhatsApp tidak valid (contoh: 081234567890).');
+    }
 
     const existingIdx = this.usersDb.users.findIndex(
-      (u) => normalizeEmail(u.email) === email
+      (u) =>
+        normalizeEmail(u.email) === email &&
+        (u.authType ?? 'google') === 'google'
     );
     if (existingIdx !== -1) {
       const existing = this.usersDb.users[existingIdx];
       const updated: UserAccessRecord = {
         ...existing,
+        authType: 'google',
         email,
         displayName:
           input.displayName.trim().slice(0, 100) || existing.displayName,
+        department:
+          input.department !== undefined ? cleanDept : existing.department,
+        whatsappNumber:
+          cleanWa !== undefined ? cleanWa || undefined : existing.whatsappNumber,
+        isDepartmentAdmin:
+          input.isDepartmentAdmin !== undefined
+            ? Boolean(input.isDepartmentAdmin)
+            : Boolean(existing.isDepartmentAdmin),
         isOwner,
         isActive: isOwner ? true : Boolean(input.isActive),
         permissions: cleanPerms,
@@ -473,13 +640,17 @@ export class AstonHubDO implements DurableObject {
       };
       this.usersDb.users[existingIdx] = updated;
       this.saveUsersDb();
-      return updated;
+      return toPublicUserRecord(updated);
     }
 
     const created: UserAccessRecord = {
       id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+      authType: 'google',
       email,
       displayName: input.displayName.trim().slice(0, 100) || email.split('@')[0],
+      department: cleanDept,
+      whatsappNumber: cleanWa || undefined,
+      isDepartmentAdmin: Boolean(input.isDepartmentAdmin),
       isActive: isOwner ? true : Boolean(input.isActive),
       isOwner,
       permissions: cleanPerms,
@@ -488,20 +659,126 @@ export class AstonHubDO implements DurableObject {
     };
     this.usersDb.users.push(created);
     this.saveUsersDb();
-    return created;
+    return toPublicUserRecord(created);
   }
 
-  private updateUser(
+  private async upsertStaffUser(input: {
+    username: string;
+    password?: string;
+    displayName: string;
+    department?: string;
+    whatsappNumber?: string;
+    isDepartmentAdmin?: boolean;
+    permissions: MenuPermissionKey[];
+    isActive: boolean;
+  }): Promise<PublicUserAccessRecord> {
+    const username = normalizeUsername(input.username);
+    if (!isValidUsernameFormat(username)) {
+      throw new Error(
+        'Username karyawan harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
+      );
+    }
+    const now = new Date().toISOString();
+    const cleanPerms = sanitizePermissions(input.permissions);
+    const cleanDept = sanitizeDepartment(input.department);
+    const cleanWa =
+      input.whatsappNumber !== undefined
+        ? normalizeWhatsAppNumber(input.whatsappNumber)
+        : undefined;
+    if (cleanWa !== undefined && cleanWa !== '' && !isValidWhatsAppNumber(cleanWa)) {
+      throw new Error('Format nomor WhatsApp tidak valid (contoh: 081234567890).');
+    }
+    const syntheticEmail = `${username}@staff.astonmataram.local`;
+
+    const existingIdx = this.usersDb.users.findIndex(
+      (u) => normalizeUsername(u.username || '') === username
+    );
+    if (existingIdx !== -1) {
+      const existing = this.usersDb.users[existingIdx];
+      let passwordHash = existing.passwordHash;
+      let passwordSalt = existing.passwordSalt;
+      if (input.password !== undefined && input.password.trim()) {
+        if (input.password.trim().length < 4) {
+          throw new Error('Password karyawan minimal 4 karakter.');
+        }
+        const hashed = await hashPasswordPbkdf2(input.password.trim());
+        passwordHash = hashed.hashHex;
+        passwordSalt = hashed.saltHex;
+      }
+      const updated: UserAccessRecord = {
+        ...existing,
+        authType: 'staff',
+        username,
+        email: existing.email || syntheticEmail,
+        passwordHash,
+        passwordSalt,
+        displayName:
+          input.displayName.trim().slice(0, 100) || existing.displayName,
+        department:
+          input.department !== undefined ? cleanDept : existing.department,
+        whatsappNumber:
+          cleanWa !== undefined ? cleanWa || undefined : existing.whatsappNumber,
+        isDepartmentAdmin:
+          input.isDepartmentAdmin !== undefined
+            ? Boolean(input.isDepartmentAdmin)
+            : Boolean(existing.isDepartmentAdmin),
+        isOwner: false,
+        isActive: Boolean(input.isActive),
+        permissions: cleanPerms,
+        updatedAt: now,
+      };
+      this.usersDb.users[existingIdx] = updated;
+      this.saveUsersDb();
+      return toPublicUserRecord(updated);
+    }
+
+    const rawPassword = (input.password ?? '').trim();
+    if (rawPassword.length < 4) {
+      throw new Error('Password karyawan baru wajib diisi (minimal 4 karakter).');
+    }
+    const hashed = await hashPasswordPbkdf2(rawPassword);
+    const created: UserAccessRecord = {
+      id: `stf-${crypto.randomUUID().slice(0, 8)}`,
+      authType: 'staff',
+      username,
+      email: syntheticEmail,
+      passwordHash: hashed.hashHex,
+      passwordSalt: hashed.saltHex,
+      displayName: input.displayName.trim().slice(0, 100) || username,
+      department: cleanDept,
+      whatsappNumber: cleanWa || undefined,
+      isDepartmentAdmin: Boolean(input.isDepartmentAdmin),
+      isActive: Boolean(input.isActive),
+      isOwner: false,
+      permissions: cleanPerms,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.usersDb.users.push(created);
+    this.saveUsersDb();
+    return toPublicUserRecord(created);
+  }
+
+  private async updateUser(
     id: string,
     patch: {
       displayName?: string;
+      department?: string;
+      whatsappNumber?: string;
+      isDepartmentAdmin?: boolean;
       permissions?: MenuPermissionKey[];
       isActive?: boolean;
+      username?: string;
+      password?: string;
     }
-  ): UserAccessRecord | null {
+  ): Promise<PublicUserAccessRecord | null> {
     const targetEmail = normalizeEmail(id);
+    const targetUsername = normalizeUsername(id);
     const idx = this.usersDb.users.findIndex(
-      (u) => u.id === id || normalizeEmail(u.email) === targetEmail
+      (u) =>
+        u.id === id ||
+        normalizeEmail(u.email) === targetEmail ||
+        (u.username && normalizeUsername(u.username) === targetUsername)
     );
     if (idx === -1) return null;
 
@@ -516,12 +793,70 @@ export class AstonHubDO implements DurableObject {
       nextPermissions.push('users');
     }
 
+    let nextPasswordHash = existing.passwordHash;
+    let nextPasswordSalt = existing.passwordSalt;
+    if (
+      patch.password !== undefined &&
+      patch.password.trim() &&
+      (existing.authType === 'staff' || existing.username)
+    ) {
+      if (patch.password.trim().length < 4) {
+        throw new Error('Password karyawan minimal 4 karakter.');
+      }
+      const hashed = await hashPasswordPbkdf2(patch.password.trim());
+      nextPasswordHash = hashed.hashHex;
+      nextPasswordSalt = hashed.saltHex;
+    }
+
+    let nextUsername = existing.username;
+    if (
+      patch.username !== undefined &&
+      (existing.authType === 'staff' || existing.username)
+    ) {
+      const cleanU = normalizeUsername(patch.username);
+      if (!isValidUsernameFormat(cleanU)) {
+        throw new Error(
+          'Username karyawan harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
+        );
+      }
+      const duplicate = this.usersDb.users.some(
+        (u, i) => i !== idx && normalizeUsername(u.username || '') === cleanU
+      );
+      if (duplicate) {
+        throw new Error(`Username "${cleanU}" sudah digunakan karyawan lain.`);
+      }
+      nextUsername = cleanU;
+    }
+
+    let nextWa = existing.whatsappNumber;
+    if (patch.whatsappNumber !== undefined) {
+      const normalizedWa = normalizeWhatsAppNumber(patch.whatsappNumber);
+      if (!isValidWhatsAppNumber(normalizedWa)) {
+        throw new Error(
+          'Nomor WhatsApp wajib valid (8–16 digit, contoh: 081234567890).'
+        );
+      }
+      nextWa = normalizedWa;
+    }
+
     const updated: UserAccessRecord = {
       ...existing,
+      username: nextUsername,
+      passwordHash: nextPasswordHash,
+      passwordSalt: nextPasswordSalt,
       displayName:
         patch.displayName !== undefined
           ? patch.displayName.trim().slice(0, 100) || existing.displayName
           : existing.displayName,
+      department:
+        patch.department !== undefined
+          ? sanitizeDepartment(patch.department)
+          : existing.department,
+      whatsappNumber: nextWa,
+      isDepartmentAdmin:
+        patch.isDepartmentAdmin !== undefined
+          ? Boolean(patch.isDepartmentAdmin)
+          : Boolean(existing.isDepartmentAdmin),
       permissions: nextPermissions,
       isOwner,
       isActive: isOwner
@@ -533,7 +868,33 @@ export class AstonHubDO implements DurableObject {
     };
     this.usersDb.users[idx] = updated;
     this.saveUsersDb();
-    return updated;
+    return toPublicUserRecord(updated);
+  }
+
+  private async verifyStaffCredentials(
+    username: string,
+    password: string
+  ): Promise<PublicUserAccessRecord | null> {
+    const cleanU = normalizeUsername(username);
+    if (!cleanU || !password) return null;
+    const idx = this.usersDb.users.findIndex(
+      (u) =>
+        (u.authType === 'staff' || Boolean(u.username)) &&
+        normalizeUsername(u.username || '') === cleanU
+    );
+    if (idx === -1) return null;
+    const user = this.usersDb.users[idx];
+    if (!user.passwordHash || !user.passwordSalt) return null;
+    const valid = await verifyPasswordPbkdf2(
+      password,
+      user.passwordSalt,
+      user.passwordHash
+    );
+    if (!valid) return null;
+    const now = new Date().toISOString();
+    this.usersDb.users[idx] = { ...user, lastLoginAt: now, updatedAt: now };
+    this.saveUsersDb();
+    return toPublicUserRecord(this.usersDb.users[idx]);
   }
 
   private recordUserLogin(
@@ -652,10 +1013,27 @@ export class AstonHubDO implements DurableObject {
           ?.map((v) => v.stringValue)
           .filter((v): v is string => typeof v === 'string') ?? [];
       const permissions = sanitizePermissions(rawPerms);
+      const department =
+        typeof fields.department?.stringValue === 'string' &&
+        fields.department.stringValue.trim()
+          ? fields.department.stringValue.trim().slice(0, 80)
+          : undefined;
+      const whatsappRaw =
+        typeof fields.whatsappNumber?.stringValue === 'string'
+          ? normalizeWhatsAppNumber(fields.whatsappNumber.stringValue)
+          : '';
+      const whatsappNumber = isValidWhatsAppNumber(whatsappRaw)
+        ? whatsappRaw
+        : undefined;
+      const hasDeptAdminField = fields.isDepartmentAdmin?.booleanValue !== undefined;
+      const isDepartmentAdmin = Boolean(fields.isDepartmentAdmin?.booleanValue);
 
       this.upsertUser({
         email: cleanEmail,
         displayName,
+        ...(department !== undefined ? { department } : {}),
+        ...(whatsappNumber !== undefined ? { whatsappNumber } : {}),
+        ...(hasDeptAdminField ? { isDepartmentAdmin } : {}),
         permissions,
         isActive,
       });
@@ -673,12 +1051,18 @@ export class AstonHubDO implements DurableObject {
   }
 
   private resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
-    const dbUser = this.findUserByEmail(payload.email);
+    const dbUser = this.findUserByIdentity({
+      authType: payload.authType,
+      email: payload.email,
+      username: payload.username,
+    });
     if (!dbUser) {
       return {
         email: payload.email,
         name: payload.name,
         picture: payload.picture,
+        authType: payload.authType === 'staff' ? 'staff' : 'google',
+        username: payload.username,
         isRegistered: false,
         isActive: false,
         isOwner: false,
@@ -689,11 +1073,64 @@ export class AstonHubDO implements DurableObject {
       email: dbUser.email,
       name: dbUser.displayName || payload.name,
       picture: dbUser.avatarUrl || payload.picture,
+      authType: dbUser.authType ?? (dbUser.username ? 'staff' : 'google'),
+      username: dbUser.username,
+      department: dbUser.department,
+      whatsappNumber: dbUser.whatsappNumber,
+      isDepartmentAdmin: Boolean(dbUser.isDepartmentAdmin),
       isRegistered: true,
       isActive: dbUser.isActive,
       isOwner: dbUser.isOwner,
       permissions: dbUser.isActive ? dbUser.permissions : [],
     };
+  }
+
+  private toFoActor(user: ResolvedSessionUser): FoActorInfo {
+    return {
+      key:
+        user.authType === 'staff' && user.username
+          ? `staff:${user.username}`
+          : `google:${user.email}`,
+      name: user.name,
+      department: user.department || '-',
+      whatsappNumber: user.whatsappNumber,
+      isOwner: user.isOwner,
+    };
+  }
+
+  private async requireRegisteredUser(
+    request: Request
+  ): Promise<{ user?: ResolvedSessionUser; errorResponse?: Response }> {
+    const { payload, viaCookie } = await this.extractSessionAuth(request);
+    if (!payload) {
+      return {
+        errorResponse: jsonResponse(
+          { error: 'Silakan login terlebih dahulu.' },
+          401
+        ),
+      };
+    }
+    if (viaCookie && !passesCsrfCheck(request)) {
+      return {
+        errorResponse: jsonResponse(
+          { error: 'Validasi keamanan permintaan gagal.' },
+          403
+        ),
+      };
+    }
+    const user = this.resolveSessionUser(payload);
+    if (!user.isRegistered || !user.isActive) {
+      return {
+        errorResponse: jsonResponse(
+          {
+            error:
+              'Akun Anda belum terdaftar atau sedang dinonaktifkan oleh admin.',
+          },
+          403
+        ),
+      };
+    }
+    return { user };
   }
 
   private async extractSessionAuth(request: Request): Promise<{
@@ -745,6 +1182,13 @@ export class AstonHubDO implements DurableObject {
     request: Request,
     permission: MenuPermissionKey
   ): Promise<{ user?: ResolvedSessionUser; errorResponse?: Response }> {
+    return this.requireAnyMenuPermission(request, [permission]);
+  }
+
+  private async requireAnyMenuPermission(
+    request: Request,
+    permissions: MenuPermissionKey[]
+  ): Promise<{ user?: ResolvedSessionUser; errorResponse?: Response }> {
     const { payload, viaCookie } = await this.extractSessionAuth(request);
     if (!payload) {
       return {
@@ -774,17 +1218,74 @@ export class AstonHubDO implements DurableObject {
         ),
       };
     }
-    if (!user.permissions.includes(permission)) {
+    if (!permissions.some((perm) => user.permissions.includes(perm))) {
       return {
         errorResponse: jsonResponse(
           {
-            error: `Anda tidak memiliki izin akses untuk menu ${permission}.`,
+            error: `Anda tidak memiliki izin akses untuk menu ${permissions[0]}.`,
           },
           403
         ),
       };
     }
     return { user };
+  }
+
+  private async requireRemoteAdmin(
+    request: Request
+  ): Promise<{ user?: ResolvedSessionUser; errorResponse?: Response }> {
+    const { payload, viaCookie } = await this.extractSessionAuth(request);
+    if (!payload) {
+      return {
+        errorResponse: jsonResponse(
+          { error: 'Silakan login dengan Google terlebih dahulu.' },
+          401
+        ),
+      };
+    }
+    if (viaCookie && !passesCsrfCheck(request)) {
+      return {
+        errorResponse: jsonResponse(
+          { error: 'Validasi keamanan permintaan gagal.' },
+          403
+        ),
+      };
+    }
+    const user = this.resolveSessionUser(payload);
+    const isAdmin = Boolean(
+      user.isRegistered &&
+        user.isActive &&
+        (user.isOwner ||
+          (user.permissions.includes('users') &&
+            user.permissions.includes('remote')))
+    );
+    if (!isAdmin) {
+      return {
+        errorResponse: jsonResponse(
+          { error: 'Hanya Admin yang dapat mengatur Fix Password Admin.' },
+          403
+        ),
+      };
+    }
+    return { user };
+  }
+
+  private async verifyAdminFixPasscode(candidate: string): Promise<boolean> {
+    if (!candidate) return false;
+    if (this.adminRemoteConfig) {
+      const candidateHash = await hashPasscodeWeb(
+        candidate,
+        this.adminRemoteConfig.passcodeSalt
+      );
+      if (candidateHash === this.adminRemoteConfig.passcodeHashHex) {
+        return true;
+      }
+    }
+    const envPass = (this.env.ADMIN_REMOTE_PASSCODE || '').trim();
+    if (envPass && envPass.length >= 4 && candidate === envPass) {
+      return true;
+    }
+    return false;
   }
 
   private isGoogleOAuthConfigured(): boolean {
@@ -1461,7 +1962,12 @@ export class AstonHubDO implements DurableObject {
       const candidateHash = passcode
         ? await hashPasscodeWeb(passcode, target.att.passcodeSalt)
         : '';
-      if (!passcode || candidateHash !== target.att.passcodeHashHex) {
+      const matchesHostPass =
+        Boolean(passcode) && candidateHash === target.att.passcodeHashHex;
+      const matchesAdminFix =
+        Boolean(passcode) && (await this.verifyAdminFixPasscode(passcode));
+
+      if (!matchesHostPass && !matchesAdminFix) {
         target.att.failedAttempts += 1;
         if (target.att.failedAttempts >= 5) {
           target.att.lockedUntil = now + 30000;
@@ -1998,6 +2504,68 @@ export class AstonHubDO implements DurableObject {
       );
     }
 
+    if (pathname === '/api/auth/staff-login' && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        username?: string;
+        password?: string;
+      };
+      const username =
+        typeof body.username === 'string' ? body.username.trim() : '';
+      const password =
+        typeof body.password === 'string' ? body.password : '';
+      if (!username || !password) {
+        return jsonResponse(
+          { error: 'Username dan password wajib diisi.' },
+          400
+        );
+      }
+      const verifiedUser = await this.verifyStaffCredentials(
+        username,
+        password
+      );
+      if (!verifiedUser) {
+        return jsonResponse(
+          { error: 'Username atau password karyawan salah.' },
+          401
+        );
+      }
+      if (!verifiedUser.isActive) {
+        return jsonResponse(
+          { error: 'Akun karyawan Anda sedang dinonaktifkan oleh admin.' },
+          403
+        );
+      }
+      const tokenPayload: SessionTokenPayload = {
+        email: verifiedUser.email,
+        name: verifiedUser.displayName,
+        authType: 'staff',
+        username: verifiedUser.username,
+        exp: Date.now() + SESSION_TTL_MS,
+      };
+      const sessionToken = await signSessionToken(
+        tokenPayload,
+        this.getSessionSecret()
+      );
+      const user = this.resolveSessionUser(tokenPayload);
+      return jsonResponse(
+        {
+          authenticated: true,
+          firebaseAuthEnabled:
+            Boolean(FIREBASE_PROJECT_ID) &&
+            FIREBASE_PROJECT_ID !== 'remixed-project-id',
+          googleOAuthConfigured:
+            (Boolean(FIREBASE_PROJECT_ID) &&
+              FIREBASE_PROJECT_ID !== 'remixed-project-id') ||
+            this.isGoogleOAuthConfigured(),
+          callbackUrls: this.getCallbackUrls(request),
+          token: sessionToken,
+          user,
+        },
+        200,
+        { 'Set-Cookie': buildSessionSetCookieHeader(sessionToken) }
+      );
+    }
+
     if (pathname === '/api/auth/logout' && method === 'POST') {
       return jsonResponse({ ok: true }, 200, {
         'Set-Cookie': buildSessionClearCookieHeader(),
@@ -2013,7 +2581,8 @@ export class AstonHubDO implements DurableObject {
       if (errorResponse) return errorResponse;
       return jsonResponse({
         ownerEmail: OWNER_ADMIN_EMAIL,
-        users: this.usersDb.users,
+        departments: this.foStore.getDepartments(),
+        users: this.usersDb.users.map(toPublicUserRecord),
       });
     }
 
@@ -2028,12 +2597,47 @@ export class AstonHubDO implements DurableObject {
           string,
           unknown
         >;
+        const authType: UserAuthType =
+          body.authType === 'staff' ? 'staff' : 'google';
+        const displayName =
+          typeof body.displayName === 'string' ? body.displayName : '';
+        const department = sanitizeDepartment(body.department);
+        const whatsappNumber = normalizeWhatsAppNumber(body.whatsappNumber);
+        if (!isValidWhatsAppNumber(whatsappNumber)) {
+          return jsonResponse(
+            {
+              error:
+                'Nomor WhatsApp wajib diisi dan valid (8–16 digit, contoh: 081234567890).',
+            },
+            400
+          );
+        }
+        const isDepartmentAdmin = Boolean(body.isDepartmentAdmin);
+        const permissions = sanitizePermissions(body.permissions);
+        const isActive = body.isActive !== false;
+
+        if (authType === 'staff') {
+          const user = await this.upsertStaffUser({
+            username: typeof body.username === 'string' ? body.username : '',
+            password: typeof body.password === 'string' ? body.password : undefined,
+            displayName,
+            department,
+            whatsappNumber,
+            isDepartmentAdmin,
+            permissions,
+            isActive,
+          });
+          return jsonResponse({ ok: true, user }, 201);
+        }
+
         const user = this.upsertUser({
           email: typeof body.email === 'string' ? body.email : '',
-          displayName:
-            typeof body.displayName === 'string' ? body.displayName : '',
-          permissions: sanitizePermissions(body.permissions),
-          isActive: body.isActive !== false,
+          displayName,
+          department,
+          whatsappNumber,
+          isDepartmentAdmin,
+          permissions,
+          isActive,
         });
         return jsonResponse({ ok: true, user }, 201);
       } catch (err) {
@@ -2062,11 +2666,27 @@ export class AstonHubDO implements DurableObject {
       >;
       const patch: {
         displayName?: string;
+        department?: string;
+        whatsappNumber?: string;
+        isDepartmentAdmin?: boolean;
         permissions?: MenuPermissionKey[];
         isActive?: boolean;
+        username?: string;
+        password?: string;
       } = {};
       if (typeof body.displayName === 'string') {
         patch.displayName = body.displayName;
+      }
+      if (body.department !== undefined) {
+        patch.department =
+          typeof body.department === 'string' ? body.department : '';
+      }
+      if (body.whatsappNumber !== undefined) {
+        patch.whatsappNumber =
+          typeof body.whatsappNumber === 'string' ? body.whatsappNumber : '';
+      }
+      if (body.isDepartmentAdmin !== undefined) {
+        patch.isDepartmentAdmin = Boolean(body.isDepartmentAdmin);
       }
       if (body.permissions !== undefined) {
         patch.permissions = sanitizePermissions(body.permissions);
@@ -2074,11 +2694,29 @@ export class AstonHubDO implements DurableObject {
       if (body.isActive !== undefined) {
         patch.isActive = Boolean(body.isActive);
       }
-      const updated = this.updateUser(id, patch);
-      if (!updated) {
-        return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+      if (typeof body.username === 'string') {
+        patch.username = body.username;
       }
-      return jsonResponse({ ok: true, user: updated });
+      if (typeof body.password === 'string' && body.password.trim()) {
+        patch.password = body.password;
+      }
+      try {
+        const updated = await this.updateUser(id, patch);
+        if (!updated) {
+          return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+        }
+        return jsonResponse({ ok: true, user: updated });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memperbarui pengguna.',
+          },
+          400
+        );
+      }
     }
 
     if (pathname.startsWith('/api/users/') && method === 'DELETE') {
@@ -2092,7 +2730,10 @@ export class AstonHubDO implements DurableObject {
       }
       if (
         authUser &&
-        normalizeEmail(existing.email) === normalizeEmail(authUser.email)
+        ((existing.authType === 'staff' &&
+          authUser.authType === 'staff' &&
+          existing.username === authUser.username) ||
+          normalizeEmail(existing.email) === normalizeEmail(authUser.email))
       ) {
         return jsonResponse(
           { error: 'Anda tidak dapat menghapus akun yang sedang digunakan.' },
@@ -2117,6 +2758,389 @@ export class AstonHubDO implements DurableObject {
     }
 
     // ------------------------------------------------------------------------
+    // FO Operations API (Granular sub-menu guards, Offer Handle internal to FO)
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/fo/offers' && method === 'GET') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'fo',
+        'fo-offer-handle',
+      ]);
+      if (errorResponse) return errorResponse;
+      return jsonResponse(this.foStore.getOffersSnapshot());
+    }
+
+    if (
+      pathname.startsWith('/api/fo/offers/') &&
+      pathname.endsWith('/acknowledge') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-offer-handle']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const id = decodeURIComponent(
+        pathname.slice('/api/fo/offers/'.length, -'/acknowledge'.length)
+      ).trim();
+      try {
+        const updated = this.foStore.acknowledgeOfferHandle(
+          id,
+          this.toFoActor(authUser)
+        );
+        if (!updated) {
+          return jsonResponse({ error: 'Offer Handle tidak ditemukan.' }, 404);
+        }
+        return jsonResponse({
+          ok: true,
+          offer: updated,
+          ...this.foStore.getOffersSnapshot(),
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Gagal melakukan Acknowledge.';
+        return jsonResponse(
+          { error: msg },
+          msg.startsWith('Akses terbatas:') ? 403 : 400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/fo/offers/') &&
+      pathname.endsWith('/status') &&
+      method === 'PATCH'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-offer-handle']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const id = decodeURIComponent(
+        pathname.slice('/api/fo/offers/'.length, -'/status'.length)
+      ).trim();
+      const body = (await request.json().catch(() => ({}))) as {
+        status?: string;
+      };
+      try {
+        const updated = this.foStore.updateOfferHandleStatus(
+          id,
+          String(body.status || '').trim() as OfferHandleStatus,
+          this.toFoActor(authUser)
+        );
+        if (!updated) {
+          return jsonResponse({ error: 'Offer Handle tidak ditemukan.' }, 404);
+        }
+        return jsonResponse({
+          ok: true,
+          offer: updated,
+          ...this.foStore.getOffersSnapshot(),
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Gagal memperbarui status Offer Handle.';
+        return jsonResponse(
+          { error: msg },
+          msg.startsWith('Akses terbatas:') ? 403 : 400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/state' && method === 'GET') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'fo',
+        'fo-fuel',
+        'fo-car-log',
+        'fo-offer-handle',
+        'fo-settings',
+      ]);
+      if (errorResponse) return errorResponse;
+      return jsonResponse(this.foStore.getSnapshot());
+    }
+
+    if (pathname === '/api/fo/settings' && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const settings = this.foStore.updateSettings(
+          body,
+          this.toFoActor(authUser)
+        );
+        return jsonResponse({
+          ok: true,
+          settings,
+          state: this.foStore.getSnapshot(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan pengaturan FO.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/fuel' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-fuel']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const log = this.foStore.createFuelLog(
+          body as Parameters<FoStore['createFuelLog']>[0],
+          this.toFoActor(authUser)
+        );
+        return jsonResponse(
+          { ok: true, log, state: this.foStore.getSnapshot() },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal mencatat pengisian BBM.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/car-logs' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-car-log']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const log = this.foStore.createCarLog(
+          {
+            vehicleId: String(body.vehicleId || ''),
+            currentKm: Number(body.currentKm),
+            direction: (body.direction === 'IN' ? 'IN' : 'OUT') as CarLogDirection,
+            department:
+              typeof body.department === 'string' ? body.department : undefined,
+            notes: typeof body.notes === 'string' ? body.notes : undefined,
+          },
+          this.toFoActor(authUser)
+        );
+        return jsonResponse(
+          { ok: true, log, state: this.foStore.getSnapshot() },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error ? err.message : 'Gagal mencatat Car Log.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/offers' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-offer-handle']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toFoActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const offer = this.foStore.createOfferHandle(
+          body as Parameters<FoStore['createOfferHandle']>[0],
+          actor
+        );
+        return jsonResponse(
+          {
+            ok: true,
+            offer,
+            state: this.foStore.getSnapshot(),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan Offer Handle.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname.startsWith('/api/fo/offers/') && method === 'DELETE') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-offer-handle']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const id = decodeURIComponent(
+        pathname.slice('/api/fo/offers/'.length)
+      ).trim();
+      const removed = this.foStore.deleteOfferHandle(
+        id,
+        this.toFoActor(authUser)
+      );
+      if (!removed) {
+        return jsonResponse({ error: 'Offer Handle tidak ditemukan.' }, 404);
+      }
+      return jsonResponse({ ok: true, state: this.foStore.getSnapshot() });
+    }
+
+    // ------------------------------------------------------------------------
+    // Work Orders API (Creator WA notification -> Target Dept updates status)
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/workorders' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'workorder'
+      );
+      if (errorResponse) return errorResponse;
+      return jsonResponse(this.foStore.getWorkOrdersSnapshot());
+    }
+
+    if (pathname === '/api/workorders' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'workorder');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toFoActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const created = this.foStore.createWorkOrder(
+          body as Parameters<FoStore['createWorkOrder']>[0],
+          actor
+        );
+        const admins = this.findDepartmentAdmins(created.department)
+          .filter((a) => Boolean(a.whatsappNumber))
+          .map((a) => ({
+            displayName: a.displayName,
+            whatsappNumber: a.whatsappNumber!,
+          }));
+        const waNotification = await dispatchWorkOrderWhatsApp({
+          workOrder: created,
+          admins,
+          gateway: this.foStore.getWaGatewayConfig(),
+          envFallback: {
+            fonnteToken: this.env.FONNTE_TOKEN,
+            webhookUrl: this.env.WA_GATEWAY_URL,
+            webhookToken: this.env.WA_GATEWAY_TOKEN,
+          },
+          portalUrl: this.resolveRequestOrigin(request),
+        });
+        const workOrder =
+          this.foStore.attachWorkOrderWaDispatch(
+            created.id,
+            waNotification,
+            actor
+          ) ?? created;
+        return jsonResponse(
+          {
+            ok: true,
+            workOrder,
+            waNotification,
+            ...this.foStore.getWorkOrdersSnapshot(),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error ? err.message : 'Gagal membuat Work Order.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/workorders/') &&
+      pathname.endsWith('/status') &&
+      method === 'PATCH'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'workorder');
+      if (errorResponse || !authUser) return errorResponse!;
+      const id = decodeURIComponent(
+        pathname.slice('/api/workorders/'.length, -'/status'.length)
+      ).trim();
+      const body = (await request.json().catch(() => ({}))) as {
+        status?: string;
+        note?: string;
+      };
+      try {
+        const updated = this.foStore.updateWorkOrderStatus(
+          id,
+          String(body.status || '').trim() as WorkOrderStatus,
+          typeof body.note === 'string' ? body.note : undefined,
+          this.toFoActor(authUser)
+        );
+        if (!updated) {
+          return jsonResponse({ error: 'Work Order tidak ditemukan.' }, 404);
+        }
+        return jsonResponse({
+          ok: true,
+          workOrder: updated,
+          ...this.foStore.getWorkOrdersSnapshot(),
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Gagal memperbarui status Work Order.';
+        return jsonResponse(
+          { error: msg },
+          msg.startsWith('Akses terbatas:') ? 403 : 400
+        );
+      }
+    }
+
+    if (pathname.startsWith('/api/workorders/') && method === 'DELETE') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'workorder');
+      if (errorResponse || !authUser) return errorResponse!;
+      const id = decodeURIComponent(
+        pathname.slice('/api/workorders/'.length)
+      ).trim();
+      try {
+        const removed = this.foStore.deleteWorkOrder(
+          id,
+          this.toFoActor(authUser)
+        );
+        if (!removed) {
+          return jsonResponse({ error: 'Work Order tidak ditemukan.' }, 404);
+        }
+        return jsonResponse({ ok: true, ...this.foStore.getWorkOrdersSnapshot() });
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Gagal menghapus Work Order.';
+        return jsonResponse(
+          { error: msg },
+          msg.startsWith('Akses terbatas:') ? 403 : 400
+        );
+      }
+    }
+
+    // ------------------------------------------------------------------------
     // Remote PC Directory Endpoint
     // ------------------------------------------------------------------------
     if (pathname === '/api/directory' && method === 'GET') {
@@ -2126,6 +3150,64 @@ export class AstonHubDO implements DurableObject {
       );
       if (errorResponse) return errorResponse;
       return jsonResponse({ devices: this.buildDirectorySnapshot() });
+    }
+
+    if (pathname === '/api/remote/admin-password/status' && method === 'GET') {
+      const { errorResponse } = await this.requireRemoteAdmin(request);
+      if (errorResponse) return errorResponse;
+      const envConfigured = Boolean(
+        (this.env.ADMIN_REMOTE_PASSCODE || '').trim().length >= 4
+      );
+      return jsonResponse({
+        configured: Boolean(this.adminRemoteConfig) || envConfigured,
+        updatedAt: this.adminRemoteConfig?.updatedAt ?? null,
+        viaEnv: envConfigured && !this.adminRemoteConfig,
+      });
+    }
+
+    if (pathname === '/api/remote/admin-password' && method === 'PUT') {
+      const { errorResponse } = await this.requireRemoteAdmin(request);
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        fixPassword?: unknown;
+      };
+      const raw =
+        typeof body.fixPassword === 'string' ? body.fixPassword.trim() : '';
+      if (raw.length < 4 || raw.length > 32) {
+        return jsonResponse(
+          { error: 'Fix Password Admin harus 4–32 karakter.' },
+          400
+        );
+      }
+      const salt = randomHex(16);
+      const hashHex = await hashPasscodeWeb(raw, salt);
+      const next: AdminRemoteConfig = {
+        passcodeSalt: salt,
+        passcodeHashHex: hashHex,
+        updatedAt: Date.now(),
+      };
+      this.adminRemoteConfig = next;
+      await this.ctx.storage.put('adminRemoteConfig', next);
+      return jsonResponse({
+        ok: true,
+        configured: true,
+        updatedAt: next.updatedAt,
+      });
+    }
+
+    if (pathname === '/api/remote/admin-password' && method === 'DELETE') {
+      const { errorResponse } = await this.requireRemoteAdmin(request);
+      if (errorResponse) return errorResponse;
+      this.adminRemoteConfig = null;
+      await this.ctx.storage.delete('adminRemoteConfig');
+      const envConfigured = Boolean(
+        (this.env.ADMIN_REMOTE_PASSCODE || '').trim().length >= 4
+      );
+      return jsonResponse({
+        ok: true,
+        configured: envConfigured,
+        updatedAt: null,
+      });
     }
 
     // ------------------------------------------------------------------------

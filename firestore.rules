@@ -66,6 +66,9 @@ service cloud.firestore {
           'email',
           'displayName',
           'avatarUrl',
+          'department',
+          'whatsappNumber',
+          'isDepartmentAdmin',
           'isActive',
           'isOwner',
           'permissions',
@@ -81,12 +84,26 @@ service cloud.firestore {
         && data.displayName.size() >= 1
         && data.displayName.size() <= 100
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 80))
+        && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 24))
+        && (!('isDepartmentAdmin' in data) || data.isDepartmentAdmin is bool)
         && data.isActive is bool
         && data.isOwner is bool
         && data.isOwner == (userEmail == 'mataramit@astonhotelsinternational.com')
         && data.permissions is list
-        && data.permissions.size() <= 4
-        && data.permissions.hasOnly(['signage', 'dashboard-tv', 'remote', 'users'])
+        && data.permissions.size() <= 10
+        && data.permissions.hasOnly([
+          'signage',
+          'dashboard-tv',
+          'fo',
+          'fo-fuel',
+          'fo-car-log',
+          'fo-offer-handle',
+          'fo-settings',
+          'workorder',
+          'remote',
+          'users'
+        ])
         && data.createdByUid is string
         && data.createdByUid.size() >= 1
         && data.createdByUid.size() <= 128
@@ -138,11 +155,20 @@ service cloud.firestore {
         && (
           (
             isUsersAdmin()
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['lastLoginAt'])
+              || incoming().lastLoginAt == request.time
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName',
+              'department',
+              'whatsappNumber',
+              'isDepartmentAdmin',
               'permissions',
               'isActive',
               'isOwner',
+              'avatarUrl',
+              'lastLoginAt',
               'updatedAt'
             ])
           )
@@ -151,7 +177,13 @@ service cloud.firestore {
             && incoming().permissions == existing().permissions
             && incoming().isActive == existing().isActive
             && incoming().isOwner == existing().isOwner
-            && (!('lastLoginAt' in incoming()) || incoming().lastLoginAt == request.time)
+            && incoming().get('department', '') == existing().get('department', '')
+            && incoming().get('whatsappNumber', '') == existing().get('whatsappNumber', '')
+            && incoming().get('isDepartmentAdmin', false) == existing().get('isDepartmentAdmin', false)
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['lastLoginAt'])
+              || incoming().lastLoginAt == request.time
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'avatarUrl',
               'displayName',

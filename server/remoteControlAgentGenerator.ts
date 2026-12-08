@@ -98,8 +98,46 @@ $SpecialVkMap = @{
   'F9' = 0x78; 'F10' = 0x79; 'F11' = 0x7A; 'F12' = 0x7B
 }
 
+$script:TargetBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+
+function Update-TargetScreenBounds([int]$hintW, [int]$hintH) {
+  if ($hintW -le 0 -or $hintH -le 0) {
+    $script:TargetBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    return
+  }
+  $allScreens = [System.Windows.Forms.Screen]::AllScreens
+  $best = $null
+  $bestDiff = [double]::MaxValue
+  $hintAspect = [double]$hintW / [double]$hintH
+  foreach ($scr in $allScreens) {
+    $b = $scr.Bounds
+    if ($b.Width -eq $hintW -and $b.Height -eq $hintH) {
+      $script:TargetBounds = $b
+      return
+    }
+    $diff = [Math]::Abs(($b.Width / [Math]::Max(1.0, [double]$b.Height)) - $hintAspect)
+    if ($diff -lt $bestDiff) {
+      $bestDiff = $diff
+      $best = $b
+    }
+  }
+  $virt = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  if ($virt.Width -eq $hintW -and $virt.Height -eq $hintH) {
+    $script:TargetBounds = $virt
+    return
+  }
+  if ($null -ne $best) {
+    $script:TargetBounds = $best
+  } else {
+    $script:TargetBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  }
+}
+
 function Get-VirtualScreenPoint([double]$xRatio, [double]$yRatio) {
-  $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $bounds = $script:TargetBounds
+  if ($null -eq $bounds) {
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  }
   $xr = [Math]::Max(0.0, [Math]::Min(1.0, $xRatio))
   $yr = [Math]::Max(0.0, [Math]::Min(1.0, $yRatio))
   $px = [int][Math]::Round($bounds.X + ($xr * [Math]::Max(1, $bounds.Width - 1)))
@@ -176,6 +214,19 @@ function Send-KeyCombo([object]$msg) {
   [AimNativeInput]::keybd_event($vk, 0, [AimNativeInput]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
   for ($i = $mods.Count - 1; $i -ge 0; $i--) {
     [AimNativeInput]::keybd_event($mods[$i], 0, [AimNativeInput]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+  }
+}
+
+function Send-TextString([string]$text) {
+  if ([string]::IsNullOrEmpty($text)) { return }
+  foreach ($ch in $text.ToCharArray()) {
+    if ($ch -eq [char]13) { continue }
+    if ($ch -eq [char]10) {
+      [AimNativeInput]::keybd_event(0x0D, 0, 0, [UIntPtr]::Zero)
+      [AimNativeInput]::keybd_event(0x0D, 0, [AimNativeInput]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+    } else {
+      [AimNativeInput]::SendUnicodeChar($ch)
+    }
   }
 }
 
@@ -352,6 +403,8 @@ try {
         if ($t -eq 'move') {
           $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
           [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
+        } elseif ($t -eq 'screen-hint') {
+          Update-TargetScreenBounds ([int]$msg.width) ([int]$msg.height)
         } elseif ($t -eq 'mousedown') {
           $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
           [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
@@ -380,13 +433,21 @@ try {
           }
         } elseif ($t -eq 'scroll') {
           if ($null -ne $msg.deltaY -and [double]$msg.deltaY -ne 0) {
-            $wheel = [int](-[Math]::Sign([double]$msg.deltaY) * 120)
+            $dy = [double]$msg.deltaY
+            $scaled = [int][Math]::Round(-$dy * 2.0)
+            if ($scaled -eq 0) { $scaled = [int](-[Math]::Sign($dy) * 40) }
+            $wheel = [Math]::Max(-360, [Math]::Min(360, $scaled))
             [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_WHEEL, 0, 0, $wheel, [UIntPtr]::Zero)
           }
           if ($null -ne $msg.deltaX -and [double]$msg.deltaX -ne 0) {
-            $hwheel = [int]([Math]::Sign([double]$msg.deltaX) * 120)
+            $dx = [double]$msg.deltaX
+            $scaledX = [int][Math]::Round($dx * 2.0)
+            if ($scaledX -eq 0) { $scaledX = [int]([Math]::Sign($dx) * 40) }
+            $hwheel = [Math]::Max(-360, [Math]::Min(360, $scaledX))
             [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_HWHEEL, 0, 0, $hwheel, [UIntPtr]::Zero)
           }
+        } elseif ($t -eq 'text') {
+          Send-TextString ([string]$msg.text)
         } elseif ($t -eq 'keydown') {
           Send-KeyCombo $msg
         } elseif ($t -eq 'shortcut') {
@@ -479,6 +540,7 @@ export function buildCrossPlatformAgentMjs(): string {
     "    if (msg.type === 'click') return runCmd('xdotool', ['mousemove', String(x), String(y), 'click', btn]);",
     "    if (msg.type === 'dblclick') return runCmd('xdotool', ['mousemove', String(x), String(y), 'click', '--repeat', '2', '1']);",
     "    if (msg.type === 'scroll') return runCmd('xdotool', ['click', msg.deltaY > 0 ? '5' : '4']);",
+    "    if (msg.type === 'text' && msg.text) return runCmd('xdotool', ['type', '--clearmodifiers', '--delay', '0', String(msg.text)]);",
     "    if (msg.type === 'keydown' && msg.key) {",
     "      const k = msg.key === ' ' ? 'space' : msg.key === 'Enter' ? 'Return' : msg.key === 'Escape' ? 'Escape' : msg.key;",
     '      const mods = [];',
@@ -495,8 +557,14 @@ export function buildCrossPlatformAgentMjs(): string {
     '    }',
     "  } else if (PLATFORM === 'darwin') {",
     "    if (msg.type === 'move') return runCmd('cliclick', ['m:' + x + ',' + y]);",
+    "    if (msg.type === 'mousedown') return runCmd('cliclick', ['dd:' + x + ',' + y]);",
+    "    if (msg.type === 'mouseup') return runCmd('cliclick', ['du:' + x + ',' + y]);",
     "    if (msg.type === 'click') return runCmd('cliclick', [(msg.button === 2 ? 'rc' : 'c') + ':' + x + ',' + y]);",
     "    if (msg.type === 'dblclick') return runCmd('cliclick', ['dc:' + x + ',' + y]);",
+    "    if (msg.type === 'text' && msg.text) {",
+    "      const safe = String(msg.text).replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"');",
+    "      return runCmd('osascript', ['-e', 'tell application \"System Events\" to keystroke \"' + safe + '\"']);",
+    '    }',
     "    if (msg.type === 'keydown' && msg.key && msg.key.length === 1) {",
     "      const safe = msg.key.replace(/\"/g, '\\\\\"');",
     "      return runCmd('osascript', ['-e', 'tell application \"System Events\" to keystroke \"' + safe + '\"']);",

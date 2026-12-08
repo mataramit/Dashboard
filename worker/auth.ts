@@ -103,6 +103,8 @@ export async function verifySessionToken(
           ? parsed.name
           : parsed.email,
       picture: typeof parsed.picture === 'string' ? parsed.picture : undefined,
+      authType: parsed.authType === 'staff' ? 'staff' : 'google',
+      username: typeof parsed.username === 'string' ? parsed.username : undefined,
       exp: parsed.exp,
     };
   } catch {

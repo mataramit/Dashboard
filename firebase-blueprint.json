@@ -24,6 +24,20 @@
           "description": "Optional Google profile photo URL",
           "maxLength": 500
         },
+        "department": {
+          "type": "string",
+          "description": "Staff hotel department name (e.g., Front Office, Finance, Engineering)",
+          "maxLength": 80
+        },
+        "whatsappNumber": {
+          "type": "string",
+          "description": "Normalized WhatsApp phone digits (e.g., 6281234567890)",
+          "maxLength": 24
+        },
+        "isDepartmentAdmin": {
+          "type": "boolean",
+          "description": "True when this user acts as Department Admin receiving Work Order WhatsApp notifications"
+        },
         "isActive": {
           "type": "boolean",
           "description": "Whether this user account is currently active"
@@ -34,7 +48,7 @@
         },
         "permissions": {
           "type": "array",
-          "description": "List of permitted menu keys: signage, dashboard-tv, remote, users"
+          "description": "List of permitted menu keys: signage, dashboard-tv, fo, fo-fuel, fo-car-log, fo-offer-handle, fo-settings, workorder, remote, users"
         },
         "createdByUid": {
           "type": "string",

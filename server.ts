@@ -39,11 +39,23 @@ import {
 import { buildZipBuffer, collectDirectoryEntries } from './server/zipArchive.ts';
 import {
   OWNER_ADMIN_EMAIL,
+  isValidWhatsAppNumber,
   normalizeEmail,
+  normalizeWhatsAppNumber,
+  sanitizeDepartment,
   sanitizePermissions,
   usersStore,
   type MenuPermissionKey,
+  type UserAuthType,
 } from './server/usersStore.ts';
+import {
+  foStore,
+  type CarLogDirection,
+  type FoActorInfo,
+  type OfferHandleStatus,
+  type WorkOrderStatus,
+} from './server/foStore.ts';
+import { dispatchWorkOrderWhatsApp } from './server/waNotifier.ts';
 import { attachAstonRemote } from './server/astonRemoteServer.ts';
 import type { SignageMediaItem, SignageTransitionType } from './src/types';
 
@@ -721,10 +733,27 @@ async function syncUserAccessFromFirestore(
         ?.map((v) => v.stringValue)
         .filter((v): v is string => typeof v === 'string') ?? [];
     const permissions = sanitizePermissions(rawPerms);
+    const department =
+      typeof fields.department?.stringValue === 'string' &&
+      fields.department.stringValue.trim()
+        ? fields.department.stringValue.trim().slice(0, 80)
+        : undefined;
+    const whatsappRaw =
+      typeof fields.whatsappNumber?.stringValue === 'string'
+        ? normalizeWhatsAppNumber(fields.whatsappNumber.stringValue)
+        : '';
+    const whatsappNumber = isValidWhatsAppNumber(whatsappRaw)
+      ? whatsappRaw
+      : undefined;
+    const hasDeptAdminField = fields.isDepartmentAdmin?.booleanValue !== undefined;
+    const isDepartmentAdmin = Boolean(fields.isDepartmentAdmin?.booleanValue);
 
     usersStore.upsertUser({
       email: cleanEmail,
       displayName,
+      ...(department !== undefined ? { department } : {}),
+      ...(whatsappNumber !== undefined ? { whatsappNumber } : {}),
+      ...(hasDeptAdminField ? { isDepartmentAdmin } : {}),
       permissions,
       isActive,
     });
@@ -750,6 +779,8 @@ interface SessionTokenPayload {
   email: string;
   name: string;
   picture?: string;
+  authType?: UserAuthType;
+  username?: string;
   exp: number;
 }
 
@@ -868,6 +899,8 @@ function verifySessionToken(token: string): SessionTokenPayload | null {
       email: normalizeEmail(parsed.email),
       name: typeof parsed.name === 'string' && parsed.name ? parsed.name : parsed.email,
       picture: typeof parsed.picture === 'string' ? parsed.picture : undefined,
+      authType: parsed.authType === 'staff' ? 'staff' : 'google',
+      username: typeof parsed.username === 'string' ? parsed.username : undefined,
       exp: parsed.exp,
     };
   } catch {
@@ -1060,6 +1093,11 @@ interface ResolvedSessionUser {
   email: string;
   name: string;
   picture?: string;
+  authType: UserAuthType;
+  username?: string;
+  department?: string;
+  whatsappNumber?: string;
+  isDepartmentAdmin?: boolean;
   isRegistered: boolean;
   isActive: boolean;
   isOwner: boolean;
@@ -1067,12 +1105,18 @@ interface ResolvedSessionUser {
 }
 
 function resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
-  const dbUser = usersStore.findUserByEmail(payload.email);
+  const dbUser = usersStore.findUserByIdentity({
+    authType: payload.authType,
+    email: payload.email,
+    username: payload.username,
+  });
   if (!dbUser) {
     return {
       email: payload.email,
       name: payload.name,
       picture: payload.picture,
+      authType: payload.authType === 'staff' ? 'staff' : 'google',
+      username: payload.username,
       isRegistered: false,
       isActive: false,
       isOwner: false,
@@ -1084,6 +1128,11 @@ function resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
     email: dbUser.email,
     name: dbUser.displayName || payload.name,
     picture: dbUser.avatarUrl || payload.picture,
+    authType: dbUser.authType ?? (dbUser.username ? 'staff' : 'google'),
+    username: dbUser.username,
+    department: dbUser.department,
+    whatsappNumber: dbUser.whatsappNumber,
+    isDepartmentAdmin: Boolean(dbUser.isDepartmentAdmin),
     isRegistered: true,
     isActive: dbUser.isActive,
     isOwner: dbUser.isOwner,
@@ -1091,11 +1140,46 @@ function resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
   };
 }
 
+function toFoActor(user: ResolvedSessionUser): FoActorInfo {
+  return {
+    key: user.authType === 'staff' && user.username ? `staff:${user.username}` : `google:${user.email}`,
+    name: user.name,
+    department: user.department || '-',
+    whatsappNumber: user.whatsappNumber,
+    isOwner: user.isOwner,
+  };
+}
+
+const requireRegisteredUser: express.RequestHandler = async (req, res, next) => {
+  const { payload, viaCookie } = await extractSessionAuthWithFirebaseFallback(req);
+  if (!payload) {
+    res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
+    return;
+  }
+  if (viaCookie && !passesCsrfCheck(req)) {
+    res.status(403).json({ error: 'Validasi keamanan permintaan gagal.' });
+    return;
+  }
+  const user = resolveSessionUser(payload);
+  if (!user.isRegistered || !user.isActive) {
+    res.status(403).json({
+      error: 'Akun Anda belum terdaftar atau sedang dinonaktifkan oleh admin.',
+    });
+    return;
+  }
+  (req as express.Request & { authUser?: ResolvedSessionUser }).authUser = user;
+  next();
+};
+
 function requireMenuPermission(permission: MenuPermissionKey): express.RequestHandler {
+  return requireAnyMenuPermission([permission]);
+}
+
+function requireAnyMenuPermission(permissions: MenuPermissionKey[]): express.RequestHandler {
   return async (req, res, next) => {
     const { payload, viaCookie } = await extractSessionAuthWithFirebaseFallback(req);
     if (!payload) {
-      res.status(401).json({ error: 'Silakan login dengan Google terlebih dahulu.' });
+      res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
       return;
     }
     if (viaCookie && !passesCsrfCheck(req)) {
@@ -1105,13 +1189,13 @@ function requireMenuPermission(permission: MenuPermissionKey): express.RequestHa
     const user = resolveSessionUser(payload);
     if (!user.isRegistered || !user.isActive) {
       res.status(403).json({
-        error: 'Akun Google Anda belum terdaftar atau sedang dinonaktifkan oleh admin.',
+        error: 'Akun Anda belum terdaftar atau sedang dinonaktifkan oleh admin.',
       });
       return;
     }
-    if (!user.permissions.includes(permission)) {
+    if (!permissions.some((perm) => user.permissions.includes(perm))) {
       res.status(403).json({
-        error: `Anda tidak memiliki izin akses untuk menu ${permission}.`,
+        error: `Anda tidak memiliki izin akses untuk menu ${permissions[0]}.`,
       });
       return;
     }
@@ -1119,6 +1203,33 @@ function requireMenuPermission(permission: MenuPermissionKey): express.RequestHa
     next();
   };
 }
+
+const requireRemoteAdmin: express.RequestHandler = async (req, res, next) => {
+  const { payload, viaCookie } = await extractSessionAuthWithFirebaseFallback(req);
+  if (!payload) {
+    res.status(401).json({ error: 'Silakan login dengan Google terlebih dahulu.' });
+    return;
+  }
+  if (viaCookie && !passesCsrfCheck(req)) {
+    res.status(403).json({ error: 'Validasi keamanan permintaan gagal.' });
+    return;
+  }
+  const user = resolveSessionUser(payload);
+  const isAdmin = Boolean(
+    user.isRegistered &&
+      user.isActive &&
+      (user.isOwner ||
+        (user.permissions.includes('users') && user.permissions.includes('remote')))
+  );
+  if (!isAdmin) {
+    res.status(403).json({
+      error: 'Hanya Admin yang dapat mengatur Fix Password Admin.',
+    });
+    return;
+  }
+  (req as express.Request & { authUser?: ResolvedSessionUser }).authUser = user;
+  next();
+};
 
 async function startServer() {
   const app = express();
@@ -1477,6 +1588,50 @@ async function startServer() {
     });
   });
 
+  app.post('/api/auth/staff-login', async (req, res) => {
+    const username =
+      typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const password =
+      typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!username || !password) {
+      res.status(400).json({ error: 'Username dan password wajib diisi.' });
+      return;
+    }
+
+    const verifiedUser = await usersStore.verifyStaffCredentials(username, password);
+    if (!verifiedUser) {
+      res.status(401).json({ error: 'Username atau password karyawan salah.' });
+      return;
+    }
+    if (!verifiedUser.isActive) {
+      res.status(403).json({
+        error: 'Akun karyawan Anda sedang dinonaktifkan oleh admin.',
+      });
+      return;
+    }
+
+    const tokenPayload: SessionTokenPayload = {
+      email: verifiedUser.email,
+      name: verifiedUser.displayName,
+      authType: 'staff',
+      username: verifiedUser.username,
+      exp: Date.now() + SESSION_TTL_MS,
+    };
+    const sessionToken = signSessionToken(tokenPayload);
+    setSessionCookie(res, sessionToken);
+    const user = resolveSessionUser(tokenPayload);
+
+    res.json({
+      authenticated: true,
+      firebaseAuthEnabled: Boolean(firebaseAdminAuth),
+      googleOAuthConfigured: Boolean(firebaseAdminAuth) || isGoogleOAuthConfigured(),
+      callbackUrls: getCallbackUrls(req),
+      token: sessionToken,
+      user,
+    });
+  });
+
   app.post('/api/auth/logout', (_req, res) => {
     clearSessionCookie(res);
     res.json({ ok: true });
@@ -1486,21 +1641,56 @@ async function startServer() {
   app.get('/api/users', requireMenuPermission('users'), (_req, res) => {
     res.json({
       ownerEmail: OWNER_ADMIN_EMAIL,
+      departments: foStore.getDepartments(),
       users: usersStore.listUsers(),
     });
   });
 
-  app.post('/api/users', requireMenuPermission('users'), (req, res) => {
+  app.post('/api/users', requireMenuPermission('users'), async (req, res) => {
     try {
-      const email = typeof req.body?.email === 'string' ? req.body.email : '';
+      const authType: UserAuthType =
+        req.body?.authType === 'staff' ? 'staff' : 'google';
       const displayName =
         typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+      const department = sanitizeDepartment(req.body?.department);
+      const whatsappNumber = normalizeWhatsAppNumber(req.body?.whatsappNumber);
+      if (!isValidWhatsAppNumber(whatsappNumber)) {
+        res.status(400).json({
+          error:
+            'Nomor WhatsApp wajib diisi dan valid (8–16 digit, contoh: 081234567890).',
+        });
+        return;
+      }
+      const isDepartmentAdmin = Boolean(req.body?.isDepartmentAdmin);
       const permissions = sanitizePermissions(req.body?.permissions);
       const isActive = req.body?.isActive !== false;
 
+      if (authType === 'staff') {
+        const username =
+          typeof req.body?.username === 'string' ? req.body.username : '';
+        const password =
+          typeof req.body?.password === 'string' ? req.body.password : undefined;
+        const user = await usersStore.upsertStaffUser({
+          username,
+          password,
+          displayName,
+          department,
+          whatsappNumber,
+          isDepartmentAdmin,
+          permissions,
+          isActive,
+        });
+        res.status(201).json({ ok: true, user });
+        return;
+      }
+
+      const email = typeof req.body?.email === 'string' ? req.body.email : '';
       const user = usersStore.upsertUser({
         email,
         displayName,
+        department,
+        whatsappNumber,
+        isDepartmentAdmin,
         permissions,
         isActive,
       });
@@ -1512,16 +1702,34 @@ async function startServer() {
     }
   });
 
-  app.put('/api/users/:id', requireMenuPermission('users'), (req, res) => {
+  app.put('/api/users/:id', requireMenuPermission('users'), async (req, res) => {
     const id = String(req.params.id || '').trim();
     const patch: {
       displayName?: string;
+      department?: string;
+      whatsappNumber?: string;
+      isDepartmentAdmin?: boolean;
       permissions?: MenuPermissionKey[];
       isActive?: boolean;
+      username?: string;
+      password?: string;
     } = {};
 
     if (typeof req.body?.displayName === 'string') {
       patch.displayName = req.body.displayName;
+    }
+    if (req.body?.department !== undefined) {
+      patch.department =
+        typeof req.body.department === 'string' ? req.body.department : '';
+    }
+    if (req.body?.whatsappNumber !== undefined) {
+      patch.whatsappNumber =
+        typeof req.body.whatsappNumber === 'string'
+          ? req.body.whatsappNumber
+          : '';
+    }
+    if (req.body?.isDepartmentAdmin !== undefined) {
+      patch.isDepartmentAdmin = Boolean(req.body.isDepartmentAdmin);
     }
     if (req.body?.permissions !== undefined) {
       patch.permissions = sanitizePermissions(req.body.permissions);
@@ -1529,13 +1737,25 @@ async function startServer() {
     if (req.body?.isActive !== undefined) {
       patch.isActive = Boolean(req.body.isActive);
     }
-
-    const updated = usersStore.updateUser(id, patch);
-    if (!updated) {
-      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
-      return;
+    if (typeof req.body?.username === 'string') {
+      patch.username = req.body.username;
     }
-    res.json({ ok: true, user: updated });
+    if (typeof req.body?.password === 'string' && req.body.password.trim()) {
+      patch.password = req.body.password;
+    }
+
+    try {
+      const updated = await usersStore.updateUser(id, patch);
+      if (!updated) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true, user: updated });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memperbarui pengguna.',
+      });
+    }
   });
 
   app.delete('/api/users/:id', requireMenuPermission('users'), (req, res) => {
@@ -1546,7 +1766,13 @@ async function startServer() {
       res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
       return;
     }
-    if (authUser && normalizeEmail(existing.email) === normalizeEmail(authUser.email)) {
+    if (
+      authUser &&
+      ((existing.authType === 'staff' &&
+        authUser.authType === 'staff' &&
+        existing.username === authUser.username) ||
+        normalizeEmail(existing.email) === normalizeEmail(authUser.email))
+    ) {
       res.status(400).json({ error: 'Anda tidak dapat menghapus akun yang sedang digunakan.' });
       return;
     }
@@ -1561,6 +1787,233 @@ async function startServer() {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Gagal menghapus pengguna.',
       });
+    }
+  });
+
+  // ============================================================================
+  // FO Operations API (Granular sub-menu guards, Offer Handle internal to FO)
+  // ============================================================================
+  const foAnyGuard = requireAnyMenuPermission([
+    'fo',
+    'fo-fuel',
+    'fo-car-log',
+    'fo-offer-handle',
+    'fo-settings',
+  ]);
+  const foOfferGuard = requireAnyMenuPermission(['fo', 'fo-offer-handle']);
+  const foFuelGuard = requireAnyMenuPermission(['fo', 'fo-fuel']);
+  const foCarLogGuard = requireAnyMenuPermission(['fo', 'fo-car-log']);
+  const foSettingsGuard = requireAnyMenuPermission(['fo', 'fo-settings']);
+
+  app.get('/api/fo/offers', foOfferGuard, (_req, res) => {
+    res.json(foStore.getOffersSnapshot());
+  });
+
+  app.post('/api/fo/offers/:id/acknowledge', foOfferGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const updated = foStore.acknowledgeOfferHandle(
+        String(req.params.id || '').trim(),
+        toFoActor(authUser)
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Offer Handle tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true, offer: updated, ...foStore.getOffersSnapshot() });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal melakukan Acknowledge.';
+      res.status(msg.startsWith('Akses terbatas:') ? 403 : 400).json({ error: msg });
+    }
+  });
+
+  app.patch('/api/fo/offers/:id/status', foOfferGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const nextStatus = String(req.body?.status || '').trim() as OfferHandleStatus;
+    try {
+      const updated = foStore.updateOfferHandleStatus(
+        String(req.params.id || '').trim(),
+        nextStatus,
+        toFoActor(authUser)
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Offer Handle tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true, offer: updated, ...foStore.getOffersSnapshot() });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal memperbarui status Offer Handle.';
+      res.status(msg.startsWith('Akses terbatas:') ? 403 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/fo/state', foAnyGuard, (_req, res) => {
+    res.json(foStore.getSnapshot());
+  });
+
+  app.put('/api/fo/settings', foSettingsGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const settings = foStore.updateSettings(req.body ?? {}, toFoActor(authUser));
+      res.json({ ok: true, settings, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan FO.',
+      });
+    }
+  });
+
+  app.post('/api/fo/fuel', foFuelGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const log = foStore.createFuelLog(req.body ?? {}, toFoActor(authUser));
+      res.status(201).json({ ok: true, log, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mencatat pengisian BBM.',
+      });
+    }
+  });
+
+  app.post('/api/fo/car-logs', foCarLogGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const log = foStore.createCarLog(
+        {
+          vehicleId: String(req.body?.vehicleId || ''),
+          currentKm: Number(req.body?.currentKm),
+          direction: (req.body?.direction === 'IN' ? 'IN' : 'OUT') as CarLogDirection,
+          department:
+            typeof req.body?.department === 'string' ? req.body.department : undefined,
+          notes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+        },
+        toFoActor(authUser)
+      );
+      res.status(201).json({ ok: true, log, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mencatat Car Log.',
+      });
+    }
+  });
+
+  app.post('/api/fo/offers', foOfferGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const actor = toFoActor(authUser);
+    try {
+      const offer = foStore.createOfferHandle(req.body ?? {}, actor);
+      res.status(201).json({
+        ok: true,
+        offer,
+        state: foStore.getSnapshot(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan Offer Handle.',
+      });
+    }
+  });
+
+  app.delete('/api/fo/offers/:id', foOfferGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const removed = foStore.deleteOfferHandle(
+      String(req.params.id || '').trim(),
+      toFoActor(authUser)
+    );
+    if (!removed) {
+      res.status(404).json({ error: 'Offer Handle tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, state: foStore.getSnapshot() });
+  });
+
+  // ============================================================================
+  // Work Orders API (Cross-department orders with creator WA dispatch + dept lock)
+  // ============================================================================
+  app.get('/api/workorders', requireMenuPermission('workorder'), (_req, res) => {
+    res.json(foStore.getWorkOrdersSnapshot());
+  });
+
+  app.post('/api/workorders', requireMenuPermission('workorder'), async (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const actor = toFoActor(authUser);
+    try {
+      const created = foStore.createWorkOrder(req.body ?? {}, actor);
+      const admins = usersStore
+        .findDepartmentAdmins(created.department)
+        .filter((a) => Boolean(a.whatsappNumber))
+        .map((a) => ({
+          displayName: a.displayName,
+          whatsappNumber: a.whatsappNumber!,
+        }));
+      const waNotification = await dispatchWorkOrderWhatsApp({
+        workOrder: created,
+        admins,
+        gateway: foStore.getWaGatewayConfig(),
+        envFallback: {
+          fonnteToken: process.env.FONNTE_TOKEN,
+          webhookUrl: process.env.WA_GATEWAY_URL,
+          webhookToken: process.env.WA_GATEWAY_TOKEN,
+        },
+        portalUrl: resolveRequestOrigin(req),
+      });
+      const workOrder =
+        foStore.attachWorkOrderWaDispatch(created.id, waNotification, actor) ??
+        created;
+      res.status(201).json({
+        ok: true,
+        workOrder,
+        waNotification,
+        ...foStore.getWorkOrdersSnapshot(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal membuat Work Order.',
+      });
+    }
+  });
+
+  app.patch('/api/workorders/:id/status', requireMenuPermission('workorder'), (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const nextStatus = String(req.body?.status || '').trim() as WorkOrderStatus;
+    const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+    try {
+      const updated = foStore.updateWorkOrderStatus(
+        String(req.params.id || '').trim(),
+        nextStatus,
+        note,
+        toFoActor(authUser)
+      );
+      if (!updated) {
+        res.status(404).json({ error: 'Work Order tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true, workOrder: updated, ...foStore.getWorkOrdersSnapshot() });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal memperbarui status Work Order.';
+      res.status(msg.startsWith('Akses terbatas:') ? 403 : 400).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/workorders/:id', requireMenuPermission('workorder'), (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const removed = foStore.deleteWorkOrder(
+        String(req.params.id || '').trim(),
+        toFoActor(authUser)
+      );
+      if (!removed) {
+        res.status(404).json({ error: 'Work Order tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true, ...foStore.getWorkOrdersSnapshot() });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal menghapus Work Order.';
+      res.status(msg.startsWith('Akses terbatas:') ? 403 : 400).json({ error: msg });
     }
   });
 
@@ -3118,20 +3571,71 @@ async function startServer() {
 
   attachAstonRemote(app, httpServer, {
     requireRemoteMiddleware: requireMenuPermission('remote'),
+    requireRemoteAdminMiddleware: requireRemoteAdmin,
     checkWsRemoteAuth: verifyRemoteWsAuth,
   });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr =
+      process.env.DISABLE_HMR === 'true' ||
+      Boolean(process.env.K_SERVICE) ||
+      Boolean(process.env.APPLET_ID);
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        ...(process.env.DISABLE_HMR === 'true'
-          ? { hmr: false }
+        ...(disableHmr
+          ? { hmr: false, ws: false, watch: null }
           : { hmr: { server: httpServer } }),
       },
       appType: 'spa',
     });
+    if (disableHmr) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(`const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    if (style.parentNode) style.parentNode.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url) {
+  return url;
+}
+export class ErrorOverlay {}
+`);
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');

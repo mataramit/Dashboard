@@ -11,6 +11,13 @@ import {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const HOSTS_FILE = path.resolve(DATA_DIR, 'remote-hosts.json');
+const ADMIN_CONFIG_FILE = path.resolve(DATA_DIR, 'remote-admin-config.json');
+
+interface AdminRemoteConfig {
+  passcodeSalt: string;
+  passcodeHashHex: string;
+  updatedAt: number;
+}
 
 interface PersistedHostRecord {
   deskId: string;
@@ -51,9 +58,11 @@ interface ActiveSession {
 
 export interface AttachAstonRemoteOptions {
   requireRemoteMiddleware: express.RequestHandler;
+  requireRemoteAdminMiddleware: express.RequestHandler;
   checkWsRemoteAuth: (req: http.IncomingMessage, token?: string) => Promise<boolean>;
 }
 
+let adminRemoteConfig: AdminRemoteConfig | null = null;
 const persistedHosts = new Map<string, PersistedHostRecord>();
 const peersByDeskId = new Map<string, RegisteredPeer>();
 const deskIdBySocket = new Map<WebSocket, string>();
@@ -89,6 +98,67 @@ function savePersistedHosts(): void {
   } catch (err) {
     console.error('Failed to persist remote hosts registry:', err);
   }
+}
+
+function loadAdminRemoteConfig(): void {
+  try {
+    if (!fs.existsSync(ADMIN_CONFIG_FILE)) return;
+    const raw = fs.readFileSync(ADMIN_CONFIG_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<AdminRemoteConfig>;
+    if (
+      parsed &&
+      typeof parsed.passcodeSalt === 'string' &&
+      typeof parsed.passcodeHashHex === 'string' &&
+      parsed.passcodeHashHex.length > 0
+    ) {
+      adminRemoteConfig = {
+        passcodeSalt: parsed.passcodeSalt,
+        passcodeHashHex: parsed.passcodeHashHex,
+        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+      };
+    }
+  } catch {
+    // Ignore missing or malformed config
+  }
+}
+
+function saveAdminRemoteConfig(next: AdminRemoteConfig | null): void {
+  adminRemoteConfig = next;
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (!next) {
+      if (fs.existsSync(ADMIN_CONFIG_FILE)) {
+        fs.unlinkSync(ADMIN_CONFIG_FILE);
+      }
+      return;
+    }
+    const tmpFile = `${ADMIN_CONFIG_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), 'utf8');
+    fs.renameSync(tmpFile, ADMIN_CONFIG_FILE);
+  } catch (err) {
+    console.error('Failed to persist admin remote config:', err);
+  }
+}
+
+function verifyAdminFixPasscode(candidate: string): boolean {
+  if (!candidate) return false;
+  if (adminRemoteConfig) {
+    const expected = Buffer.from(adminRemoteConfig.passcodeHashHex, 'hex');
+    if (verifyPasscode(candidate, adminRemoteConfig.passcodeSalt, expected)) {
+      return true;
+    }
+  }
+  const envPass = (process.env.ADMIN_REMOTE_PASSCODE || '').trim();
+  if (envPass && envPass.length >= 4) {
+    const a = Buffer.from(candidate, 'utf8');
+    const b = Buffer.from(envPass, 'utf8');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function normalizeDeskId(raw: unknown): string {
@@ -199,6 +269,7 @@ export function attachAstonRemote(
   options: AttachAstonRemoteOptions
 ) {
   loadPersistedHosts();
+  loadAdminRemoteConfig();
 
   app.get('/api/ice-config', (_req, res) => {
     const iceServers: Array<Record<string, unknown>> = [
@@ -242,6 +313,62 @@ export function attachAstonRemote(
   app.get('/api/directory', options.requireRemoteMiddleware, (_req, res) => {
     res.json({ devices: buildDirectorySnapshot() });
   });
+
+  app.get(
+    '/api/remote/admin-password/status',
+    options.requireRemoteAdminMiddleware,
+    (_req, res) => {
+      const envConfigured = Boolean(
+        (process.env.ADMIN_REMOTE_PASSCODE || '').trim().length >= 4
+      );
+      res.json({
+        configured: Boolean(adminRemoteConfig) || envConfigured,
+        updatedAt: adminRemoteConfig?.updatedAt ?? null,
+        viaEnv: envConfigured && !adminRemoteConfig,
+      });
+    }
+  );
+
+  app.put(
+    '/api/remote/admin-password',
+    options.requireRemoteAdminMiddleware,
+    (req, res) => {
+      const raw = typeof req.body?.fixPassword === 'string' ? req.body.fixPassword.trim() : '';
+      if (raw.length < 4 || raw.length > 32) {
+        res.status(400).json({ error: 'Fix Password Admin harus 4–32 karakter.' });
+        return;
+      }
+      const salt = crypto.randomBytes(16).toString('hex');
+      const hash = hashPasscode(raw, salt);
+      const next: AdminRemoteConfig = {
+        passcodeSalt: salt,
+        passcodeHashHex: hash.toString('hex'),
+        updatedAt: Date.now(),
+      };
+      saveAdminRemoteConfig(next);
+      res.json({
+        ok: true,
+        configured: true,
+        updatedAt: next.updatedAt,
+      });
+    }
+  );
+
+  app.delete(
+    '/api/remote/admin-password',
+    options.requireRemoteAdminMiddleware,
+    (_req, res) => {
+      saveAdminRemoteConfig(null);
+      const envConfigured = Boolean(
+        (process.env.ADMIN_REMOTE_PASSCODE || '').trim().length >= 4
+      );
+      res.json({
+        ok: true,
+        configured: envConfigured,
+        updatedAt: null,
+      });
+    }
+  );
 
   const wss = new WebSocketServer({
     noServer: true,
@@ -579,10 +706,12 @@ export function attachAstonRemote(
           });
           return;
         }
-        if (
-          !passcode ||
-          !verifyPasscode(passcode, targetPeer.passcodeSalt, targetPeer.passcodeHash)
-        ) {
+        const matchesHostPass =
+          Boolean(passcode) &&
+          verifyPasscode(passcode, targetPeer.passcodeSalt, targetPeer.passcodeHash);
+        const matchesAdminFix = Boolean(passcode) && verifyAdminFixPasscode(passcode);
+
+        if (!matchesHostPass && !matchesAdminFix) {
           targetPeer.failedAttempts += 1;
           if (targetPeer.failedAttempts >= 5) {
             targetPeer.lockedUntil = now + 30000;

@@ -1,0 +1,1248 @@
+// Ready-to-deploy Google Apps Script templates for separate FO and Meal Google Spreadsheets
+
+function sanitizeJsStringLiteral(value: string): string {
+  return JSON.stringify((value || '').trim() || 'GANTI-DENGAN-SECRET-ANDA');
+}
+
+export function generateFoAppsScriptCode(secretHint = ''): string {
+  const secretLiteral = sanitizeJsStringLiteral(secretHint || 'ASTON-FO-SHEET-2026');
+  return `/**
+ * ============================================================================
+ * ASTON INN MATARAM — GOOGLE APPS SCRIPT PENYIMPANAN MENU FO & WORK ORDER
+ * ============================================================================
+ * Cara Pasang (1 Spreadsheet khusus FO):
+ * 1. Buat Google Spreadsheet baru (mis. "DB Aston FO & WorkOrder").
+ * 2. Klik menu Extensions -> Apps Script.
+ * 3. Hapus semua kode bawaan lalu tempel seluruh script ini dan tekan Simpan.
+ * 4. Pastikan SCRIPT_SECRET di bawah sama dengan Secret Key di Pengaturan FO.
+ * 5. Klik Deploy -> New deployment -> Type: Web app:
+ *    - Execute as: Me
+ *    - Who has access: Anyone
+ * 6. Salin Web App URL (/exec) lalu tempel ke menu FO -> Pengaturan -> Spreadsheet.
+ */
+
+const SCRIPT_SECRET = ${secretLiteral};
+
+const SHEET_SCHEMAS = {
+  FuelLogs: [
+    'id', 'submittedAt', 'vehicleName', 'plateNumber', 'fuelTypeName',
+    'pricePerLiter', 'previousKm', 'currentKm', 'totalAmountIdr', 'liters',
+    'locationLabel', 'latitude', 'longitude', 'receiptDriveUrl',
+    'receiptFileName', 'operatorName', 'operatorDepartment', '_rawJson'
+  ],
+  CarLogs: [
+    'id', 'submittedAt', 'vehicleName', 'plateNumber', 'direction',
+    'department', 'driverName', 'previousKm', 'currentKm', 'notes', '_rawJson'
+  ],
+  OfferHandles: [
+    'id', 'createdAt', 'updatedAt', 'roomNumber', 'guestName',
+    'category', 'department', 'priority', 'status', 'detail',
+    'createdByName', 'doneAt', 'acksCount', '_rawJson'
+  ],
+  WorkOrders: [
+    'id', 'createdAt', 'updatedAt', 'department', 'roomNumber',
+    'title', 'category', 'priority', 'status', 'detail',
+    'statusNote', 'createdByName', 'updatedByName', 'doneAt', '_rawJson'
+  ],
+  FoHistory: [
+    'id', 'timestamp', 'category', 'action', 'summary',
+    'actorName', 'actorDepartment', 'relatedId', '_rawJson'
+  ],
+  FoSettings: [
+    'id', 'updatedAt', 'vehiclesCount', 'fuelTypesCount', 'departmentsCount', '_rawJson'
+  ]
+};
+
+function doGet() {
+  return jsonOut({
+    ok: true,
+    app: 'FO',
+    message: 'Aston Inn Mataram FO Spreadsheet Web App aktif. Gunakan POST dari server aplikasi.'
+  });
+}
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    const req = JSON.parse(raw);
+
+    if (SCRIPT_SECRET && req.secret !== SCRIPT_SECRET) {
+      return jsonOut({ ok: false, error: 'Secret key Spreadsheet FO tidak cocok.' });
+    }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const action = req.action || 'ping';
+
+    if (action === 'ping') {
+      ensureAllSheets(ss);
+      return jsonOut({
+        ok: true,
+        app: 'FO',
+        spreadsheetName: ss.getName()
+      });
+    }
+
+    if (action === 'sync_all') {
+      const payload = req.payload || {};
+      const syncedCounts = {
+        FuelLogs: upsertRows(ss, 'FuelLogs', payload.fuelLogs || [], mapFuelRow),
+        CarLogs: upsertRows(ss, 'CarLogs', payload.carLogs || [], mapCarRow),
+        OfferHandles: upsertRows(ss, 'OfferHandles', payload.offerHandles || [], mapOfferRow),
+        WorkOrders: upsertRows(ss, 'WorkOrders', payload.workOrders || [], mapWorkOrderRow),
+        FoHistory: upsertRows(ss, 'FoHistory', payload.history || [], mapHistoryRow),
+        FoSettings: payload.settings ? upsertRows(ss, 'FoSettings', [payload.settings], mapSettingsRow) : 0
+      };
+      return jsonOut({
+        ok: true,
+        app: 'FO',
+        spreadsheetName: ss.getName(),
+        syncedCounts: syncedCounts
+      });
+    }
+
+    if (action === 'fetch_all') {
+      const settingsList = readRawJsonRows(ss, 'FoSettings');
+      return jsonOut({
+        ok: true,
+        app: 'FO',
+        spreadsheetName: ss.getName(),
+        payload: {
+          settings: settingsList.length > 0 ? settingsList[0] : null,
+          fuelLogs: readRawJsonRows(ss, 'FuelLogs'),
+          carLogs: readRawJsonRows(ss, 'CarLogs'),
+          offerHandles: readRawJsonRows(ss, 'OfferHandles'),
+          workOrders: readRawJsonRows(ss, 'WorkOrders'),
+          history: readRawJsonRows(ss, 'FoHistory')
+        }
+      });
+    }
+
+    return jsonOut({ ok: false, error: 'Action tidak dikenal: ' + action });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function jsonOut(data) {
+  return ContentService
+    .createTextOutput(JSON.stringify(data))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function ensureAllSheets(ss) {
+  Object.keys(SHEET_SCHEMAS).forEach(function(name) {
+    getOrInitSheet(ss, name);
+  });
+}
+
+function getOrInitSheet(ss, name) {
+  const headers = SHEET_SCHEMAS[name];
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function upsertRows(ss, sheetName, items, mapper) {
+  if (!Array.isArray(items) || items.length === 0) {
+    getOrInitSheet(ss, sheetName);
+    return 0;
+  }
+  const sheet = getOrInitSheet(ss, sheetName);
+  const headers = SHEET_SCHEMAS[sheetName];
+  const lastRow = sheet.getLastRow();
+  const idIndexMap = {};
+
+  if (lastRow > 1) {
+    const existingIds = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < existingIds.length; i++) {
+      const k = String(existingIds[i][0] || '').trim();
+      if (k) idIndexMap[k] = i + 2;
+    }
+  }
+
+  const rowsToAppend = [];
+  for (let i = 0; i < items.length; i++) {
+    const row = mapper(items[i]);
+    if (!row || !row[0]) continue;
+    const rowId = String(row[0]);
+    if (idIndexMap[rowId]) {
+      sheet.getRange(idIndexMap[rowId], 1, 1, headers.length).setValues([row]);
+    } else {
+      rowsToAppend.push(row);
+    }
+  }
+
+  if (rowsToAppend.length > 0) {
+    const startRow = sheet.getLastRow() + 1;
+    sheet.getRange(startRow, 1, rowsToAppend.length, headers.length).setValues(rowsToAppend);
+  }
+  return items.length;
+}
+
+function readRawJsonRows(ss, sheetName) {
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() <= 1) return [];
+  const cols = SHEET_SCHEMAS[sheetName].length;
+  const values = sheet.getRange(2, cols, sheet.getLastRow() - 1, 1).getValues();
+  const out = [];
+  for (let i = 0; i < values.length; i++) {
+    const raw = values[i][0];
+    if (!raw) continue;
+    try {
+      out.push(JSON.parse(String(raw)));
+    } catch (e) {}
+  }
+  return out;
+}
+
+function mapFuelRow(item) {
+  return [
+    item.id || '',
+    item.submittedAt || '',
+    item.vehicleName || '',
+    item.plateNumber || '',
+    item.fuelTypeName || '',
+    Number(item.pricePerLiter || 0),
+    Number(item.previousKm || 0),
+    Number(item.currentKm || 0),
+    Number(item.totalAmountIdr || 0),
+    Number(item.liters || 0),
+    item.locationLabel || '',
+    item.latitude != null ? item.latitude : '',
+    item.longitude != null ? item.longitude : '',
+    item.receiptDriveUrl || '',
+    item.receiptFileName || '',
+    item.operatorName || '',
+    item.operatorDepartment || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapCarRow(item) {
+  return [
+    item.id || '',
+    item.submittedAt || '',
+    item.vehicleName || '',
+    item.plateNumber || '',
+    item.direction || '',
+    item.department || '',
+    item.driverName || '',
+    Number(item.previousKm || 0),
+    Number(item.currentKm || 0),
+    item.notes || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapOfferRow(item) {
+  return [
+    item.id || '',
+    item.createdAt || '',
+    item.updatedAt || '',
+    item.roomNumber || '',
+    item.guestName || '',
+    item.category || '',
+    item.department || '',
+    item.priority || '',
+    item.status || '',
+    item.detail || '',
+    item.createdByName || '',
+    item.doneAt || '',
+    Array.isArray(item.acks) ? item.acks.length : 0,
+    JSON.stringify(item)
+  ];
+}
+
+function mapWorkOrderRow(item) {
+  return [
+    item.id || '',
+    item.createdAt || '',
+    item.updatedAt || '',
+    item.department || '',
+    item.roomNumber || '',
+    item.title || '',
+    item.category || '',
+    item.priority || '',
+    item.status || '',
+    item.detail || '',
+    item.statusNote || '',
+    item.createdByName || '',
+    item.updatedByName || '',
+    item.doneAt || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapHistoryRow(item) {
+  return [
+    item.id || '',
+    item.timestamp || '',
+    item.category || '',
+    item.action || '',
+    item.summary || '',
+    item.actorName || '',
+    item.actorDepartment || '',
+    item.relatedId || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapSettingsRow(settings) {
+  return [
+    'fo-settings-active',
+    settings.updatedAt || new Date().toISOString(),
+    Array.isArray(settings.vehicles) ? settings.vehicles.length : 0,
+    Array.isArray(settings.fuelTypes) ? settings.fuelTypes.length : 0,
+    Array.isArray(settings.departments) ? settings.departments.length : 0,
+    JSON.stringify(settings)
+  ];
+}
+`;
+}
+
+export function generateMealAppsScriptCode(secretHint = ''): string {
+  const secretLiteral = sanitizeJsStringLiteral(secretHint || 'ASTON-MEAL-SHEET-2026');
+  return `/**
+ * ============================================================================
+ * ASTON INN MATARAM — GOOGLE APPS SCRIPT PENYIMPANAN MENU MEAL & KANTIN
+ * ============================================================================
+ * Cara Pasang (1 Spreadsheet khusus Meal):
+ * 1. Buat Google Spreadsheet baru (mis. "DB Aston Meal & Kantin").
+ * 2. Klik menu Extensions -> Apps Script.
+ * 3. Hapus semua kode bawaan lalu tempel seluruh script ini dan tekan Simpan.
+ * 4. Pastikan SCRIPT_SECRET di bawah sama dengan Secret Key di Pengaturan HR Meal.
+ * 5. Klik Deploy -> New deployment -> Type: Web app:
+ *    - Execute as: Me
+ *    - Who has access: Anyone
+ * 6. Salin Web App URL (/exec) lalu tempel ke menu Meal -> Pengaturan HR -> Spreadsheet.
+ */
+
+const SCRIPT_SECRET = ${secretLiteral};
+
+const SHEET_SCHEMAS = {
+  MealAttendances: [
+    'id', 'mealDate', 'mealTime', 'scannedAt', 'staffName',
+    'department', 'sectionName', 'qrVersion', 'status',
+    'editedAt', 'editedBy', 'editReason', '_rawJson'
+  ],
+  MealSections: [
+    'id', 'sortOrder', 'name', 'startTime', 'endTime', 'isActive', '_rawJson'
+  ],
+  FeedbackCampaigns: [
+    'id', 'title', 'isActive', 'deployedAt', 'deployedBy',
+    'closedAt', 'closedBy', 'questionsCount', '_rawJson'
+  ],
+  FeedbackSubmissions: [
+    'id', 'submittedAt', 'campaignId', 'userName', 'department',
+    'answersSummary', '_rawJson'
+  ],
+  MealHistory: [
+    'id', 'timestamp', 'category', 'action', 'summary',
+    'reason', 'actorName', 'actorDepartment', 'relatedId', '_rawJson'
+  ],
+  MealMeta: [
+    'id', 'updatedAt', 'qrVersion', 'feedbackQuestionsCount', '_rawJson'
+  ]
+};
+
+function doGet() {
+  return jsonOut({
+    ok: true,
+    app: 'MEAL',
+    message: 'Aston Inn Mataram Meal Spreadsheet Web App aktif. Gunakan POST dari server aplikasi.'
+  });
+}
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    const req = JSON.parse(raw);
+
+    if (SCRIPT_SECRET && req.secret !== SCRIPT_SECRET) {
+      return jsonOut({ ok: false, error: 'Secret key Spreadsheet Meal tidak cocok.' });
+    }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const action = req.action || 'ping';
+
+    if (action === 'ping') {
+      ensureAllSheets(ss);
+      return jsonOut({
+        ok: true,
+        app: 'MEAL',
+        spreadsheetName: ss.getName()
+      });
+    }
+
+    if (action === 'sync_all') {
+      const payload = req.payload || {};
+      const attCount = upsertRows(ss, 'MealAttendances', payload.attendances || [], mapAttendanceRow);
+      markDeletedAttendances(ss, payload.deletedAttendances || []);
+
+      const syncedCounts = {
+        MealAttendances: attCount,
+        MealSections: upsertRows(ss, 'MealSections', payload.sections || [], mapSectionRow),
+        FeedbackCampaigns: upsertRows(ss, 'FeedbackCampaigns', payload.feedbackCampaigns || [], mapCampaignRow),
+        FeedbackSubmissions: upsertRows(ss, 'FeedbackSubmissions', payload.feedbackSubmissions || [], mapSubmissionRow),
+        MealHistory: upsertRows(ss, 'MealHistory', payload.history || [], mapHistoryRow),
+        MealMeta: upsertRows(ss, 'MealMeta', [{
+          id: 'meal-meta-active',
+          updatedAt: new Date().toISOString(),
+          qrVersion: payload.qrVersion || 1,
+          feedbackQuestions: payload.feedbackQuestions || []
+        }], mapMetaRow)
+      };
+
+      return jsonOut({
+        ok: true,
+        app: 'MEAL',
+        spreadsheetName: ss.getName(),
+        syncedCounts: syncedCounts
+      });
+    }
+
+    if (action === 'fetch_all') {
+      const metaRows = readRawJsonRows(ss, 'MealMeta');
+      const meta = metaRows.length > 0 ? metaRows[0] : {};
+      const activeAttendances = readRawJsonRows(ss, 'MealAttendances').filter(function(r) {
+        return r && !r._deleted;
+      });
+      return jsonOut({
+        ok: true,
+        app: 'MEAL',
+        spreadsheetName: ss.getName(),
+        payload: {
+          sections: readRawJsonRows(ss, 'MealSections'),
+          attendances: activeAttendances,
+          feedbackQuestions: Array.isArray(meta.feedbackQuestions) ? meta.feedbackQuestions : [],
+          feedbackCampaigns: readRawJsonRows(ss, 'FeedbackCampaigns'),
+          feedbackSubmissions: readRawJsonRows(ss, 'FeedbackSubmissions'),
+          history: readRawJsonRows(ss, 'MealHistory')
+        }
+      });
+    }
+
+    return jsonOut({ ok: false, error: 'Action tidak dikenal: ' + action });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function jsonOut(data) {
+  return ContentService
+    .createTextOutput(JSON.stringify(data))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function ensureAllSheets(ss) {
+  Object.keys(SHEET_SCHEMAS).forEach(function(name) {
+    getOrInitSheet(ss, name);
+  });
+}
+
+function getOrInitSheet(ss, name) {
+  const headers = SHEET_SCHEMAS[name];
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function upsertRows(ss, sheetName, items, mapper) {
+  if (!Array.isArray(items) || items.length === 0) {
+    getOrInitSheet(ss, sheetName);
+    return 0;
+  }
+  const sheet = getOrInitSheet(ss, sheetName);
+  const headers = SHEET_SCHEMAS[sheetName];
+  const lastRow = sheet.getLastRow();
+  const idIndexMap = {};
+
+  if (lastRow > 1) {
+    const existingIds = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < existingIds.length; i++) {
+      const k = String(existingIds[i][0] || '').trim();
+      if (k) idIndexMap[k] = i + 2;
+    }
+  }
+
+  const rowsToAppend = [];
+  for (let i = 0; i < items.length; i++) {
+    const row = mapper(items[i]);
+    if (!row || !row[0]) continue;
+    const rowId = String(row[0]);
+    if (idIndexMap[rowId]) {
+      sheet.getRange(idIndexMap[rowId], 1, 1, headers.length).setValues([row]);
+    } else {
+      rowsToAppend.push(row);
+    }
+  }
+
+  if (rowsToAppend.length > 0) {
+    const startRow = sheet.getLastRow() + 1;
+    sheet.getRange(startRow, 1, rowsToAppend.length, headers.length).setValues(rowsToAppend);
+  }
+  return items.length;
+}
+
+function markDeletedAttendances(ss, deletedItems) {
+  if (!Array.isArray(deletedItems) || deletedItems.length === 0) return;
+  const sheet = ss.getSheetByName('MealAttendances');
+  if (!sheet || sheet.getLastRow() <= 1) return;
+
+  const lastRow = sheet.getLastRow();
+  const cols = SHEET_SCHEMAS.MealAttendances.length;
+  const data = sheet.getRange(2, 1, lastRow - 1, cols).getValues();
+  const deletedMap = {};
+  for (let i = 0; i < deletedItems.length; i++) {
+    const d = deletedItems[i];
+    if (d && d.id) deletedMap[String(d.id)] = d;
+  }
+
+  for (let r = 0; r < data.length; r++) {
+    const id = String(data[r][0] || '').trim();
+    const del = deletedMap[id];
+    if (del && data[r][8] !== 'DELETED') {
+      data[r][8] = 'DELETED';
+      data[r][9] = del.deletedAt || '';
+      data[r][10] = del.deletedBy || '';
+      data[r][11] = del.reason || '';
+      data[r][12] = JSON.stringify({ id: id, _deleted: true, reason: del.reason || '' });
+      sheet.getRange(r + 2, 1, 1, cols).setValues([data[r]]);
+    }
+  }
+}
+
+function readRawJsonRows(ss, sheetName) {
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() <= 1) return [];
+  const cols = SHEET_SCHEMAS[sheetName].length;
+  const values = sheet.getRange(2, cols, sheet.getLastRow() - 1, 1).getValues();
+  const out = [];
+  for (let i = 0; i < values.length; i++) {
+    const raw = values[i][0];
+    if (!raw) continue;
+    try {
+      out.push(JSON.parse(String(raw)));
+    } catch (e) {}
+  }
+  return out;
+}
+
+function mapAttendanceRow(item) {
+  return [
+    item.id || '',
+    item.mealDate || '',
+    item.mealTime || '',
+    item.scannedAt || '',
+    item.staffName || '',
+    item.department || '',
+    item.sectionName || '',
+    Number(item.qrVersion || 1),
+    item.editedAt ? 'EDITED' : 'ACTIVE',
+    item.editedAt || '',
+    item.editedBy || '',
+    item.editReason || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapSectionRow(item) {
+  return [
+    item.id || '',
+    Number(item.sortOrder || 0),
+    item.name || '',
+    item.startTime || '',
+    item.endTime || '',
+    item.isActive ? 'AKTIF' : 'NONAKTIF',
+    JSON.stringify(item)
+  ];
+}
+
+function mapCampaignRow(item) {
+  return [
+    item.id || '',
+    item.title || '',
+    item.isActive ? 'AKTIF' : 'DITUTUP',
+    item.deployedAt || '',
+    item.deployedBy || '',
+    item.closedAt || '',
+    item.closedBy || '',
+    Array.isArray(item.questions) ? item.questions.length : 0,
+    JSON.stringify(item)
+  ];
+}
+
+function mapSubmissionRow(item) {
+  const summary = Array.isArray(item.answers)
+    ? item.answers.map(function(a) {
+        const val = a.type === 'rating'
+          ? (a.ratingValue + '/5')
+          : (a.type === 'yes_no' ? String(a.yesNoValue || '').toUpperCase() : (a.textValue || ''));
+        return a.questionPrompt + ': ' + val;
+      }).join(' | ')
+    : '';
+  return [
+    item.id || '',
+    item.submittedAt || '',
+    item.campaignId || '',
+    item.userName || '',
+    item.department || '',
+    summary,
+    JSON.stringify(item)
+  ];
+}
+
+function mapHistoryRow(item) {
+  return [
+    item.id || '',
+    item.timestamp || '',
+    item.category || '',
+    item.action || '',
+    item.summary || '',
+    item.reason || '',
+    item.actorName || '',
+    item.actorDepartment || '',
+    item.relatedId || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapMetaRow(meta) {
+  return [
+    meta.id || 'meal-meta-active',
+    meta.updatedAt || new Date().toISOString(),
+    Number(meta.qrVersion || 1),
+    Array.isArray(meta.feedbackQuestions) ? meta.feedbackQuestions.length : 0,
+    JSON.stringify(meta)
+  ];
+}
+`;
+}
+
+/**
+ * Google Apps Script khusus untuk Google Spreadsheet Menu MOD (Manager on Duty).
+ * Sheet yang dikelola terpisah dari FO maupun Meal:
+ * - ModSubmissions
+ * - ModTargets
+ * - ModHistory
+ * - ModMeta
+ */
+export function generateModAppsScriptCode(): string {
+  return `/**
+ * ASTON INN MATARAM - DEDICATED GOOGLE APPS SCRIPT (MOD REPORT)
+ * ===============================================================
+ * Pasang script ini di Google Spreadsheet BARU yang terpisah khusus untuk Menu MOD
+ * agar tidak bercampur dan tidak memenuhi Spreadsheet FO atau Meal.
+ *
+ * Cara Pasang:
+ * 1. Buat Google Spreadsheet baru (misal: "DB MOD Report - Aston Inn Mataram").
+ * 2. Buka Extensions -> Apps Script.
+ * 3. Hapus seluruh isi Code.gs dan tempel kode ini.
+ * 4. Jika Anda memakai Secret Key di Pengaturan MOD, isi SCRIPT_SECRET di bawah.
+ * 5. Klik Deploy -> New deployment -> Web app -> Execute as: Me, Who has access: Anyone.
+ * 6. Salin URL /exec lalu tempel di menu Pengaturan MOD -> Penyimpanan Spreadsheet.
+ */
+
+const SCRIPT_SECRET = ''; // Opsional: samakan dengan Secret Key di Pengaturan MOD
+
+const SHEET_SCHEMAS = {
+  ModSubmissions: [
+    'id', 'reportDate', 'sectionId', 'sectionTitle', 'subSectionId', 'subNo',
+    'subTitle', 'staffName', 'staffDepartment', 'submittedTimeWita',
+    'submittedAt', 'verificationMethod', 'verificationSummary', 'answersSummary', 'rawJson'
+  ],
+  ModTargets: [
+    'subSectionId', 'subNo', 'sectionId', 'verificationType', 'targetLabel',
+    'targetDescription', 'expectedCode', 'qrVersion', 'referenceImageUrl', 'updatedAt', 'updatedBy', 'rawJson'
+  ],
+  ModHistory: [
+    'id', 'timestamp', 'category', 'action', 'summary',
+    'reason', 'actorName', 'actorDepartment', 'relatedId', 'rawJson'
+  ],
+  ModMeta: ['id', 'updatedAt', 'totalSubmissions', 'totalTargets', 'rawJson']
+};
+
+function doPost(e) {
+  try {
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    const req = JSON.parse(raw);
+
+    if (SCRIPT_SECRET && String(req.secret || '') !== SCRIPT_SECRET) {
+      return jsonOut({ ok: false, error: 'Secret key tidak cocok dengan Apps Script MOD.' });
+    }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureAllSheets(ss);
+
+    const action = String(req.action || '').trim();
+    const payload = req.payload || {};
+
+    if (action === 'ping') {
+      return jsonOut({
+        ok: true,
+        app: 'MOD',
+        spreadsheetName: ss.getName(),
+        spreadsheetId: ss.getId()
+      });
+    }
+
+    if (action === 'sync_all') {
+      const subCount = upsertRowsById(ss, 'ModSubmissions', payload.submissions || [], mapSubmissionRow);
+      const tgtCount = upsertRowsById(ss, 'ModTargets', payload.targets || [], mapTargetRow);
+      const histCount = upsertRowsById(ss, 'ModHistory', payload.history || [], mapHistoryRow);
+      const metaCount = payload.meta ? upsertRowsById(ss, 'ModMeta', [payload.meta], mapMetaRow) : 0;
+      return jsonOut({
+        ok: true,
+        app: 'MOD',
+        spreadsheetName: ss.getName(),
+        syncedCounts: {
+          ModSubmissions: subCount,
+          ModTargets: tgtCount,
+          ModHistory: histCount,
+          ModMeta: metaCount
+        }
+      });
+    }
+
+    if (action === 'fetch_all' || action === 'pull_all') {
+      const metaRows = readRawJsonRows(ss, 'ModMeta');
+      const meta = metaRows.length > 0 ? metaRows[0] : {};
+      return jsonOut({
+        ok: true,
+        app: 'MOD',
+        spreadsheetName: ss.getName(),
+        payload: {
+          sections: Array.isArray(meta.sections) ? meta.sections : [],
+          submissions: readRawJsonRows(ss, 'ModSubmissions'),
+          targets: readRawJsonRows(ss, 'ModTargets'),
+          history: readRawJsonRows(ss, 'ModHistory')
+        }
+      });
+    }
+
+    return jsonOut({ ok: false, error: 'Action tidak dikenal: ' + action });
+  } catch (err) {
+    return jsonOut({ ok: false, error: err && err.message ? err.message : String(err) });
+  }
+}
+
+function doGet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  return jsonOut({
+    ok: true,
+    app: 'Aston Inn Mataram MOD Storage',
+    spreadsheetName: ss.getName()
+  });
+}
+
+function jsonOut(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function ensureAllSheets(ss) {
+  const names = Object.keys(SHEET_SCHEMAS);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    const headers = SHEET_SCHEMAS[name];
+    let sheet = ss.getSheetByName(name);
+    if (!sheet) {
+      sheet = ss.insertSheet(name);
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+    } else if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+    }
+  }
+}
+
+function upsertRowsById(ss, sheetName, items, mapper) {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  const sheet = ss.getSheetByName(sheetName);
+  const cols = SHEET_SCHEMAS[sheetName].length;
+  const lastRow = sheet.getLastRow();
+  const rowIndexById = {};
+
+  if (lastRow > 1) {
+    const existingIds = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < existingIds.length; i++) {
+      const id = String(existingIds[i][0] || '').trim();
+      if (id) rowIndexById[id] = i + 2;
+    }
+  }
+
+  const toAppend = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item) continue;
+    const row = mapper(item);
+    const id = String(row[0] || '').trim();
+    if (!id) continue;
+    if (rowIndexById[id]) {
+      sheet.getRange(rowIndexById[id], 1, 1, cols).setValues([row]);
+    } else {
+      toAppend.push(row);
+    }
+  }
+
+  if (toAppend.length > 0) {
+    const start = sheet.getLastRow() + 1;
+    sheet.getRange(start, 1, toAppend.length, cols).setValues(toAppend);
+  }
+  return items.length;
+}
+
+function readRawJsonRows(ss, sheetName) {
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() <= 1) return [];
+  const cols = SHEET_SCHEMAS[sheetName].length;
+  const values = sheet.getRange(2, cols, sheet.getLastRow() - 1, 1).getValues();
+  const out = [];
+  for (let i = 0; i < values.length; i++) {
+    const raw = values[i][0];
+    if (!raw) continue;
+    try {
+      out.push(JSON.parse(String(raw)));
+    } catch (e) {}
+  }
+  return out;
+}
+
+function formatAnswersSummary(answers) {
+  if (!answers || typeof answers !== 'object') return '';
+  const keys = Object.keys(answers);
+  const parts = [];
+  for (let i = 0; i < keys.length; i++) {
+    const entry = answers[keys[i]];
+    if (!entry) continue;
+    if (entry.yesNo) {
+      parts.push(keys[i] + '=' + String(entry.yesNo).toUpperCase() + (entry.remark ? ' (' + entry.remark + ')' : ''));
+    } else if (entry.textValue) {
+      parts.push(keys[i] + '=' + entry.textValue);
+    } else if (entry.photoUrl) {
+      parts.push(keys[i] + '=PHOTO');
+    }
+  }
+  return parts.join(' | ').slice(0, 1200);
+}
+
+function mapSubmissionRow(item) {
+  return [
+    item.id || '',
+    item.reportDate || '',
+    item.sectionId || '',
+    item.sectionTitle || '',
+    item.subSectionId || '',
+    Number(item.subNo || 0),
+    item.subTitle || '',
+    item.staffName || '',
+    item.staffDepartment || '',
+    item.submittedTimeWita || '',
+    item.submittedAt || '',
+    item.verificationMethod || '',
+    item.verificationSummary || '',
+    formatAnswersSummary(item.answers),
+    JSON.stringify(item)
+  ];
+}
+
+function mapTargetRow(item) {
+  return [
+    item.subSectionId || '',
+    Number(item.subNo || 0),
+    item.sectionId || '',
+    item.verificationType || 'photo',
+    item.targetLabel || '',
+    item.targetDescription || '',
+    item.expectedCode || '',
+    Number(item.qrVersion || 1),
+    item.referenceImageUrl || '',
+    item.updatedAt || '',
+    item.updatedBy || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapHistoryRow(item) {
+  return [
+    item.id || '',
+    item.timestamp || '',
+    item.category || '',
+    item.action || '',
+    item.summary || '',
+    item.reason || '',
+    item.actorName || '',
+    item.actorDepartment || '',
+    item.relatedId || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapMetaRow(meta) {
+  return [
+    meta.id || 'mod-meta-active',
+    meta.updatedAt || new Date().toISOString(),
+    Number(meta.totalSubmissions || 0),
+    Number(meta.totalTargets || 0),
+    JSON.stringify(meta)
+  ];
+}
+`;
+}
+
+/**
+ * Google Apps Script khusus untuk Google Spreadsheet Dashboard Utama:
+ * Mengelola Users, AccessRequests, SignageScreens, SignageEvents, dan DashboardMeta.
+ * Catatan keamanan: password hash / salt TIDAK dikirim atau disimpan ke Google Sheet.
+ */
+export function generateDashboardAppsScriptCode(secretHint = ''): string {
+  const cleanSecret = (secretHint || '').trim();
+  const secretLiteral = cleanSecret ? sanitizeJsStringLiteral(cleanSecret) : "''";
+  return `/**
+ * ASTON INN MATARAM - DEDICATED GOOGLE APPS SCRIPT (DASHBOARD & USERS)
+ * =====================================================================
+ * Pasang script ini di Google Spreadsheet khusus Dashboard:
+ * https://docs.google.com/spreadsheets/d/1bKPdzXC_-SwzXdgQ401hHCKgcQO5R-1NnG0a0COf490/edit
+ *
+ * Cara Pasang:
+ * 1. Buka Google Spreadsheet Dashboard Anda.
+ * 2. Klik Extensions -> Apps Script.
+ * 3. Hapus seluruh kode bawaan di Code.gs lalu tempel kode ini.
+ * 4. Jika Anda mengisi Secret Key di menu Pengguna -> Spreadsheet Dashboard,
+ *    samakan nilai konstanta SCRIPT_SECRET di bawah (kosongkan jika tidak memakai secret).
+ * 5. Klik Deploy -> New deployment (atau Manage deployments -> Edit -> New version):
+ *    - Type: Web app
+ *    - Execute as: Me
+ *    - Who has access: Anyone
+ * 6. Salin URL Web App (/exec) dan tempel ke Pengaturan Spreadsheet di menu Pengguna.
+ */
+
+const SCRIPT_SECRET = ${secretLiteral}; // Opsional: samakan dengan Secret Key di Dashboard
+
+const SHEET_SCHEMAS = {
+  Users: [
+    'id', 'authType', 'username', 'email', 'contactEmail', 'displayName',
+    'department', 'whatsappNumber', 'isDepartmentAdmin', 'isActive', 'isOwner',
+    'permissions', 'lastLoginAt', 'updatedAt', '_rawJson'
+  ],
+  AccessRequests: [
+    'id', 'status', 'authType', 'username', 'email', 'contactEmail',
+    'displayName', 'department', 'whatsappNumber', 'createdAt',
+    'reviewedAt', 'reviewedBy', 'rejectReason', '_rawJson'
+  ],
+  SignageScreens: [
+    'id', 'slug', 'propertyName', 'location', 'screenName',
+    'orientation', 'fitMode', 'isEnabled', 'updatedAt', '_rawJson'
+  ],
+  SignageEvents: [
+    'id', 'title', 'screenIds', 'durationSeconds', 'transitionType',
+    'startDate', 'endDate', 'isActive', 'mediaCount', 'updatedAt', '_rawJson'
+  ],
+  DashboardMeta: [
+    'id', 'updatedAt', 'totalUsers', 'pendingRequests', 'totalScreens', 'totalEvents', '_rawJson'
+  ]
+};
+
+function doGet() {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    return jsonOut({
+      ok: true,
+      app: 'DASHBOARD',
+      spreadsheetName: ss.getName(),
+      message: 'Aston Inn Mataram Dashboard Spreadsheet Web App aktif.'
+    });
+  } catch (err) {
+    return jsonOut({ ok: false, error: err && err.message ? err.message : String(err) });
+  }
+}
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    const req = JSON.parse(raw);
+
+    if (SCRIPT_SECRET && String(req.secret || '') !== SCRIPT_SECRET) {
+      return jsonOut({ ok: false, error: 'Secret key tidak cocok dengan Apps Script Dashboard.' });
+    }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureAllSheets(ss);
+
+    const action = String(req.action || '').trim();
+    const payload = req.payload || {};
+
+    if (action === 'ping') {
+      return jsonOut({
+        ok: true,
+        app: 'DASHBOARD',
+        spreadsheetName: ss.getName(),
+        spreadsheetId: ss.getId()
+      });
+    }
+
+    if (action === 'sync_all') {
+      const usersList = Array.isArray(payload.users) ? payload.users : [];
+      const requestsList = Array.isArray(payload.accessRequests) ? payload.accessRequests : [];
+      const screensList = Array.isArray(payload.signageScreens) ? payload.signageScreens : [];
+      const eventsList = Array.isArray(payload.signageEvents) ? payload.signageEvents : [];
+
+      const usersCount = replaceActiveAndUpsert(ss, 'Users', usersList, mapUserRow);
+      const reqCount = upsertRowsById(ss, 'AccessRequests', requestsList, mapAccessRequestRow);
+      const screensCount = replaceActiveAndUpsert(ss, 'SignageScreens', screensList, mapScreenRow);
+      const eventsCount = replaceActiveAndUpsert(ss, 'SignageEvents', eventsList, mapEventRow);
+      const metaCount = payload.meta
+        ? upsertRowsById(ss, 'DashboardMeta', [payload.meta], mapMetaRow)
+        : 0;
+
+      return jsonOut({
+        ok: true,
+        app: 'DASHBOARD',
+        spreadsheetName: ss.getName(),
+        syncedCounts: {
+          Users: usersCount,
+          AccessRequests: reqCount,
+          SignageScreens: screensCount,
+          SignageEvents: eventsCount,
+          DashboardMeta: metaCount
+        }
+      });
+    }
+
+    if (action === 'fetch_all' || action === 'pull_all') {
+      return jsonOut({
+        ok: true,
+        app: 'DASHBOARD',
+        spreadsheetName: ss.getName(),
+        payload: {
+          users: readRawJsonRows(ss, 'Users'),
+          accessRequests: readRawJsonRows(ss, 'AccessRequests'),
+          signageScreens: readRawJsonRows(ss, 'SignageScreens'),
+          signageEvents: readRawJsonRows(ss, 'SignageEvents')
+        }
+      });
+    }
+
+    return jsonOut({ ok: false, error: 'Action tidak dikenal: ' + action });
+  } catch (err) {
+    return jsonOut({ ok: false, error: err && err.message ? err.message : String(err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function jsonOut(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function ensureAllSheets(ss) {
+  const names = Object.keys(SHEET_SCHEMAS);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    const headers = SHEET_SCHEMAS[name];
+    let sheet = ss.getSheetByName(name);
+    if (!sheet) {
+      sheet = ss.insertSheet(name);
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+    } else if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+    }
+  }
+}
+
+function upsertRowsById(ss, sheetName, items, mapper) {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  const sheet = ss.getSheetByName(sheetName);
+  const cols = SHEET_SCHEMAS[sheetName].length;
+  const lastRow = sheet.getLastRow();
+  const rowIndexById = {};
+
+  if (lastRow > 1) {
+    const existingIds = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < existingIds.length; i++) {
+      const id = String(existingIds[i][0] || '').trim();
+      if (id) rowIndexById[id] = i + 2;
+    }
+  }
+
+  const toAppend = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item) continue;
+    const row = mapper(item);
+    const id = String(row[0] || '').trim();
+    if (!id) continue;
+    if (rowIndexById[id]) {
+      sheet.getRange(rowIndexById[id], 1, 1, cols).setValues([row]);
+    } else {
+      toAppend.push(row);
+    }
+  }
+
+  if (toAppend.length > 0) {
+    const start = sheet.getLastRow() + 1;
+    sheet.getRange(start, 1, toAppend.length, cols).setValues(toAppend);
+  }
+  return items.length;
+}
+
+/**
+ * Replaces snapshot sheet contents cleanly so deleted users/screens/events
+ * are not resurrected on restore, while preserving row 1 headers.
+ */
+function replaceActiveAndUpsert(ss, sheetName, items, mapper) {
+  const sheet = ss.getSheetByName(sheetName);
+  const headers = SHEET_SCHEMAS[sheetName];
+  const cols = headers.length;
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    sheet.getRange(2, 1, lastRow - 1, cols).clearContent();
+  }
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  const rows = [];
+  for (let i = 0; i < items.length; i++) {
+    if (items[i]) rows.push(mapper(items[i]));
+  }
+  if (rows.length > 0) {
+    sheet.getRange(2, 1, rows.length, cols).setValues(rows);
+  }
+  return rows.length;
+}
+
+function readRawJsonRows(ss, sheetName) {
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() <= 1) return [];
+  const cols = SHEET_SCHEMAS[sheetName].length;
+  const values = sheet.getRange(2, cols, sheet.getLastRow() - 1, 1).getValues();
+  const out = [];
+  for (let i = 0; i < values.length; i++) {
+    const raw = values[i][0];
+    if (!raw) continue;
+    try {
+      out.push(JSON.parse(String(raw)));
+    } catch (e) {}
+  }
+  return out;
+}
+
+function mapUserRow(item) {
+  const safeCopy = Object.assign({}, item);
+  delete safeCopy.passwordHash;
+  delete safeCopy.passwordSalt;
+  return [
+    safeCopy.id || '',
+    safeCopy.authType || (safeCopy.username ? 'staff' : 'google'),
+    safeCopy.username || '',
+    safeCopy.email || '',
+    safeCopy.contactEmail || '',
+    safeCopy.displayName || '',
+    safeCopy.department || '',
+    safeCopy.whatsappNumber || '',
+    safeCopy.isDepartmentAdmin ? 'YA' : 'TIDAK',
+    safeCopy.isActive ? 'AKTIF' : 'NONAKTIF',
+    safeCopy.isOwner ? 'OWNER' : '-',
+    Array.isArray(safeCopy.permissions) ? safeCopy.permissions.join(', ') : '',
+    safeCopy.lastLoginAt || '',
+    safeCopy.updatedAt || '',
+    JSON.stringify(safeCopy)
+  ];
+}
+
+function mapAccessRequestRow(item) {
+  const safeCopy = Object.assign({}, item);
+  delete safeCopy.passwordHash;
+  delete safeCopy.passwordSalt;
+  return [
+    safeCopy.id || '',
+    safeCopy.status || 'pending',
+    safeCopy.authType || 'staff',
+    safeCopy.username || '',
+    safeCopy.email || '',
+    safeCopy.contactEmail || '',
+    safeCopy.displayName || '',
+    safeCopy.department || '',
+    safeCopy.whatsappNumber || '',
+    safeCopy.createdAt || '',
+    safeCopy.reviewedAt || '',
+    safeCopy.reviewedBy || '',
+    safeCopy.rejectReason || '',
+    JSON.stringify(safeCopy)
+  ];
+}
+
+function mapScreenRow(item) {
+  return [
+    item.id || '',
+    item.slug || '',
+    item.propertyName || '',
+    item.location || '',
+    item.screenName || '',
+    item.orientation || 'landscape',
+    item.fitMode || 'cover',
+    item.isEnabled ? 'AKTIF' : 'NONAKTIF',
+    item.updatedAt || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapEventRow(item) {
+  return [
+    item.id || '',
+    item.title || '',
+    Array.isArray(item.screenIds) ? item.screenIds.join(', ') : '',
+    Number(item.durationSeconds || 8),
+    item.transitionType || 'fade',
+    item.startDate || '',
+    item.endDate || '',
+    item.isActive ? 'AKTIF' : 'NONAKTIF',
+    Array.isArray(item.mediaItems) ? item.mediaItems.length : 0,
+    item.updatedAt || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapMetaRow(meta) {
+  return [
+    meta.id || 'dashboard-meta-active',
+    meta.updatedAt || new Date().toISOString(),
+    Number(meta.totalUsers || 0),
+    Number(meta.pendingRequests || 0),
+    Number(meta.totalScreens || 0),
+    Number(meta.totalEvents || 0),
+    JSON.stringify(meta)
+  ];
+}
+`;
+}
+
+

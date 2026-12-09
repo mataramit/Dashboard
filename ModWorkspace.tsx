@@ -1,0 +1,3045 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Calendar,
+  Camera,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Download,
+  Edit3,
+  ExternalLink,
+  History as HistoryIcon,
+  Image as ImageIcon,
+  ListChecks,
+  Loader2,
+  Plus,
+  Printer,
+  QrCode,
+  RefreshCw,
+  Save,
+  Search,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  MOD_SECTIONS_TEMPLATE,
+  type ModQuestionTemplate,
+  type ModQuestionType,
+  type ModSectionTemplate,
+  type ModSubSectionTemplate,
+  type ModVerificationType,
+} from '../../data/modTemplate';
+import {
+  connectGoogleDriveWithPopup,
+  getInMemoryDriveAccessToken,
+  type AuthUserSession,
+} from '../../services/authClient';
+import { uploadModPhotoToGoogleDrive } from '../../services/googleDriveModService';
+import { GoogleDriveAuthExpiredError } from '../../services/googleDriveSignageService';
+import {
+  createModQuestion,
+  createModSection,
+  createModSubSection,
+  deleteModQuestion,
+  deleteModSection,
+  deleteModSubmission,
+  deleteModSubSection,
+  fetchModState,
+  moveModQuestion,
+  pullModSheets,
+  regenerateModTargetQr,
+  saveModSheetsConfig,
+  submitModSubSection,
+  syncModSheetsNow,
+  testModSheetsConnection,
+  updateModQuestion,
+  updateModSection,
+  updateModSubSection,
+  updateModTargetConfig,
+  type ModAnswerEntry,
+  type ModHistoryCategory,
+  type ModSnapshot,
+  type ModSubSectionSubmission,
+} from '../../services/modClient';
+import type { SupportedLocale } from '../../types/fleet';
+import { FeatureManualButton } from '../FeatureManualButton';
+import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
+import { ModReportPrintView } from './ModReportPrintView';
+import { ModVerificationModal } from './ModVerificationModal';
+
+interface ModWorkspaceProps {
+  user: AuthUserSession | null;
+  locale?: SupportedLocale;
+}
+
+type ModTabKey = 'checklist' | 'report' | 'history' | 'settings';
+type ChecklistFilter = 'all' | 'pending' | 'done';
+
+interface ActiveVerificationSession {
+  verificationToken: string;
+  verifiedAt: string;
+  detectedSummary: string;
+  method: ModVerificationType;
+}
+
+const HISTORY_LABELS: Record<ModHistoryCategory, string> = {
+  mod_submit: 'Submit MOD',
+  mod_target_update: 'Target Verifikasi',
+  mod_qr_regenerate: 'QR Acak',
+  mod_submission_delete: 'Hapus Data',
+  mod_template_update: 'Section & Pertanyaan',
+  sheets_sync: 'Spreadsheet',
+};
+
+const QUESTION_TYPE_LABELS: Record<ModQuestionType, string> = {
+  yes_no: 'Yes / No + Remark',
+  text: 'Teks / Isian',
+  photo: 'Upload Foto',
+};
+
+function formatDateTimeWita(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'Asia/Makassar',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
+export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
+  user,
+  locale = 'id',
+}) => {
+  const perms = user?.permissions ?? [];
+  const canManageSettings = perms.includes('mod-settings');
+  const canInspect = perms.includes('mod') || canManageSettings;
+
+  const [activeTab, setActiveTab] = useState<ModTabKey>('checklist');
+  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [snapshot, setSnapshot] = useState<ModSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+
+  // Checklist Navigation & State
+  const [activeSectionId, setActiveSectionId] = useState<string>(
+    MOD_SECTIONS_TEMPLATE[0]?.id || 'sec_project'
+  );
+  const [activeSubId, setActiveSubId] = useState<string>(
+    MOD_SECTIONS_TEMPLATE[0]?.subSections[0]?.id || 'sub_1'
+  );
+  const [checklistFilter, setChecklistFilter] = useState<ChecklistFilter>('all');
+  const [checklistSearch, setChecklistSearch] = useState('');
+
+  // Active 2-stage Verification state per subSectionId + 1x-per-section face pass
+  const [verifyModalSub, setVerifyModalSub] =
+    useState<ModSubSectionTemplate | null>(null);
+  const [faceVerifiedSections, setFaceVerifiedSections] = useState<
+    Record<string, string>
+  >({});
+  const [verifiedSessions, setVerifiedSessions] = useState<
+    Record<string, ActiveVerificationSession>
+  >({});
+
+  // Draft form answers keyed by subSectionId -> questionId -> ModAnswerEntry
+  const [draftAnswers, setDraftAnswers] = useState<
+    Record<string, Record<string, ModAnswerEntry>>
+  >({});
+  const [submittingSub, setSubmittingSub] = useState(false);
+  const [uploadingPhotoKey, setUploadingPhotoKey] = useState<string | null>(null);
+
+  // Admin Delete submission state
+  const [deleteTargetSubId, setDeleteTargetSubId] = useState<string | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deletingSubmission, setDeletingSubmission] = useState(false);
+
+  // History filters
+  const [historyFilter, setHistoryFilter] = useState<'all' | ModHistoryCategory>(
+    'all'
+  );
+  const [historySearch, setHistorySearch] = useState('');
+
+  // Admin MOD Settings (Targets & QR)
+  const [settingsSectionFilter, setSettingsSectionFilter] = useState<string>('all');
+  const [settingsSearch, setSettingsSearch] = useState('');
+  const [editingTargetSubId, setEditingTargetSubId] = useState<string>('sub_1');
+  const [editVerifType, setEditVerifType] =
+    useState<ModVerificationType>('photo');
+  const [editTargetLabel, setEditTargetLabel] = useState('');
+  const [editTargetDesc, setEditTargetDesc] = useState('');
+  const [editExpectedCode, setEditExpectedCode] = useState('');
+  const [editRefUrl, setEditRefUrl] = useState('');
+  const [editRefId, setEditRefId] = useState('');
+  const [editRefName, setEditRefName] = useState('');
+  const [clearRefImage, setClearRefImage] = useState(false);
+  const [savingTarget, setSavingTarget] = useState(false);
+  const [uploadingRefPhoto, setUploadingRefPhoto] = useState(false);
+  const [qrPreviewDataUrl, setQrPreviewDataUrl] = useState<string | null>(null);
+  const [regeneratingQr, setRegeneratingQr] = useState(false);
+
+  // Admin MOD Template Editor (Sections, Sub-Sections, Questions)
+  const [tmplSectionId, setTmplSectionId] = useState<string>(
+    MOD_SECTIONS_TEMPLATE[0]?.id || 'sec_project'
+  );
+  const [tmplSubId, setTmplSubId] = useState<string>(
+    MOD_SECTIONS_TEMPLATE[0]?.subSections[0]?.id || 'sub_1'
+  );
+  const [showAddSection, setShowAddSection] = useState(false);
+  const [newSectionTitle, setNewSectionTitle] = useState('');
+  const [editSectionTitle, setEditSectionTitle] = useState('');
+  const [showDeleteSection, setShowDeleteSection] = useState(false);
+  const [deleteSectionReason, setDeleteSectionReason] = useState('');
+
+  const [showAddSubSection, setShowAddSubSection] = useState(false);
+  const [newSubNo, setNewSubNo] = useState('');
+  const [newSubTitle, setNewSubTitle] = useState('');
+  const [newSubInstruction, setNewSubInstruction] = useState('');
+  const [newSubFirstQLabel, setNewSubFirstQLabel] = useState('');
+  const [newSubFirstQType, setNewSubFirstQType] =
+    useState<ModQuestionType>('yes_no');
+  const [newSubFirstQRequired, setNewSubFirstQRequired] = useState(true);
+
+  const [editSubNo, setEditSubNo] = useState('');
+  const [editSubSectionId, setEditSubSectionId] = useState('');
+  const [editSubTitle, setEditSubTitle] = useState('');
+  const [editSubInstruction, setEditSubInstruction] = useState('');
+  const [showDeleteSubSection, setShowDeleteSubSection] = useState(false);
+  const [deleteSubSectionReason, setDeleteSubSectionReason] = useState('');
+
+  const [newQLabel, setNewQLabel] = useState('');
+  const [newQType, setNewQType] = useState<ModQuestionType>('yes_no');
+  const [newQMaxMb, setNewQMaxMb] = useState('10');
+  const [newQRequired, setNewQRequired] = useState(true);
+  const [editingQId, setEditingQId] = useState<string | null>(null);
+  const [editQLabel, setEditQLabel] = useState('');
+  const [editQType, setEditQType] = useState<ModQuestionType>('yes_no');
+  const [editQMaxMb, setEditQMaxMb] = useState('10');
+  const [editQRequired, setEditQRequired] = useState(false);
+  const [deletingQId, setDeletingQId] = useState<string | null>(null);
+  const [deleteQReason, setDeleteQReason] = useState('');
+  const [busyTemplateAction, setBusyTemplateAction] = useState(false);
+
+  // Spreadsheet Sync state
+  const [sheetsEnabled, setSheetsEnabled] = useState(false);
+  const [sheetsUrl, setSheetsUrl] = useState('');
+  const [sheetsSecretInput, setSheetsSecretInput] = useState('');
+  const [sheetsClearSecret, setSheetsClearSecret] = useState(false);
+  const [savingSheets, setSavingSheets] = useState(false);
+  const [testingSheets, setTestingSheets] = useState(false);
+  const [syncingSheets, setSyncingSheets] = useState(false);
+  const [pullingSheets, setPullingSheets] = useState(false);
+
+  const selectedDateRef = useRef<string>('');
+  selectedDateRef.current = selectedDate;
+
+  const hydrateSheetsForm = useCallback((snap: ModSnapshot) => {
+    if (snap.sheetsSync) {
+      setSheetsEnabled(snap.sheetsSync.enabled);
+      setSheetsUrl(snap.sheetsSync.scriptUrl || '');
+      setSheetsSecretInput('');
+      setSheetsClearSecret(false);
+    }
+  }, []);
+
+  const loadState = useCallback(
+    async (dateOverride?: string, silent = false) => {
+      if (!canInspect) {
+        setLoading(false);
+        return;
+      }
+      if (!silent) setLoading(true);
+      setErrorMsg(null);
+      try {
+        const targetDate = dateOverride ?? (selectedDateRef.current || undefined);
+        const snap = await fetchModState(targetDate);
+        setSnapshot(snap);
+        if (!selectedDateRef.current) {
+          setSelectedDate(snap.selectedDate);
+        }
+        hydrateSheetsForm(snap);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Gagal memuat data MOD Report.'
+        );
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [canInspect, hydrateSheetsForm]
+  );
+
+  useEffect(() => {
+    void loadState();
+  }, [loadState]);
+
+  const handleDateChange = async (nextDate: string) => {
+    setSelectedDate(nextDate);
+    setDeleteTargetSubId(null);
+    setDeleteReason('');
+    await loadState(nextDate);
+  };
+
+  // Submissions map for selected date
+  const submissionMap = useMemo(() => {
+    const map = new Map<string, ModSubSectionSubmission>();
+    if (!snapshot) return map;
+    for (const s of snapshot.reportSubmissions) {
+      map.set(s.subSectionId, s);
+    }
+    return map;
+  }, [snapshot]);
+
+  const sections: ModSectionTemplate[] = useMemo(
+    () =>
+      snapshot?.sections && snapshot.sections.length > 0
+        ? snapshot.sections
+        : MOD_SECTIONS_TEMPLATE,
+    [snapshot?.sections]
+  );
+
+  const subSectionMap = useMemo(() => {
+    const map = new Map<string, ModSubSectionTemplate>();
+    for (const sec of sections) {
+      for (const sub of sec.subSections) {
+        map.set(sub.id, sub);
+      }
+    }
+    return map;
+  }, [sections]);
+
+  useEffect(() => {
+    if (!canManageSettings && (activeTab === 'history' || activeTab === 'settings')) {
+      setActiveTab('checklist');
+    }
+  }, [activeTab, canManageSettings]);
+
+  // Keep selections valid when dynamic sections/sub-sections change
+  useEffect(() => {
+    const firstSec = sections[0];
+    if (!firstSec) return;
+    if (!sections.some((s) => s.id === activeSectionId)) {
+      setActiveSectionId(firstSec.id);
+    }
+    if (!subSectionMap.has(activeSubId)) {
+      const fallbackSub =
+        sections.find((s) => s.id === activeSectionId)?.subSections[0] ||
+        sections.flatMap((s) => s.subSections)[0];
+      if (fallbackSub) {
+        setActiveSubId(fallbackSub.id);
+      }
+    }
+    if (!sections.some((s) => s.id === tmplSectionId)) {
+      setTmplSectionId(firstSec.id);
+    }
+    if (!subSectionMap.has(tmplSubId)) {
+      const sec = sections.find((s) => s.id === tmplSectionId) || firstSec;
+      const fallbackSub =
+        sec.subSections[0] || sections.flatMap((s) => s.subSections)[0];
+      if (fallbackSub) {
+        setTmplSubId(fallbackSub.id);
+      }
+    }
+    if (!subSectionMap.has(editingTargetSubId)) {
+      const fallbackSub = sections.flatMap((s) => s.subSections)[0];
+      if (fallbackSub) {
+        setEditingTargetSubId(fallbackSub.id);
+      }
+    }
+  }, [activeSectionId, activeSubId, editingTargetSubId, sections, subSectionMap, tmplSectionId, tmplSubId]);
+
+  const totalSubSections = useMemo(
+    () => sections.reduce((sum, s) => sum + s.subSections.length, 0),
+    [sections]
+  );
+  const doneSubCount = useMemo(() => {
+    let count = 0;
+    for (const key of submissionMap.keys()) {
+      if (subSectionMap.has(key)) count += 1;
+    }
+    return count;
+  }, [subSectionMap, submissionMap]);
+  const doneSectionsCount = useMemo(() => {
+    let count = 0;
+    for (const sec of sections) {
+      if (
+        sec.subSections.length > 0 &&
+        sec.subSections.every((sub) => submissionMap.has(sub.id))
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [sections, submissionMap]);
+
+  const activeSection = useMemo(
+    () => sections.find((s) => s.id === activeSectionId) || sections[0],
+    [activeSectionId, sections]
+  );
+
+  const filteredSections = useMemo(() => {
+    const q = checklistSearch.trim().toLowerCase();
+    return sections.filter((sec) => {
+      if (!q && checklistFilter === 'all') return true;
+      const subMatches = sec.subSections.filter((sub) => {
+        const isDone = submissionMap.has(sub.id);
+        if (checklistFilter === 'done' && !isDone) return false;
+        if (checklistFilter === 'pending' && isDone) return false;
+        if (!q) return true;
+        return (
+          sec.title.toLowerCase().includes(q) ||
+          sub.title.toLowerCase().includes(q) ||
+          String(sub.no).includes(q)
+        );
+      });
+      return subMatches.length > 0 || (Boolean(q) && sec.title.toLowerCase().includes(q));
+    });
+  }, [checklistFilter, checklistSearch, sections, submissionMap]);
+
+  const activeSubSection = useMemo(
+    () =>
+      subSectionMap.get(activeSubId) ||
+      activeSection?.subSections[0] ||
+      sections.flatMap((s) => s.subSections)[0],
+    [activeSection, activeSubId, sections, subSectionMap]
+  );
+
+  // Ensure whenever user clicks a sub-section we initialize draft answers from existing submission (if any)
+  useEffect(() => {
+    if (!activeSubSection) return;
+    const subId = activeSubSection.id;
+    const existing = submissionMap.get(subId);
+    setDraftAnswers((prev) => {
+      if (prev[subId]) return prev;
+      if (existing) {
+        return { ...prev, [subId]: { ...existing.answers } };
+      }
+      return { ...prev, [subId]: {} };
+    });
+  }, [activeSubSection, submissionMap]);
+
+  // Populate settings editor whenever editingTargetSubId or snapshot changes
+  useEffect(() => {
+    if (!snapshot?.targets) return;
+    const t = snapshot.targets[editingTargetSubId];
+    if (!t) return;
+    setEditVerifType(t.verificationType);
+    setEditTargetLabel(t.targetLabel);
+    setEditTargetDesc(t.targetDescription);
+    setEditExpectedCode(t.expectedCode || '');
+    setEditRefUrl(t.referenceImageUrl || '');
+    setEditRefId(t.referenceImageFileId || '');
+    setEditRefName(t.referenceImageFileName || '');
+    setClearRefImage(false);
+  }, [editingTargetSubId, snapshot]);
+
+  // Render QR code preview for Admin when editing QR target
+  useEffect(() => {
+    let alive = true;
+    const token = snapshot?.targets?.[editingTargetSubId]?.qrToken;
+    if (editVerifType === 'qr' && token) {
+      QRCode.toDataURL(token, {
+        width: 300,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+      })
+        .then((url) => {
+          if (alive) setQrPreviewDataUrl(url);
+        })
+        .catch(() => {
+          if (alive) setQrPreviewDataUrl(null);
+        });
+    } else {
+      setQrPreviewDataUrl(null);
+    }
+    return () => {
+      alive = false;
+    };
+  }, [editVerifType, editingTargetSubId, snapshot]);
+
+  // Hydrate Template Section/Sub-Section editor forms when selection changes
+  const tmplSection = useMemo(
+    () => sections.find((s) => s.id === tmplSectionId) || sections[0],
+    [sections, tmplSectionId]
+  );
+  const tmplSub = useMemo(
+    () =>
+      subSectionMap.get(tmplSubId) ||
+      tmplSection?.subSections[0] ||
+      sections.flatMap((s) => s.subSections)[0] ||
+      null,
+    [sections, subSectionMap, tmplSection, tmplSubId]
+  );
+
+  useEffect(() => {
+    if (tmplSection) {
+      setEditSectionTitle(tmplSection.title);
+      setShowDeleteSection(false);
+      setDeleteSectionReason('');
+    }
+  }, [tmplSection]);
+
+  useEffect(() => {
+    if (tmplSub) {
+      setEditSubNo(String(tmplSub.no));
+      setEditSubSectionId(tmplSub.sectionId);
+      setEditSubTitle(tmplSub.title);
+      setEditSubInstruction(tmplSub.instruction || '');
+      setShowDeleteSubSection(false);
+      setDeleteSubSectionReason('');
+      setEditingQId(null);
+      setDeletingQId(null);
+      setDeleteQReason('');
+    }
+  }, [tmplSub]);
+
+  const getValidDriveToken = useCallback(async (): Promise<string> => {
+    const existing = getInMemoryDriveAccessToken();
+    if (existing) return existing;
+    return connectGoogleDriveWithPopup();
+  }, []);
+
+  const updateAnswerField = (
+    subId: string,
+    qId: string,
+    patch: Partial<ModAnswerEntry>
+  ) => {
+    setDraftAnswers((prev) => {
+      const subDraft = prev[subId] || {};
+      const current = subDraft[qId] || {};
+      return {
+        ...prev,
+        [subId]: {
+          ...subDraft,
+          [qId]: { ...current, ...patch },
+        },
+      };
+    });
+  };
+
+  const handleUploadInspectionPhoto = async (
+    sub: ModSubSectionTemplate,
+    qId: string,
+    file: File,
+    maxSizeMb = 10
+  ) => {
+    if (file.size > maxSizeMb * 1024 * 1024) {
+      setErrorMsg(`Ukuran foto lampiran maksimal ${maxSizeMb} MB sesuai standar MOD.`);
+      return;
+    }
+    const busyKey = `${sub.id}:${qId}`;
+    setUploadingPhotoKey(busyKey);
+    setErrorMsg(null);
+    try {
+      let token = await getValidDriveToken();
+      let result;
+      try {
+        result = await uploadModPhotoToGoogleDrive(file, token, {
+          prefix: `MOD-No${sub.no}`,
+        });
+      } catch (err) {
+        if (err instanceof GoogleDriveAuthExpiredError) {
+          token = await connectGoogleDriveWithPopup();
+          result = await uploadModPhotoToGoogleDrive(file, token, {
+            prefix: `MOD-No${sub.no}`,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      updateAnswerField(sub.id, qId, {
+        photoUrl: result.previewUrl,
+        photoFileName: result.fileName,
+        photoDriveFileId: result.fileId,
+      });
+      setNoticeMsg(`Foto "${result.fileName}" berhasil diunggah ke Google Drive.`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengunggah foto MOD ke Google Drive.'
+      );
+    } finally {
+      setUploadingPhotoKey(null);
+    }
+  };
+
+  const handleUploadTargetRefPhoto = async (file: File) => {
+    if (file.size > 10 * 1024 * 1024) {
+      setErrorMsg('Ukuran foto acuan maksimal 10 MB.');
+      return;
+    }
+    setUploadingRefPhoto(true);
+    setErrorMsg(null);
+    try {
+      let token = await getValidDriveToken();
+      let result;
+      try {
+        result = await uploadModPhotoToGoogleDrive(file, token, {
+          prefix: `REF-${editingTargetSubId}`,
+        });
+      } catch (err) {
+        if (err instanceof GoogleDriveAuthExpiredError) {
+          token = await connectGoogleDriveWithPopup();
+          result = await uploadModPhotoToGoogleDrive(file, token, {
+            prefix: `REF-${editingTargetSubId}`,
+          });
+        } else {
+          throw err;
+        }
+      }
+      setEditRefUrl(result.previewUrl);
+      setEditRefId(result.fileId);
+      setEditRefName(result.fileName);
+      setClearRefImage(false);
+      setNoticeMsg(
+        'Foto contoh target terunggah. Klik "Simpan Target Sub-Section" untuk menerapkan.'
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengunggah foto contoh acuan.'
+      );
+    } finally {
+      setUploadingRefPhoto(false);
+    }
+  };
+
+  const handleSubmitSubSection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSubSection || !snapshot) return;
+    const subId = activeSubSection.id;
+    const verification = verifiedSessions[subId];
+    if (!verification) {
+      setErrorMsg('Silakan selesaikan verifikasi kamera 2 tahap terlebih dahulu.');
+      return;
+    }
+
+    const answers = draftAnswers[subId] || {};
+    for (const q of activeSubSection.questions) {
+      if (!q.required) continue;
+      const entry = answers[q.id] || {};
+      if (q.type === 'yes_no' && entry.yesNo !== 'yes' && entry.yesNo !== 'no') {
+        setErrorMsg(`Pertanyaan wajib "${q.label}" belum dijawab (Yes/No).`);
+        return;
+      }
+      if (q.type === 'text' && !entry.textValue?.trim()) {
+        setErrorMsg(`Pertanyaan wajib "${q.label}" belum diisi.`);
+        return;
+      }
+      if (q.type === 'photo' && !entry.photoUrl?.trim()) {
+        setErrorMsg(`Foto wajib "${q.label}" belum diunggah.`);
+        return;
+      }
+    }
+
+    setSubmittingSub(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const res = await submitModSubSection(subId, {
+        reportDate: selectedDate || snapshot.selectedDate,
+        verificationToken: verification.verificationToken,
+        answers,
+      });
+      setSnapshot(res.state);
+      // Clear consumed verification token for this sub-section
+      setVerifiedSessions((prev) => {
+        const next = { ...prev };
+        delete next[subId];
+        return next;
+      });
+      setNoticeMsg(
+        `Sub-Section No. ${activeSubSection.no} (${activeSubSection.title}) berhasil disubmit pada ${res.submission.submittedTimeWita} dan ditandai Done!`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan inspeksi sub-section MOD.'
+      );
+    } finally {
+      setSubmittingSub(false);
+    }
+  };
+
+  const handleDeleteSubmission = async () => {
+    if (!deleteTargetSubId || !snapshot) return;
+    const existing = submissionMap.get(deleteTargetSubId);
+    if (!existing) return;
+    if (!deleteReason.trim()) {
+      setErrorMsg('Alasan penghapusan data wajib diisi.');
+      return;
+    }
+    setDeletingSubmission(true);
+    setErrorMsg(null);
+    try {
+      const res = await deleteModSubmission(
+        existing.id,
+        deleteReason.trim(),
+        selectedDate || snapshot.selectedDate
+      );
+      setSnapshot(res.state);
+      setDeleteTargetSubId(null);
+      setDeleteReason('');
+      setNoticeMsg(`Data MOD No. ${existing.subNo} berhasil dihapus dengan alasan tercatat di History.`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal menghapus data MOD.'
+      );
+    } finally {
+      setDeletingSubmission(false);
+    }
+  };
+
+  const handleSaveTarget = async () => {
+    setSavingTarget(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const res = await updateModTargetConfig(editingTargetSubId, {
+        verificationType: editVerifType,
+        targetLabel: editTargetLabel.trim(),
+        targetDescription: editTargetDesc.trim(),
+        expectedCode: editExpectedCode.trim(),
+        referenceImageUrl: clearRefImage ? '' : editRefUrl,
+        referenceImageFileId: clearRefImage ? '' : editRefId,
+        referenceImageFileName: clearRefImage ? '' : editRefName,
+        clearReferenceImage: clearRefImage,
+      });
+      setSnapshot(res.state);
+      setNoticeMsg(
+        `Target verifikasi No. ${res.target.subNo} berhasil disimpan.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan target verifikasi MOD.'
+      );
+    } finally {
+      setSavingTarget(false);
+    }
+  };
+
+  const handleRegenerateQr = async () => {
+    setRegeneratingQr(true);
+    setErrorMsg(null);
+    try {
+      const res = await regenerateModTargetQr(editingTargetSubId);
+      setSnapshot(res.state);
+      setEditVerifType('qr');
+      setNoticeMsg(
+        `QR Code acak baru untuk No. ${res.target.subNo} berhasil dibuat (v${res.target.qrVersion}).`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal membuat QR Code acak.'
+      );
+    } finally {
+      setRegeneratingQr(false);
+    }
+  };
+
+  const handleSaveSheetsConfig = async () => {
+    setSavingSheets(true);
+    setErrorMsg(null);
+    try {
+      const res = await saveModSheetsConfig({
+        enabled: sheetsEnabled,
+        scriptUrl: sheetsUrl.trim(),
+        scriptSecret: sheetsSecretInput.trim() || undefined,
+        clearSecret: sheetsClearSecret,
+      });
+      setSnapshot(res.state);
+      hydrateSheetsForm(res.state);
+      setNoticeMsg('Konfigurasi Google Spreadsheet MOD berhasil disimpan.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan konfigurasi Spreadsheet MOD.'
+      );
+    } finally {
+      setSavingSheets(false);
+    }
+  };
+
+  const handleTestSheets = async () => {
+    setTestingSheets(true);
+    setErrorMsg(null);
+    try {
+      const res = await testModSheetsConnection({
+        scriptUrl: sheetsUrl.trim(),
+        scriptSecret: sheetsSecretInput.trim() || undefined,
+      });
+      setSnapshot(res.state);
+      setNoticeMsg(res.message);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menguji koneksi Spreadsheet MOD.'
+      );
+    } finally {
+      setTestingSheets(false);
+    }
+  };
+
+  const handleSyncSheets = async () => {
+    setSyncingSheets(true);
+    setErrorMsg(null);
+    try {
+      const res = await syncModSheetsNow();
+      setSnapshot(res.state);
+      setNoticeMsg(res.message);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal sinkronisasi ke Spreadsheet MOD.'
+      );
+    } finally {
+      setSyncingSheets(false);
+    }
+  };
+
+  const handlePullSheets = async () => {
+    setPullingSheets(true);
+    setErrorMsg(null);
+    try {
+      const res = await pullModSheets();
+      setSnapshot(res.state);
+      setNoticeMsg(res.message);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memulihkan data dari Spreadsheet MOD.'
+      );
+    } finally {
+      setPullingSheets(false);
+    }
+  };
+
+  // Admin Template CRUD Handlers
+  const handleCreateSection = async () => {
+    if (!newSectionTitle.trim()) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await createModSection(newSectionTitle.trim());
+      setSnapshot(res.state);
+      setTmplSectionId(res.section.id);
+      setNewSectionTitle('');
+      setShowAddSection(false);
+      setNoticeMsg(`Section "${res.section.title}" berhasil ditambahkan.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menambah Section.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleSaveSection = async (direction?: 'up' | 'down') => {
+    if (!tmplSection) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await updateModSection(tmplSection.id, {
+        ...(direction ? { direction } : { title: editSectionTitle.trim() }),
+      });
+      setSnapshot(res.state);
+      setNoticeMsg(`Section "${res.section.title}" berhasil diperbarui.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui Section.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleDeleteSection = async () => {
+    if (!tmplSection || !deleteSectionReason.trim()) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await deleteModSection(tmplSection.id, deleteSectionReason.trim());
+      setSnapshot(res.state);
+      setShowDeleteSection(false);
+      setDeleteSectionReason('');
+      const nextFirst = res.state.sections[0];
+      if (nextFirst) {
+        setTmplSectionId(nextFirst.id);
+        if (nextFirst.subSections[0]) {
+          setTmplSubId(nextFirst.subSections[0].id);
+          setEditingTargetSubId(nextFirst.subSections[0].id);
+        }
+      }
+      setNoticeMsg(`Section "${tmplSection.title}" berhasil dihapus.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus Section.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleCreateSubSection = async () => {
+    if (!tmplSection || !newSubTitle.trim()) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await createModSubSection(tmplSection.id, {
+        no: newSubNo.trim() ? Number(newSubNo) : undefined,
+        title: newSubTitle.trim(),
+        instruction: newSubInstruction.trim(),
+        initialQuestionLabel: newSubFirstQLabel.trim() || undefined,
+        initialQuestionType: newSubFirstQType,
+        initialQuestionRequired: newSubFirstQRequired,
+      });
+      setSnapshot(res.state);
+      setTmplSubId(res.subSection.id);
+      setEditingTargetSubId(res.subSection.id);
+      setNewSubNo('');
+      setNewSubTitle('');
+      setNewSubInstruction('');
+      setNewSubFirstQLabel('');
+      setNewSubFirstQType('yes_no');
+      setNewSubFirstQRequired(true);
+      setShowAddSubSection(false);
+      setNoticeMsg(
+        `Sub-Section No. ${res.subSection.no} (${res.subSection.title}) berhasil ditambahkan.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menambah Sub-Section.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleSaveSubSection = async () => {
+    if (!tmplSub || !editSubTitle.trim()) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await updateModSubSection(tmplSub.id, {
+        sectionId: editSubSectionId,
+        no: editSubNo.trim() ? Number(editSubNo) : undefined,
+        title: editSubTitle.trim(),
+        instruction: editSubInstruction.trim(),
+      });
+      setSnapshot(res.state);
+      setTmplSectionId(res.subSection.sectionId);
+      setNoticeMsg(`Sub-Section No. ${res.subSection.no} berhasil disimpan.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui Sub-Section.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleDeleteSubSection = async () => {
+    if (!tmplSub || !deleteSubSectionReason.trim()) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await deleteModSubSection(tmplSub.id, deleteSubSectionReason.trim());
+      setSnapshot(res.state);
+      setShowDeleteSubSection(false);
+      setDeleteSubSectionReason('');
+      const fallback =
+        res.state.sections.find((s) => s.id === tmplSectionId)?.subSections[0] ||
+        res.state.sections.flatMap((s) => s.subSections)[0];
+      if (fallback) {
+        setTmplSubId(fallback.id);
+        setEditingTargetSubId(fallback.id);
+      }
+      setNoticeMsg(`Sub-Section No. ${tmplSub.no} berhasil dihapus.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus Sub-Section.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleCreateQuestion = async () => {
+    if (!tmplSub || !newQLabel.trim()) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await createModQuestion(tmplSub.id, {
+        label: newQLabel.trim(),
+        type: newQType,
+        maxSizeMb: newQType === 'photo' ? Number(newQMaxMb) || 10 : undefined,
+        required: newQRequired,
+      });
+      setSnapshot(res.state);
+      setNewQLabel('');
+      setNoticeMsg(`Pertanyaan baru ditambahkan ke Sub-Section No. ${tmplSub.no}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menambah pertanyaan.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleSaveQuestion = async (questionId: string) => {
+    if (!tmplSub || !editQLabel.trim()) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await updateModQuestion(tmplSub.id, questionId, {
+        label: editQLabel.trim(),
+        type: editQType,
+        maxSizeMb: editQType === 'photo' ? Number(editQMaxMb) || 10 : undefined,
+        required: editQRequired,
+      });
+      setSnapshot(res.state);
+      setEditingQId(null);
+      setNoticeMsg('Pertanyaan checklist MOD berhasil diperbarui.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui pertanyaan.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleToggleQuestionRequired = async (q: ModQuestionTemplate) => {
+    if (!tmplSub) return;
+    const nextRequired = !q.required;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await updateModQuestion(tmplSub.id, q.id, {
+        required: nextRequired,
+      });
+      setSnapshot(res.state);
+      setNoticeMsg(
+        `Status pertanyaan "${q.label}" diubah menjadi ${nextRequired ? 'Wajib' : 'Opsional'}.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengubah status pertanyaan.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleMoveQuestion = async (questionId: string, direction: 'up' | 'down') => {
+    if (!tmplSub) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await moveModQuestion(tmplSub.id, questionId, direction);
+      setSnapshot(res.state);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menggeser pertanyaan.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const handleDeleteQuestion = async (questionId: string) => {
+    if (!tmplSub) return;
+    setBusyTemplateAction(true);
+    setErrorMsg(null);
+    try {
+      const res = await deleteModQuestion(
+        tmplSub.id,
+        questionId,
+        deleteQReason.trim() || undefined
+      );
+      setSnapshot(res.state);
+      setDeletingQId(null);
+      setDeleteQReason('');
+      setNoticeMsg('Pertanyaan checklist MOD berhasil dihapus.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus pertanyaan.');
+    } finally {
+      setBusyTemplateAction(false);
+    }
+  };
+
+  const filteredHistory = useMemo(() => {
+    const items = snapshot?.history || [];
+    const q = historySearch.trim().toLowerCase();
+    return items.filter((item) => {
+      if (historyFilter !== 'all' && item.category !== historyFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.action.toLowerCase().includes(q) ||
+        item.summary.toLowerCase().includes(q) ||
+        item.actorName.toLowerCase().includes(q) ||
+        (item.reason || '').toLowerCase().includes(q)
+      );
+    });
+  }, [historyFilter, historySearch, snapshot?.history]);
+
+  const filteredSettingsSubs = useMemo(() => {
+    const q = settingsSearch.trim().toLowerCase();
+    const list: Array<{ secTitle: string; sub: ModSubSectionTemplate }> = [];
+    for (const sec of sections) {
+      if (settingsSectionFilter !== 'all' && sec.id !== settingsSectionFilter) {
+        continue;
+      }
+      for (const sub of sec.subSections) {
+        if (
+          q &&
+          !sub.title.toLowerCase().includes(q) &&
+          !sec.title.toLowerCase().includes(q) &&
+          !String(sub.no).includes(q)
+        ) {
+          continue;
+        }
+        list.push({ secTitle: sec.title, sub });
+      }
+    }
+    return list;
+  }, [sections, settingsSearch, settingsSectionFilter]);
+
+  const currentUserKey = useMemo(() => {
+    if (!user) return '';
+    return user.authType === 'staff' && user.username
+      ? `staff:${user.username}`
+      : `google:${user.email}`;
+  }, [user]);
+
+  const effectiveReportDate =
+    selectedDate || snapshot?.selectedDate || snapshot?.todayDate || '';
+
+  const isSectionFaceVerified = useCallback(
+    (sectionId: string): boolean => {
+      const memKey = `${effectiveReportDate}__${sectionId}`;
+      if (faceVerifiedSections[memKey]) return true;
+      if (!snapshot || !currentUserKey) return false;
+      return snapshot.reportSubmissions.some(
+        (s) => s.sectionId === sectionId && s.staffKey === currentUserKey
+      );
+    },
+    [currentUserKey, effectiveReportDate, faceVerifiedSections, snapshot]
+  );
+
+  if (!user || !canInspect) {
+    return (
+      <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-6 text-center space-y-2">
+        <ShieldCheck className="w-8 h-8 text-[#E7C675] mx-auto" />
+        <h2 className="font-display text-base font-bold text-white">
+          Akses Menu MOD Terbatas
+        </h2>
+        <p className="text-xs text-slate-300 max-w-md mx-auto">
+          Login dengan akun berizin MOD untuk membuka menu ini.
+        </p>
+      </div>
+    );
+  }
+
+  const activeTarget = snapshot?.targets?.[activeSubSection.id] ?? null;
+  const activeSubmission = submissionMap.get(activeSubSection.id) ?? null;
+  const activeVerified = verifiedSessions[activeSubSection.id] ?? null;
+  const currentSubDraft = draftAnswers[activeSubSection.id] || {};
+  const editingSubTpl = subSectionMap.get(editingTargetSubId);
+  const editingTarget = snapshot?.targets?.[editingTargetSubId] ?? null;
+
+  return (
+    <div className="space-y-5">
+      {/* Header Card */}
+      <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <ClipboardCheck className="w-5 h-5 text-[#E7C675]" />
+            <h1 className="font-display text-lg sm:text-xl font-bold text-white">
+              MOD Report
+            </h1>
+            <FeatureManualButton feature="mod" locale={locale} />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-3 py-2">
+              <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                Staff Login
+              </p>
+              <p className="font-bold text-white truncate max-w-[180px]">
+                {user.name}
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-3 py-2 tabular-nums">
+              <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                Progres MOD
+              </p>
+              <p className="font-bold text-[#E7C675]">
+                {doneSubCount}/{totalSubSections} Sub · {doneSectionsCount}/{sections.length} Section Done
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadState(selectedDate || undefined)}
+              disabled={loading}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <span>Muat Ulang</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation Sub-Tabs */}
+        <div className="mt-4 pt-3 border-t border-[#1E3A63] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('checklist')}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'checklist'
+                  ? 'bg-[#D4A853] text-[#081428]'
+                  : 'bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+              }`}
+            >
+              <ClipboardCheck className="w-4 h-4" />
+              <span>Inspeksi MOD</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('report')}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'report'
+                  ? 'bg-[#D4A853] text-[#081428]'
+                  : 'bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+              }`}
+            >
+              <Printer className="w-4 h-4" />
+              <span>MOD Report & PDF</span>
+            </button>
+
+            {canManageSettings && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  activeTab === 'history'
+                    ? 'bg-[#D4A853] text-[#081428]'
+                    : 'bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+                }`}
+              >
+                <HistoryIcon className="w-4 h-4" />
+                <span>History ({snapshot?.history.length || 0})</span>
+              </button>
+            )}
+
+            {canManageSettings && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  activeTab === 'settings'
+                    ? 'bg-[#D4A853] text-[#081428]'
+                    : 'bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+                <span>Pengaturan MOD</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            <Calendar className="w-4 h-4 text-[#E7C675]" />
+            <label htmlFor="mod-report-date" className="text-slate-300 font-semibold">
+              Tanggal MOD:
+            </label>
+            <input
+              id="mod-report-date"
+              type="date"
+              value={selectedDate || snapshot?.todayDate || ''}
+              onChange={(e) => void handleDateChange(e.target.value)}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-white font-mono text-xs"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Feedback Alerts */}
+      {errorMsg && (
+        <div className="print:hidden rounded-xl border border-red-400/40 bg-red-500/15 px-4 py-3 text-xs text-red-200 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="text-red-200 hover:text-white font-bold cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {noticeMsg && (
+        <div className="print:hidden rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-3 text-xs text-emerald-100 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+            <span>{noticeMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNoticeMsg(null)}
+            className="text-emerald-200 hover:text-white font-bold cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {loading && !snapshot ? (
+        <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-12 text-center">
+          <Loader2 className="w-7 h-7 animate-spin text-[#E7C675] mx-auto" />
+          <p className="text-xs text-slate-300 mt-2">Memuat daftar inspeksi MOD...</p>
+        </div>
+      ) : null}
+
+      {/* ==================================================================== */}
+      {/* TAB 1: INSPEKSI MOD (18 SECTION -> 54 SUB-SECTION -> VERIFIKASI)     */}
+      {/* ==================================================================== */}
+      {snapshot && activeTab === 'checklist' && (
+        <div className="print:hidden grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Sidebar: 18 Sections & Sub-Sections */}
+          <aside className="lg:col-span-4 bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 space-y-3">
+            <div className="space-y-2">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={checklistSearch}
+                  onChange={(e) => setChecklistSearch(e.target.value)}
+                  placeholder="Cari section / area (mis. Ballroom, Lobby, 3rd Floor)..."
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white placeholder:text-slate-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ['all', `Semua (${totalSubSections})`],
+                    ['pending', `Belum (${totalSubSections - doneSubCount})`],
+                    ['done', `Done (${doneSubCount})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setChecklistFilter(key)}
+                    className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                      checklistFilter === key
+                        ? 'bg-[#D4A853] text-[#081428]'
+                        : 'bg-[#0B1B36] text-slate-300 border border-[#254578] hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Section List: 5 rows visible + scroll */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-slate-400">
+                Section ({filteredSections.length}/{sections.length})
+              </p>
+              <div className="h-[264px] overflow-y-auto space-y-1.5 pr-1">
+                {filteredSections.map((sec) => {
+                  const secDoneCount = sec.subSections.filter((s) =>
+                    submissionMap.has(s.id)
+                  ).length;
+                  const secAllDone =
+                    sec.subSections.length > 0 &&
+                    secDoneCount === sec.subSections.length;
+                  const isSelectedSec = sec.id === activeSection.id;
+
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveSectionId(sec.id);
+                        if (
+                          !sec.subSections.some((s) => s.id === activeSubId) &&
+                          sec.subSections[0]
+                        ) {
+                          setActiveSubId(sec.subSections[0].id);
+                        }
+                      }}
+                      className={`w-full min-h-[48px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                        isSelectedSec
+                          ? 'border-[#D4A853] bg-[#D4A853] text-[#081428]'
+                          : 'border-[#1E3A63] bg-[#081428]/80 text-white hover:bg-[#132B52]'
+                      }`}
+                    >
+                      <span className="text-xs font-bold truncate">
+                        {sec.order}. {sec.title}
+                      </span>
+                      {secAllDone ? (
+                        <span
+                          className={`text-[10px] font-bold uppercase shrink-0 ${
+                            isSelectedSec ? 'text-[#081428]' : 'text-emerald-300'
+                          }`}
+                        >
+                          Done ✓
+                        </span>
+                      ) : (
+                        <span
+                          className={`text-[11px] font-mono shrink-0 tabular-nums ${
+                            isSelectedSec ? 'text-[#081428]/80' : 'text-slate-400'
+                          }`}
+                        >
+                          {secDoneCount}/{sec.subSections.length}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Sub-Sections of Selected Section */}
+            <div className="border-t border-[#1E3A63] pt-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-[#E7C675] truncate">
+                  {activeSection.order}. {activeSection.title}
+                </span>
+                {isSectionFaceVerified(activeSection.id) && (
+                  <span className="text-emerald-300 font-semibold shrink-0">
+                    Selfie ✓
+                  </span>
+                )}
+              </div>
+              <div className="max-h-[240px] overflow-y-auto space-y-1 pr-1">
+                {activeSection.subSections.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 py-2">
+                    Belum ada sub-section pada section ini.
+                  </p>
+                ) : (
+                  activeSection.subSections.map((sub) => {
+                    const subDone = submissionMap.get(sub.id);
+                    const isCurrentSub = sub.id === activeSubSection?.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setActiveSubId(sub.id)}
+                      className={`w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                        isCurrentSub
+                          ? 'bg-[#193768] border border-[#D4A853] text-white font-bold'
+                          : 'text-slate-200 hover:bg-[#132B52] border border-transparent'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {sub.no}. {sub.title}
+                      </span>
+                      {subDone && (
+                        <span className="text-[10px] font-bold shrink-0 tabular-nums text-emerald-300">
+                          Done · {subDone.submittedTimeWita}
+                        </span>
+                      )}
+                    </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </aside>
+
+          {/* Main Sub-Section Execution Panel */}
+          <div className="lg:col-span-8 bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-6 space-y-5">
+            <div className="border-b border-[#1E3A63] pb-4 flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#E7C675]">
+                  Section {activeSection.order}: {activeSection.title}
+                </p>
+                <h2 className="font-display text-lg font-bold text-white">
+                  No. {activeSubSection.no} — {activeSubSection.title}
+                </h2>
+              </div>
+
+              {activeSubmission ? (
+                <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-200 text-right">
+                  <p className="font-bold flex items-center justify-end gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-300" />
+                    <span>Done</span>
+                  </p>
+                  <p className="text-[11px] tabular-nums mt-0.5">
+                    {activeSubmission.submittedTimeWita} · {activeSubmission.staffName}
+                  </p>
+                </div>
+              ) : (
+                <span className="text-xs font-semibold text-amber-200">
+                  Belum Diisi
+                </span>
+              )}
+            </div>
+
+            {/* Verification Gate vs Question Form */}
+            {!activeVerified ? (
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-[#254578] bg-[#0B1B36] p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="text-xs text-slate-400">
+                        {activeTarget?.verificationType === 'qr'
+                          ? 'QR Code Area'
+                          : activeTarget?.verificationType === 'code'
+                            ? 'Foto Kode Area'
+                            : 'Foto Objek Unik'}
+                        {isSectionFaceVerified(activeSection.id)
+                          ? ' · Selfie Section ✓'
+                          : ' · 1x Selfie + Foto Unik'}
+                      </p>
+                      <p className="text-sm font-bold text-white">
+                        {activeTarget?.targetLabel ||
+                          activeSubSection.defaultTargetLabel}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setVerifyModalSub(activeSubSection)}
+                      className="min-h-[42px] px-5 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>
+                        {activeSubmission ? 'Verifikasi Ulang' : 'Mulai Verifikasi'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {activeTarget?.verificationType !== 'qr' &&
+                    activeTarget?.referenceImageUrl && (
+                      <div className="pt-1 space-y-1.5">
+                        <p className="text-[11px] font-semibold text-slate-400">
+                          Contoh Target:
+                        </p>
+                        <img
+                          src={activeTarget.referenceImageUrl}
+                          alt={activeTarget.targetLabel}
+                          className="max-h-44 rounded-xl border border-[#254578] object-contain bg-black/30"
+                        />
+                      </div>
+                    )}
+                </div>
+
+                {/* Submitted Summary Preview if already Done */}
+                {activeSubmission && (
+                  <div className="rounded-2xl border border-[#1E3A63] bg-[#081428] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E3A63] pb-2.5">
+                      <div>
+                        <p className="text-xs font-bold text-white">
+                          Ringkasan Jawaban Tersimpan ({activeSubmission.submittedTimeWita})
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          Verifikasi: {activeSubmission.verificationSummary}
+                        </p>
+                      </div>
+                      {canManageSettings && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteTargetSubId(
+                              deleteTargetSubId === activeSubSection.id
+                                ? null
+                                : activeSubSection.id
+                            )
+                          }
+                          className="min-h-[34px] px-3 py-1 rounded-lg border border-red-400/40 bg-red-500/15 text-red-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Hapus Data</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {deleteTargetSubId === activeSubSection.id && canManageSettings && (
+                      <div className="rounded-xl border border-red-400/40 bg-red-500/10 p-3 space-y-2">
+                        <p className="text-xs font-semibold text-red-200">
+                          Masukkan alasan penghapusan data sub-section ini:
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <input
+                            type="text"
+                            value={deleteReason}
+                            onChange={(e) => setDeleteReason(e.target.value)}
+                            placeholder="Alasan wajib diisi (mis. duplikat / salah tanggal)"
+                            className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl border border-red-400/40 bg-[#081428] text-xs text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={deletingSubmission || !deleteReason.trim()}
+                            onClick={() => void handleDeleteSubmission()}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {deletingSubmission ? 'Menghapus...' : 'Konfirmasi Hapus'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="divide-y divide-[#1E3A63] text-xs">
+                      {activeSubSection.questions.map((q: ModQuestionTemplate) => {
+                        const ans = activeSubmission.answers?.[q.id];
+                        return (
+                          <div
+                            key={q.id}
+                            className="py-2 flex flex-wrap items-start justify-between gap-2"
+                          >
+                            <span className="text-slate-300 max-w-md">{q.label}</span>
+                            <div className="text-right font-semibold text-white">
+                              {q.type === 'yes_no' ? (
+                                <div>
+                                  <span
+                                    className={
+                                      ans?.yesNo === 'yes'
+                                        ? 'text-emerald-300'
+                                        : ans?.yesNo === 'no'
+                                        ? 'text-red-300'
+                                        : 'text-slate-400'
+                                    }
+                                  >
+                                    {ans?.yesNo === 'yes'
+                                      ? 'Yes ✓'
+                                      : ans?.yesNo === 'no'
+                                      ? 'No ✗'
+                                      : '-'}
+                                  </span>
+                                  {ans?.remark && (
+                                    <p className="text-[11px] font-normal text-slate-300 mt-0.5">
+                                      Remark: {ans.remark}
+                                    </p>
+                                  )}
+                                </div>
+                              ) : q.type === 'text' ? (
+                                <span>{ans?.textValue || '-'}</span>
+                              ) : ans?.photoUrl ? (
+                                <a
+                                  href={ans.photoUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1.5 text-[#E7C675] hover:underline"
+                                >
+                                  <span>{ans.photoFileName || 'Lihat Foto'}</span>
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              ) : (
+                                <span className="text-slate-400">Tidak ada foto</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* VERIFIED FORM: QUESTIONS + DRIVE PHOTO UPLOAD */
+              <form onSubmit={handleSubmitSubSection} className="space-y-4">
+                <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2.5 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                    <span>
+                      <strong>Terverifikasi ({activeVerified.method.toUpperCase()}):</strong>{' '}
+                      {activeVerified.detectedSummary}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-emerald-200 tabular-nums">
+                    {formatDateTimeWita(activeVerified.verifiedAt)}
+                  </span>
+                </div>
+
+                <div className="space-y-3">
+                  {activeSubSection.questions.map((q: ModQuestionTemplate, idx: number) => {
+                    const ans = currentSubDraft[q.id] || {};
+                    const photoBusy = uploadingPhotoKey === `${activeSubSection.id}:${q.id}`;
+
+                    if (q.type === 'yes_no') {
+                      return (
+                        <div
+                          key={q.id}
+                          className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3.5 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs sm:text-sm font-medium text-white">
+                              {idx + 1}. {q.label}
+                              {q.required ? (
+                                <span className="ml-1.5 text-[10px] font-bold uppercase text-amber-300">
+                                  * Wajib
+                                </span>
+                              ) : (
+                                <span className="ml-1.5 text-[10px] font-medium text-slate-400">
+                                  (Opsional)
+                                </span>
+                              )}
+                            </p>
+                            <div className="inline-flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateAnswerField(activeSubSection.id, q.id, {
+                                    yesNo: 'yes',
+                                  })
+                                }
+                                className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
+                                  ans.yesNo === 'yes'
+                                    ? 'bg-emerald-500 border-emerald-400 text-[#081428]'
+                                    : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768]'
+                                }`}
+                              >
+                                Yes ✓
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateAnswerField(activeSubSection.id, q.id, {
+                                    yesNo: 'no',
+                                  })
+                                }
+                                className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition-colors ${
+                                  ans.yesNo === 'no'
+                                    ? 'bg-red-500 border-red-400 text-white'
+                                    : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768]'
+                                }`}
+                              >
+                                No ✗
+                              </button>
+                            </div>
+                          </div>
+
+                          <input
+                            type="text"
+                            value={ans.remark || ''}
+                            onChange={(e) =>
+                              updateAnswerField(activeSubSection.id, q.id, {
+                                remark: e.target.value,
+                              })
+                            }
+                            placeholder="Remark / catatan temuan (opsional)..."
+                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#081428] text-xs text-white placeholder:text-slate-400"
+                          />
+                        </div>
+                      );
+                    }
+
+                    if (q.type === 'text') {
+                      return (
+                        <div
+                          key={q.id}
+                          className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3.5 space-y-1.5"
+                        >
+                          <label className="block text-xs sm:text-sm font-medium text-white">
+                            {idx + 1}. {q.label}
+                            {q.required ? (
+                              <span className="ml-1.5 text-[10px] font-bold uppercase text-amber-300">
+                                * Wajib
+                              </span>
+                            ) : (
+                              <span className="ml-1.5 text-[10px] font-medium text-slate-400">
+                                (Opsional)
+                              </span>
+                            )}
+                          </label>
+                          <input
+                            type="text"
+                            value={ans.textValue || ''}
+                            onChange={(e) =>
+                              updateAnswerField(activeSubSection.id, q.id, {
+                                textValue: e.target.value,
+                              })
+                            }
+                            placeholder="Ketik jawaban..."
+                            className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#081428] text-xs text-white placeholder:text-slate-400"
+                          />
+                        </div>
+                      );
+                    }
+
+                    // photo upload question (max 10 MB Google Drive)
+                    return (
+                      <div
+                        key={q.id}
+                        className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3.5 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs sm:text-sm font-medium text-white">
+                            {idx + 1}. {q.label}
+                            {q.required ? (
+                              <span className="ml-1.5 text-[10px] font-bold uppercase text-amber-300">
+                                * Wajib
+                              </span>
+                            ) : (
+                              <span className="ml-1.5 text-[10px] font-medium text-slate-400">
+                                (Opsional)
+                              </span>
+                            )}
+                          </p>
+
+                          <label className="min-h-[40px] px-4 py-2 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer">
+                            {photoBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin text-[#E7C675]" />
+                            ) : (
+                              <Upload className="w-4 h-4 text-[#E7C675]" />
+                            )}
+                            <span>
+                              {photoBusy
+                                ? 'Mengunggah...'
+                                : `Upload Foto (Maks ${q.maxSizeMb || 10} MB)`}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              disabled={photoBusy}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) {
+                                  void handleUploadInspectionPhoto(
+                                    activeSubSection,
+                                    q.id,
+                                    file,
+                                    q.maxSizeMb || 10
+                                  );
+                                }
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+
+                        {ans.photoUrl && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E3A63] bg-[#081428] p-2.5">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <img
+                                src={ans.photoUrl}
+                                alt={q.label}
+                                className="w-16 h-12 object-cover rounded-lg border border-[#254578]"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-white truncate">
+                                  {ans.photoFileName || 'Foto Terunggah'}
+                                </p>
+                                <a
+                                  href={ans.photoUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-[11px] text-[#E7C675] hover:underline inline-flex items-center gap-1"
+                                >
+                                  <span>Buka Foto</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateAnswerField(activeSubSection.id, q.id, {
+                                  photoUrl: '',
+                                  photoFileName: '',
+                                  photoDriveFileId: '',
+                                })
+                              }
+                              className="text-xs text-red-300 hover:text-red-200 font-semibold px-2 py-1 cursor-pointer"
+                            >
+                              Hapus Foto
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {activeSubSection.questions.length === 0 && (
+                    <p className="text-xs text-slate-400 rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-4 text-center">
+                      Belum ada pertanyaan pada sub-section ini. Klik Submit MOD untuk tetap mencatat waktu penyelesaian atau tambahkan pertanyaan melalui Pengaturan MOD.
+                    </p>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-[#1E3A63] flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={submittingSub || Boolean(uploadingPhotoKey)}
+                    className="min-h-[42px] px-6 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    {submittingSub ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
+                    <span>{submittingSub ? 'Menyimpan...' : 'Submit MOD'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 2: EXACT MOD REPORT & PRINT / PDF                                */}
+      {/* ==================================================================== */}
+      {snapshot && activeTab === 'report' && (
+        <ModReportPrintView
+          reportDate={selectedDate || snapshot.selectedDate}
+          currentUserName={user.name}
+          sections={sections}
+          submissions={snapshot.reportSubmissions}
+        />
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 3: AUDIT HISTORY (STRICTLY ADMIN ONLY)                           */}
+      {/* ==================================================================== */}
+      {snapshot && activeTab === 'history' && canManageSettings && (
+        <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E3A63] pb-3">
+            <h2 className="font-display text-base font-bold text-white">
+              History MOD (Khusus Admin)
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={historyFilter}
+                onChange={(e) =>
+                  setHistoryFilter(e.target.value as 'all' | ModHistoryCategory)
+                }
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+              >
+                <option value="all">Semua Kategori</option>
+                {Object.entries(HISTORY_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Cari staff, area, alasan..."
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white placeholder:text-slate-400"
+              />
+            </div>
+          </div>
+
+          {filteredHistory.length === 0 ? (
+            <p className="text-xs text-slate-400 py-8 text-center">
+              Belum ada catatan history MOD yang sesuai filter.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#1E3A63]">
+              {filteredHistory.slice(0, 200).map((entry) => (
+                <div
+                  key={entry.id}
+                  className="py-3 flex flex-wrap items-start justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-[#132B52] border border-[#254578] text-[#E7C675] text-[10px] font-bold">
+                        {HISTORY_LABELS[entry.category] || entry.category}
+                      </span>
+                      <span className="font-bold text-white">{entry.action}</span>
+                    </div>
+                    <p className="text-slate-200">{entry.summary}</p>
+                    {entry.reason && (
+                      <p className="text-amber-200 font-medium">
+                        Alasan: {entry.reason}
+                      </p>
+                    )}
+                  </div>
+                  <div className="text-right text-[11px] text-slate-400 shrink-0 tabular-nums">
+                    <p className="font-semibold text-slate-200">
+                      {entry.actorName} ({entry.actorDepartment})
+                    </p>
+                    <p>{formatDateTimeWita(entry.timestamp)} WITA</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 4: PENGATURAN MOD (ADMIN SECTIONS/QUESTIONS + TARGET + SHEETS)   */}
+      {/* ==================================================================== */}
+      {snapshot && activeTab === 'settings' && canManageSettings && (
+        <div className="print:hidden space-y-6">
+          {/* Section 1: Manage Sections, Sub-Sections & Checklist Questions */}
+          <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-6 space-y-5">
+            <div className="border-b border-[#1E3A63] pb-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <ListChecks className="w-5 h-5 text-[#E7C675]" />
+                <h2 className="font-display text-base font-bold text-white">
+                  1. Kelola Section, Sub-Section &amp; Pertanyaan Checklist ({sections.length} Section · {totalSubSections} Sub)
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAddSection((v) => !v)}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Section</span>
+              </button>
+            </div>
+
+            {/* Add Section Inline Bar */}
+            {showAddSection && (
+              <div className="rounded-xl border border-[#D4A853]/50 bg-[#0B1B36] p-3.5 flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={newSectionTitle}
+                  onChange={(e) => setNewSectionTitle(e.target.value)}
+                  placeholder="Nama Section baru (mis. Rooftop / Swimming Pool)..."
+                  className="flex-1 min-w-[220px] min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                />
+                <button
+                  type="button"
+                  disabled={busyTemplateAction || !newSectionTitle.trim()}
+                  onClick={() => void handleCreateSection()}
+                  className="min-h-[38px] px-4 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs font-bold cursor-pointer"
+                >
+                  Simpan Section Baru
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddSection(false);
+                    setNewSectionTitle('');
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-[#254578] bg-[#132B52] text-slate-300 text-xs font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left Column: Section Selector + Sub-Sections of Section */}
+              <div className="lg:col-span-5 space-y-3">
+                {/* Active Section Editor Box */}
+                {tmplSection && (
+                  <div className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#E7C675]">
+                        Pilih Section
+                      </label>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          title="Geser Section ke atas"
+                          disabled={busyTemplateAction || tmplSection.order <= 1}
+                          onClick={() => void handleSaveSection('up')}
+                          className="p-1.5 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-40 text-white cursor-pointer"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Geser Section ke bawah"
+                          disabled={
+                            busyTemplateAction || tmplSection.order >= sections.length
+                          }
+                          onClick={() => void handleSaveSection('down')}
+                          className="p-1.5 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-40 text-white cursor-pointer"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <select
+                      value={tmplSection.id}
+                      onChange={(e) => {
+                        const secId = e.target.value;
+                        setTmplSectionId(secId);
+                        const secObj = sections.find((s) => s.id === secId);
+                        if (secObj?.subSections[0]) {
+                          setTmplSubId(secObj.subSections[0].id);
+                          setEditingTargetSubId(secObj.subSections[0].id);
+                        }
+                      }}
+                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-white"
+                    >
+                      {sections.map((sec) => (
+                        <option key={sec.id} value={sec.id}>
+                          {sec.order}. {sec.title} ({sec.subSections.length} sub)
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={editSectionTitle}
+                        onChange={(e) => setEditSectionTitle(e.target.value)}
+                        placeholder="Edit nama section..."
+                        className="flex-1 min-w-[150px] min-h-[36px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={
+                          busyTemplateAction ||
+                          !editSectionTitle.trim() ||
+                          editSectionTitle.trim() === tmplSection.title
+                        }
+                        onClick={() => void handleSaveSection()}
+                        className="min-h-[36px] px-3 rounded-lg bg-[#193768] hover:bg-[#234b8a] disabled:opacity-40 border border-[#254578] text-xs font-bold text-[#E7C675] cursor-pointer"
+                      >
+                        Update
+                      </button>
+                      {sections.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowDeleteSection((v) => !v)}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-red-400/40 bg-red-500/15 text-red-200 hover:bg-red-500/25 cursor-pointer"
+                          title="Hapus Section"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {showDeleteSection && (
+                      <div className="rounded-lg border border-red-400/40 bg-red-500/10 p-2.5 space-y-2">
+                        <input
+                          type="text"
+                          value={deleteSectionReason}
+                          onChange={(e) => setDeleteSectionReason(e.target.value)}
+                          placeholder="Alasan hapus section (wajib diisi)..."
+                          className="w-full min-h-[34px] px-2.5 py-1 rounded-lg border border-red-400/40 bg-[#081428] text-xs text-white"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowDeleteSection(false)}
+                            className="px-2.5 py-1 rounded-lg text-[11px] text-slate-300 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyTemplateAction || !deleteSectionReason.trim()}
+                            onClick={() => void handleDeleteSection()}
+                            className="px-3 py-1 rounded-lg bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Konfirmasi Hapus Section
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Sub-Sections of Selected Section */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                      Sub-Section ({tmplSection?.subSections.length || 0})
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddSubSection((v) => !v)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-[#E7C675] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tambah Sub-Section</span>
+                    </button>
+                  </div>
+
+                  {showAddSubSection && (
+                    <div className="rounded-xl border border-[#D4A853]/50 bg-[#0B1B36] p-3 space-y-2">
+                      <div className="grid grid-cols-4 gap-2">
+                        <input
+                          type="number"
+                          min={1}
+                          value={newSubNo}
+                          onChange={(e) => setNewSubNo(e.target.value)}
+                          placeholder="No (auto)"
+                          className="col-span-1 min-h-[36px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                        />
+                        <input
+                          type="text"
+                          value={newSubTitle}
+                          onChange={(e) => setNewSubTitle(e.target.value)}
+                          placeholder="Judul Sub-Section baru..."
+                          className="col-span-3 min-h-[36px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        value={newSubInstruction}
+                        onChange={(e) => setNewSubInstruction(e.target.value)}
+                        placeholder="Instruksi / Remark Header (opsional)..."
+                        className="w-full min-h-[36px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                        <input
+                          type="text"
+                          value={newSubFirstQLabel}
+                          onChange={(e) => setNewSubFirstQLabel(e.target.value)}
+                          placeholder="Pertanyaan ke-1 (opsional)..."
+                          className="sm:col-span-2 min-h-[36px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                        />
+                        <select
+                          value={newSubFirstQType}
+                          onChange={(e) => {
+                            const nextType = e.target.value as ModQuestionType;
+                            setNewSubFirstQType(nextType);
+                            setNewSubFirstQRequired(nextType !== 'photo');
+                          }}
+                          className="min-h-[36px] px-2 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-[11px] text-white"
+                        >
+                          <option value="yes_no">Yes/No</option>
+                          <option value="text">Teks</option>
+                          <option value="photo">Foto</option>
+                        </select>
+                        <select
+                          value={newSubFirstQRequired ? 'required' : 'optional'}
+                          onChange={(e) =>
+                            setNewSubFirstQRequired(e.target.value === 'required')
+                          }
+                          className="min-h-[36px] px-2 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-[11px] text-white"
+                        >
+                          <option value="required">Wajib</option>
+                          <option value="optional">Opsional</option>
+                        </select>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddSubSection(false)}
+                          className="px-2.5 py-1 rounded-lg text-xs text-slate-300 cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyTemplateAction || !newSubTitle.trim()}
+                          onClick={() => void handleCreateSubSection()}
+                          className="min-h-[34px] px-3 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs font-bold cursor-pointer"
+                        >
+                          Simpan Sub-Section
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="max-h-[360px] overflow-y-auto space-y-1.5 pr-1">
+                    {tmplSection?.subSections.length === 0 ? (
+                      <p className="text-xs text-slate-400 rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-4 text-center">
+                        Section ini belum memiliki Sub-Section. Klik Tambah Sub-Section di atas.
+                      </p>
+                    ) : (
+                      tmplSection?.subSections.map((sub) => {
+                        const isSelected = tmplSub?.id === sub.id;
+                        return (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            onClick={() => {
+                              setTmplSubId(sub.id);
+                              setEditingTargetSubId(sub.id);
+                            }}
+                            className={`w-full px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'border-[#D4A853] bg-[#D4A853] text-[#081428]'
+                                : 'border-[#1E3A63] bg-[#0B1B36] text-slate-200 hover:bg-[#132B52]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold truncate">
+                                No. {sub.no} — {sub.title}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold shrink-0 tabular-nums ${
+                                  isSelected ? 'text-[#081428]/80' : 'text-[#E7C675]'
+                                }`}
+                              >
+                                {sub.questions.length} tanya
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: Selected Sub-Section Details + All Questions Editor */}
+              <div className="lg:col-span-7 rounded-2xl border border-[#254578] bg-[#0B1B36] p-4 sm:p-5 space-y-5">
+                {tmplSub ? (
+                  <>
+                    {/* Sub-Section Metadata Editor */}
+                    <div className="space-y-3 border-b border-[#1E3A63] pb-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-[#E7C675]">
+                            Edit Sub-Section
+                          </p>
+                          <h3 className="font-display text-sm sm:text-base font-bold text-white">
+                            No. {tmplSub.no} — {tmplSub.title}
+                          </h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowDeleteSubSection((v) => !v)}
+                          className="min-h-[34px] px-3 py-1 rounded-lg border border-red-400/40 bg-red-500/15 hover:bg-red-500/25 text-red-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Hapus Sub</span>
+                        </button>
+                      </div>
+
+                      {showDeleteSubSection && (
+                        <div className="rounded-xl border border-red-400/40 bg-red-500/10 p-3 space-y-2">
+                          <input
+                            type="text"
+                            value={deleteSubSectionReason}
+                            onChange={(e) => setDeleteSubSectionReason(e.target.value)}
+                            placeholder="Alasan penghapusan Sub-Section (wajib diisi)..."
+                            className="w-full min-h-[36px] px-3 py-1.5 rounded-lg border border-red-400/40 bg-[#081428] text-xs text-white"
+                          />
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setShowDeleteSubSection(false)}
+                              className="px-3 py-1 rounded-lg text-xs text-slate-300 cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                            <button
+                              type="button"
+                              disabled={
+                                busyTemplateAction || !deleteSubSectionReason.trim()
+                              }
+                              onClick={() => void handleDeleteSubSection()}
+                              className="min-h-[34px] px-3 rounded-lg bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                            >
+                              Konfirmasi Hapus Sub-Section
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                        <div className="sm:col-span-2 space-y-1">
+                          <label className="block text-[11px] font-semibold text-slate-300">
+                            No
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={editSubNo}
+                            onChange={(e) => setEditSubNo(e.target.value)}
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-5 space-y-1">
+                          <label className="block text-[11px] font-semibold text-slate-300">
+                            Section Induk
+                          </label>
+                          <select
+                            value={editSubSectionId}
+                            onChange={(e) => setEditSubSectionId(e.target.value)}
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                          >
+                            {sections.map((sec) => (
+                              <option key={sec.id} value={sec.id}>
+                                {sec.order}. {sec.title}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-5 space-y-1">
+                          <label className="block text-[11px] font-semibold text-slate-300">
+                            Judul Sub-Section
+                          </label>
+                          <input
+                            type="text"
+                            value={editSubTitle}
+                            onChange={(e) => setEditSubTitle(e.target.value)}
+                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-end gap-2.5">
+                        <div className="flex-1 min-w-[220px] space-y-1">
+                          <label className="block text-[11px] font-semibold text-slate-300">
+                            Instruksi / Remark Header
+                          </label>
+                          <input
+                            type="text"
+                            value={editSubInstruction}
+                            onChange={(e) => setEditSubInstruction(e.target.value)}
+                            placeholder="Instruksi singkat yang tampil di tabel laporan..."
+                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyTemplateAction || !editSubTitle.trim()}
+                          onClick={() => void handleSaveSubSection()}
+                          className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>Simpan Sub-Section</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* All Questions List + Inline Editor + Add New Question */}
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-white">
+                          Daftar Pertanyaan ({tmplSub.questions.length})
+                        </p>
+                      </div>
+
+                      <div className="max-h-[340px] overflow-y-auto space-y-2 pr-1">
+                        {tmplSub.questions.length === 0 ? (
+                          <p className="text-xs text-slate-400 rounded-xl border border-[#1E3A63] bg-[#081428] p-4 text-center">
+                            Belum ada pertanyaan di Sub-Section ini. Tambahkan pertanyaan di bawah.
+                          </p>
+                        ) : (
+                          tmplSub.questions.map((q, qIdx) => {
+                            const isEditingQ = editingQId === q.id;
+                            const isDeletingQ = deletingQId === q.id;
+
+                            return (
+                              <div
+                                key={q.id}
+                                className="rounded-xl border border-[#1E3A63] bg-[#081428] p-3 space-y-2"
+                              >
+                                {isEditingQ ? (
+                                  <div className="space-y-2">
+                                    <input
+                                      type="text"
+                                      value={editQLabel}
+                                      onChange={(e) => setEditQLabel(e.target.value)}
+                                      placeholder="Teks pertanyaan..."
+                                      className="w-full min-h-[36px] px-3 py-1.5 rounded-lg border border-[#D4A853]/60 bg-[#132B52] text-xs text-white"
+                                    />
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <select
+                                          value={editQType}
+                                          onChange={(e) =>
+                                            setEditQType(e.target.value as ModQuestionType)
+                                          }
+                                          className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                                        >
+                                          <option value="yes_no">Yes / No + Remark</option>
+                                          <option value="text">Teks / Isian</option>
+                                          <option value="photo">Upload Foto</option>
+                                        </select>
+                                        <select
+                                          value={editQRequired ? 'required' : 'optional'}
+                                          onChange={(e) =>
+                                            setEditQRequired(e.target.value === 'required')
+                                          }
+                                          className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                                        >
+                                          <option value="optional">Opsional</option>
+                                          <option value="required">Wajib</option>
+                                        </select>
+                                        {editQType === 'photo' && (
+                                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
+                                            <span>Maks MB:</span>
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              max={50}
+                                              value={editQMaxMb}
+                                              onChange={(e) => setEditQMaxMb(e.target.value)}
+                                              className="w-16 min-h-[34px] px-2 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                                            />
+                                          </label>
+                                        )}
+                                      </div>
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingQId(null)}
+                                          className="min-h-[34px] px-2.5 rounded-lg border border-[#254578] text-slate-300 text-xs inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                          <span>Batal</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={busyTemplateAction || !editQLabel.trim()}
+                                          onClick={() => void handleSaveQuestion(q.id)}
+                                          className="min-h-[34px] px-3 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Check className="w-3.5 h-3.5" />
+                                          <span>Simpan</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-start justify-between gap-2.5 text-xs">
+                                    <div className="min-w-0 space-y-1">
+                                      <p className="font-medium text-white leading-snug">
+                                        <span className="text-[#E7C675] font-bold mr-1.5">
+                                          {qIdx + 1}.
+                                        </span>
+                                        {q.label}
+                                      </p>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded bg-[#132B52] border border-[#254578] text-slate-300">
+                                          {QUESTION_TYPE_LABELS[q.type]}
+                                          {q.type === 'photo' ? ` · Maks ${q.maxSizeMb || 10} MB` : ''}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={busyTemplateAction}
+                                          onClick={() => void handleToggleQuestionRequired(q)}
+                                          title="Klik untuk ubah Wajib / Opsional"
+                                          className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded border cursor-pointer transition-colors disabled:opacity-50 ${
+                                            q.required
+                                              ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 hover:bg-amber-500/30'
+                                              : 'bg-slate-500/15 border-slate-400/35 text-slate-300 hover:bg-slate-500/25'
+                                          }`}
+                                        >
+                                          {q.required ? 'Wajib' : 'Opsional'}
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    <div className="inline-flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        title="Naikkan urutan"
+                                        disabled={busyTemplateAction || qIdx === 0}
+                                        onClick={() => void handleMoveQuestion(q.id, 'up')}
+                                        className="p-1.5 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-35 text-white cursor-pointer"
+                                      >
+                                        <ArrowUp className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Turunkan urutan"
+                                        disabled={
+                                          busyTemplateAction ||
+                                          qIdx === tmplSub.questions.length - 1
+                                        }
+                                        onClick={() => void handleMoveQuestion(q.id, 'down')}
+                                        className="p-1.5 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-35 text-white cursor-pointer"
+                                      >
+                                        <ArrowDown className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Edit pertanyaan"
+                                        onClick={() => {
+                                          setEditingQId(q.id);
+                                          setEditQLabel(q.label);
+                                          setEditQType(q.type);
+                                          setEditQMaxMb(String(q.maxSizeMb || 10));
+                                          setEditQRequired(Boolean(q.required));
+                                          setDeletingQId(null);
+                                        }}
+                                        className="p-1.5 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-[#E7C675] cursor-pointer"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Hapus pertanyaan"
+                                        onClick={() => {
+                                          setDeletingQId(isDeletingQ ? null : q.id);
+                                          setDeleteQReason('');
+                                        }}
+                                        className="p-1.5 rounded-lg border border-red-400/40 bg-red-500/15 hover:bg-red-500/25 text-red-200 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {isDeletingQ && (
+                                  <div className="pt-2 border-t border-red-400/30 flex flex-wrap items-center gap-2">
+                                    <input
+                                      type="text"
+                                      value={deleteQReason}
+                                      onChange={(e) => setDeleteQReason(e.target.value)}
+                                      placeholder="Alasan hapus (opsional)..."
+                                      className="flex-1 min-w-[160px] min-h-[32px] px-2.5 py-1 rounded-lg border border-red-400/40 bg-[#0B1B36] text-xs text-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeletingQId(null)}
+                                      className="px-2.5 py-1 rounded-lg text-[11px] text-slate-300 cursor-pointer"
+                                    >
+                                      Batal
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyTemplateAction}
+                                      onClick={() => void handleDeleteQuestion(q.id)}
+                                      className="min-h-[32px] px-3 rounded-lg bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                                    >
+                                      Hapus
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {/* Add New Question Form */}
+                      <div className="rounded-xl border border-[#254578] bg-[#081428] p-3 space-y-2.5">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#E7C675]">
+                          Tambah Pertanyaan Baru
+                        </p>
+                        <input
+                          type="text"
+                          value={newQLabel}
+                          onChange={(e) => setNewQLabel(e.target.value)}
+                          placeholder="Tulis pertanyaan inspeksi baru..."
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              value={newQType}
+                              onChange={(e) => {
+                                const nextType = e.target.value as ModQuestionType;
+                                setNewQType(nextType);
+                                setNewQRequired(nextType !== 'photo');
+                              }}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                            >
+                              <option value="yes_no">Yes / No + Remark</option>
+                              <option value="text">Teks / Isian</option>
+                              <option value="photo">Upload Foto</option>
+                            </select>
+                            <select
+                              value={newQRequired ? 'required' : 'optional'}
+                              onChange={(e) =>
+                                setNewQRequired(e.target.value === 'required')
+                              }
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                            >
+                              <option value="optional">Opsional</option>
+                              <option value="required">Wajib</option>
+                            </select>
+                            {newQType === 'photo' && (
+                              <label className="inline-flex items-center gap-1.5 text-xs text-slate-300">
+                                <span>Maks MB:</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={50}
+                                  value={newQMaxMb}
+                                  onChange={(e) => setNewQMaxMb(e.target.value)}
+                                  className="w-16 min-h-[36px] px-2 py-1 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                                />
+                              </label>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busyTemplateAction || !newQLabel.trim()}
+                            onClick={() => void handleCreateQuestion()}
+                            className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Tambah Pertanyaan</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-xs text-slate-400 py-8 text-center">
+                    Pilih Sub-Section di sebelah kiri untuk melihat dan mengubah pertanyaannya.
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Section 2: Target Verifikasi Kamera Belakang */}
+          <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-6 space-y-5">
+            <div className="border-b border-[#1E3A63] pb-3 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-base font-bold text-white">
+                2. Target Verifikasi Sub-Section ({totalSubSections} Sub-Section)
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Sub-section Picker */}
+              <div className="lg:col-span-5 space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={settingsSectionFilter}
+                    onChange={(e) => setSettingsSectionFilter(e.target.value)}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                  >
+                    <option value="all">Semua {sections.length} Section</option>
+                    {sections.map((sec) => (
+                      <option key={sec.id} value={sec.id}>
+                        {sec.order}. {sec.title}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={settingsSearch}
+                    onChange={(e) => setSettingsSearch(e.target.value)}
+                    placeholder="Cari nomor atau area..."
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white placeholder:text-slate-400"
+                  />
+                </div>
+
+                <div className="max-h-[460px] overflow-y-auto space-y-1.5 pr-1">
+                  {filteredSettingsSubs.map(({ secTitle, sub }) => {
+                    const t = snapshot.targets?.[sub.id];
+                    const selected = editingTargetSubId === sub.id;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => setEditingTargetSubId(sub.id)}
+                        className={`w-full px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[#D4A853] bg-[#D4A853] text-[#081428]'
+                            : 'border-[#1E3A63] bg-[#0B1B36] text-slate-200 hover:bg-[#132B52]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold truncate">
+                            No. {sub.no} — {sub.title}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                              selected
+                                ? 'bg-[#081428]/15 text-[#081428]'
+                                : 'bg-[#132B52] text-[#E7C675]'
+                            }`}
+                          >
+                            {t?.verificationType || sub.defaultVerificationType}
+                          </span>
+                        </div>
+                        <p
+                          className={`text-[11px] truncate mt-0.5 ${
+                            selected ? 'text-[#081428]/80' : 'text-slate-400'
+                          }`}
+                        >
+                          {secTitle} · {t?.targetLabel || sub.defaultTargetLabel}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Target Configuration Editor */}
+              <div className="lg:col-span-7 rounded-2xl border border-[#254578] bg-[#0B1B36] p-4 sm:p-5 space-y-4">
+                <div className="border-b border-[#1E3A63] pb-3">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#E7C675]">
+                    Konfigurasi Target Verifikasi
+                  </p>
+                  <h3 className="font-display text-base font-bold text-white mt-0.5">
+                    No. {editingSubTpl?.no} — {editingSubTpl?.title}
+                  </h3>
+                </div>
+
+                {/* Method Selector */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['photo', 'Foto Objek Unik', ImageIcon],
+                      ['code', 'Kode / Nomor Unik', Check],
+                      ['qr', 'QR Code Acak', QrCode],
+                    ] as const
+                  ).map(([val, label, Icon]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setEditVerifType(val)}
+                      className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                        editVerifType === val
+                          ? 'border-[#D4A853] bg-[#D4A853] text-[#081428]'
+                          : 'border-[#254578] bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-300">
+                      Nama Objek / Titik Lokasi Target
+                    </label>
+                    <input
+                      type="text"
+                      value={editTargetLabel}
+                      onChange={(e) => setEditTargetLabel(e.target.value)}
+                      placeholder="Mis. Thermohygrometer Room Control / QR Lobby 1F"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-300">
+                      Instruksi / Ciri Khusus yang Muncul di Panduan Staff
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={editTargetDesc}
+                      onChange={(e) => setEditTargetDesc(e.target.value)}
+                      placeholder="Jelaskan objek fisik apa yang harus difoto / di-scan oleh staff MOD..."
+                      className="w-full px-3 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                    />
+                  </div>
+
+                  {editVerifType === 'code' && (
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-slate-300">
+                        Kode / Nomor Area yang Wajib Terlihat di Foto Kamera Belakang
+                      </label>
+                      <input
+                        type="text"
+                        value={editExpectedCode}
+                        onChange={(e) => setEditExpectedCode(e.target.value)}
+                        placeholder="Mis. ROOM 625, 24V-28V, LT-3, dll."
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-mono text-[#E7C675]"
+                      />
+                    </div>
+                  )}
+
+                  {editVerifType !== 'qr' ? (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-slate-300">
+                          Foto Contoh Acuan untuk Staff (Opsional, Google Drive)
+                        </label>
+                        <label className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                          {uploadingRefPhoto ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E7C675]" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5 text-[#E7C675]" />
+                          )}
+                          <span>
+                            {uploadingRefPhoto
+                              ? 'Mengunggah...'
+                              : 'Upload Foto Contoh'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={uploadingRefPhoto}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (file) void handleUploadTargetRefPhoto(file);
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      {!clearRefImage && editRefUrl && (
+                        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#1E3A63] bg-[#081428] p-2.5">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <img
+                              src={editRefUrl}
+                              alt="Foto contoh target"
+                              className="w-16 h-12 object-cover rounded-lg border border-[#254578]"
+                            />
+                            <span className="text-xs text-slate-200 truncate">
+                              {editRefName || 'Foto Contoh Acuan'}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setClearRefImage(true);
+                              setEditRefUrl('');
+                              setEditRefId('');
+                              setEditRefName('');
+                            }}
+                            className="text-xs text-red-300 hover:text-red-200 font-semibold cursor-pointer"
+                          >
+                            Hapus Foto
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    /* ADMIN QR GENERATOR PANEL */
+                    <div className="rounded-xl border border-[#254578] bg-[#081428] p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-white">
+                          QR Code Lokasi (1 Token Aktif)
+                        </p>
+                        <button
+                          type="button"
+                          disabled={regeneratingQr}
+                          onClick={() => void handleRegenerateQr()}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {regeneratingQr ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          )}
+                          <span>Generate QR Acak Baru</span>
+                        </button>
+                      </div>
+
+                      {qrPreviewDataUrl && editingTarget?.qrToken ? (
+                        <div className="flex flex-wrap items-center gap-4 pt-1">
+                          <img
+                            src={qrPreviewDataUrl}
+                            alt={`QR ${editingTarget.qrToken}`}
+                            className="w-32 h-32 rounded-xl bg-white p-1.5 border border-[#254578]"
+                          />
+                          <div className="space-y-2 min-w-0">
+                            <p className="text-xs font-mono font-bold text-[#E7C675] break-all">
+                              {editingTarget.qrToken}
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              Versi QR: v{editingTarget.qrVersion}
+                            </p>
+                            <a
+                              href={qrPreviewDataUrl}
+                              download={`QR-MOD-No${editingSubTpl?.no}-${editingTarget.qrToken}.png`}
+                              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-white text-xs font-semibold"
+                            >
+                              <Download className="w-3.5 h-3.5 text-[#E7C675]" />
+                              <span>Unduh Label QR (PNG)</span>
+                            </a>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-amber-200">
+                          Klik &quot;Generate QR Acak Baru&quot; atau simpan pengaturan untuk membuat QR token unik.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-[#1E3A63] flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingTarget}
+                    onClick={() => void handleSaveTarget()}
+                    className="min-h-[42px] px-5 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    {savingTarget ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
+                    <span>
+                      {savingTarget ? 'Menyimpan...' : 'Simpan Target Sub-Section'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Section 3: Dedicated MOD Spreadsheet Storage */}
+          <SpreadsheetSyncPanel
+            mode="mod"
+            sectionNumber="3"
+            config={snapshot.sheetsSync}
+            enabled={sheetsEnabled}
+            webAppUrl={sheetsUrl}
+            secretInput={sheetsSecretInput}
+            clearSecret={sheetsClearSecret}
+            onEnabledChange={setSheetsEnabled}
+            onWebAppUrlChange={setSheetsUrl}
+            onSecretInputChange={setSheetsSecretInput}
+            onClearSecretChange={setSheetsClearSecret}
+            onSaveConfig={handleSaveSheetsConfig}
+            onTestConnection={handleTestSheets}
+            onSyncNow={handleSyncSheets}
+            onPullFromSheets={handlePullSheets}
+            savingConfig={savingSheets}
+            testingConnection={testingSheets}
+            syncingNow={syncingSheets}
+            pullingNow={pullingSheets}
+          />
+        </div>
+      )}
+
+      {/* 2-Stage Camera Verification Modal */}
+      <ModVerificationModal
+        open={Boolean(verifyModalSub)}
+        subSection={verifyModalSub}
+        target={
+          verifyModalSub ? snapshot?.targets?.[verifyModalSub.id] ?? null : null
+        }
+        skipFaceStage={
+          verifyModalSub
+            ? isSectionFaceVerified(verifyModalSub.sectionId)
+            : false
+        }
+        onSectionFaceVerified={(secId) => {
+          const memKey = `${effectiveReportDate}__${secId}`;
+          setFaceVerifiedSections((prev) => ({
+            ...prev,
+            [memKey]: new Date().toISOString(),
+          }));
+        }}
+        onClose={() => setVerifyModalSub(null)}
+        onVerified={(result) => {
+          if (!verifyModalSub) return;
+          const subId = verifyModalSub.id;
+          setVerifiedSessions((prev) => ({
+            ...prev,
+            [subId]: {
+              verificationToken: result.verificationToken,
+              verifiedAt: result.verifiedAt,
+              detectedSummary: result.detectedSummary,
+              method: result.method,
+            },
+          }));
+          setVerifyModalSub(null);
+          setNoticeMsg(
+            `Verifikasi No. ${verifyModalSub.no} berhasil (${result.detectedSummary}).`
+          );
+        }}
+      />
+    </div>
+  );
+};

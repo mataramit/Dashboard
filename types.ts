@@ -1,48 +1,110 @@
-import type { MenuPermissionKey, UserAuthType } from '../server/usersStore.ts';
+export type ConnectionState = 'online' | 'degraded' | 'offline' | 'checking';
 
-export interface Env {
-  ASSETS: Fetcher;
-  ASTON_HUB: DurableObjectNamespace;
-  SIGNAGE_BUCKET?: R2Bucket;
-
-  // Optional Cloudflare Secrets / Env Vars
-  GEMINI_API_KEY?: string;
-  GOOGLE_TRANSLATE_API_KEY?: string;
-  SESSION_SECRET?: string;
-  GOOGLE_CLIENT_ID?: string;
-  GOOGLE_CLIENT_SECRET?: string;
-  APP_URL?: string;
-  TURN_URL?: string;
-  TURN_USERNAME?: string;
-  TURN_CREDENTIAL?: string;
-  ADMIN_REMOTE_PASSCODE?: string;
-  FONNTE_TOKEN?: string;
-  WA_GATEWAY_URL?: string;
-  WA_GATEWAY_TOKEN?: string;
+export interface PmsStatusResult {
+  ok: boolean;
+  host: string;
+  status: 'online' | 'degraded' | 'offline';
+  latencyMs: number | null;
+  httpLatencyMs: number | null;
+  httpStatus: number | null;
+  checkedAt: string;
+  error?: string;
 }
 
-export interface SessionTokenPayload {
-  email: string;
-  name: string;
-  picture?: string;
-  authType?: UserAuthType;
-  username?: string;
-  exp: number;
+export type MaleVoiceOption = 'Charon' | 'Fenrir' | 'Puck';
+
+export interface LanguageOption {
+  code: string;
+  nameId: string;
+  nativeName: string;
 }
 
-export interface ResolvedSessionUser {
-  email: string;
-  name: string;
-  picture?: string;
-  authType: UserAuthType;
-  username?: string;
-  department?: string;
-  whatsappNumber?: string;
-  isDepartmentAdmin?: boolean;
-  isRegistered: boolean;
+export interface TranslationResponse {
+  detectedLanguage: string;
+  detectedLanguageCode: string;
+  sourceText: string;
+  translatedText: string;
+  audioBase64?: string;
+  audioMimeType?: string;
+  voiceUsed: MaleVoiceOption;
+}
+
+export interface HistoryItem {
+  id: string;
+  createdAt: string;
+  inputMode: 'voice' | 'text';
+  detectedLanguage: string;
+  detectedLanguageCode: string;
+  targetLanguageCode: string;
+  targetLanguageName: string;
+  sourceText: string;
+  translatedText: string;
+  voiceUsed: MaleVoiceOption;
+  isFavorite: boolean;
+}
+
+export type SignageTransitionType =
+  | 'fade'
+  | 'slide-left'
+  | 'slide-up'
+  | 'zoom'
+  | 'none';
+
+export interface SignageMediaItem {
+  id: string;
+  type: 'image' | 'video';
+  url: string;
+  driveFileId?: string;
+  originalName: string;
+  mimeType: string;
+}
+
+export interface SignageScreen {
+  id: string;
+  slug: string;
+  propertyName: string;
+  location: string;
+  screenName: string;
+  isEnabled: boolean;
+  orientation: 'landscape' | 'portrait';
+  fitMode: 'cover' | 'contain';
+  muteVideo: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SignageEvent {
+  id: string;
+  title: string;
+  screenIds: string[];
+  durationSeconds: number;
+  transitionType: SignageTransitionType;
+  startDate: string;
+  endDate: string;
   isActive: boolean;
-  isOwner: boolean;
-  permissions: MenuPermissionKey[];
+  mediaItems: SignageMediaItem[];
+  createdAt: string;
+  updatedAt: string;
 }
 
-export type { MenuPermissionKey, UserAuthType };
+export interface SignageStatePayload {
+  screens: SignageScreen[];
+  events: SignageEvent[];
+  connectedScreenSlugs: string[];
+}
+
+export interface ActivePlaylistSlide {
+  id: string;
+  eventId: string;
+  eventTitle: string;
+  type: 'image' | 'video';
+  url: string;
+  durationSeconds: number;
+  transitionType: SignageTransitionType;
+}
+
+export interface PublicScreenPayload {
+  screen: SignageScreen | null;
+  slides: ActivePlaylistSlide[];
+  serverTime: string;
+}

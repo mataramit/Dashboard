@@ -1,0 +1,773 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  Check,
+  ChevronDown,
+  ClipboardCheck,
+  ClipboardList,
+  Globe,
+  LayoutDashboard,
+  LogIn,
+  RefreshCw,
+  ShieldCheck,
+  UserCheck,
+  UserPlus,
+  Utensils,
+  Wrench,
+} from 'lucide-react';
+import { RemoteDeskProvider } from './aston-remote/context/RemoteDeskContext';
+import { DashboardOverview } from './components/DashboardOverview';
+import { TvKioskClient } from './components/displaygrid/TvKioskClient';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { FoWorkspace } from './components/fo/FoWorkspace';
+import { ItWorkspace } from './components/it/ItWorkspace';
+import { LoginModal } from './components/LoginModal';
+import { MealWorkspace } from './components/meal/MealWorkspace';
+import { ModWorkspace } from './components/mod/ModWorkspace';
+import {
+  OfflineIndicator,
+  PWAInstallButton,
+} from './components/PWAInstallButton';
+import { RequestAccessPanel } from './components/RequestAccessPanel';
+import { TvSignagePlayer } from './components/TvSignagePlayer';
+import { WorkOrderWorkspace } from './components/workorder/WorkOrderWorkspace';
+import { auth } from './firebase';
+import { usePmsMonitor } from './hooks/usePmsMonitor';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import { useSignageAdmin } from './hooks/useSignageAdmin';
+import { appTranslations } from './i18n/appTranslations';
+import { SUPPORTED_LOCALES } from './i18n/translations';
+import {
+  clearInMemoryDriveAccessToken,
+  fetchAuthSession,
+  getActiveAuthMode,
+  getInMemoryAuthToken,
+  isDriveLinkPopupActive,
+  setInMemoryAuthToken,
+  syncSessionWithBackend,
+  type MenuPermissionKey,
+  type SessionStatusResponse,
+} from './services/authClient';
+import {
+  ensureOwnerOrRecordLogin,
+  subscribeMyUserAccess,
+} from './services/firebaseUsersService';
+import type { SupportedLocale } from './types/fleet';
+
+type TabKey =
+  | 'dashboard'
+  | 'fo'
+  | 'workorder'
+  | 'meal'
+  | 'mod'
+  | 'it'
+  | 'request-access';
+
+const LOCALE_STORAGE_KEY = 'aston_ui_locale_v1';
+
+function loadSavedLocale(): SupportedLocale {
+  try {
+    const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
+    if (saved && SUPPORTED_LOCALES.some((l) => l.code === saved)) {
+      return saved as SupportedLocale;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'id';
+}
+
+function normalizeAppPathname(): string {
+  const cleaned = window.location.pathname.replace(/^\/ris(?=\/|$)/, '');
+  return cleaned || '/';
+}
+
+function getTvSlugFromPath(): string | null {
+  const match = normalizeAppPathname().match(/^\/tv\/([^/]+)\/?$/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function isTvKioskPath(): boolean {
+  return /^\/tv\/?$/.test(normalizeAppPathname());
+}
+
+function AdminApp() {
+  const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
+  const [previewSlug, setPreviewSlug] = useState<string | null>(null);
+  const [locale, setLocale] = useState<SupportedLocale>(() => loadSavedLocale());
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [authSession, setAuthSession] = useState<SessionStatusResponse | null>(
+    null
+  );
+  const [wsAuthToken, setWsAuthToken] = useState<string | null>(() =>
+    getInMemoryAuthToken()
+  );
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastSyncedSigRef = useRef<string | null>(null);
+
+  const appT = appTranslations[locale];
+  const currentLocaleMeta =
+    SUPPORTED_LOCALES.find((l) => l.code === locale) ?? SUPPORTED_LOCALES[0];
+
+  const refreshAuthSession = useCallback(async () => {
+    try {
+      const currentUser = auth.currentUser;
+      if (
+        currentUser &&
+        currentUser.emailVerified &&
+        getActiveAuthMode() !== 'staff'
+      ) {
+        const idToken = await currentUser.getIdToken();
+        const synced = await syncSessionWithBackend(idToken);
+        setWsAuthToken(getInMemoryAuthToken() ?? idToken);
+        setAuthSession(synced);
+        return;
+      }
+      const next = await fetchAuthSession();
+      setWsAuthToken(getInMemoryAuthToken());
+      setAuthSession(next);
+    } catch {
+      // Keep default public mode if session endpoint fails transiently
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let unsubscribeMyAccess: (() => void) | null = null;
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (unsubscribeMyAccess) {
+        unsubscribeMyAccess();
+        unsubscribeMyAccess = null;
+      }
+
+      if (!firebaseUser || !firebaseUser.email) {
+        if (isDriveLinkPopupActive()) {
+          return;
+        }
+        try {
+          const cookieSession = await fetchAuthSession();
+          if (!active) return;
+          if (cookieSession.authenticated && cookieSession.user) {
+            setWsAuthToken(getInMemoryAuthToken());
+            setAuthSession(cookieSession);
+            return;
+          }
+        } catch {
+          // Fallback to unauthenticated state below
+        }
+        lastSyncedSigRef.current = null;
+        setInMemoryAuthToken(null);
+        clearInMemoryDriveAccessToken();
+        if (active) {
+          setWsAuthToken(null);
+          setAuthSession({
+            authenticated: false,
+            firebaseAuthEnabled: true,
+            googleOAuthConfigured: true,
+            callbackUrls: [],
+            user: null,
+          });
+        }
+        return;
+      }
+
+      if (isDriveLinkPopupActive()) {
+        return;
+      }
+
+      try {
+        if (firebaseUser.emailVerified) {
+          await ensureOwnerOrRecordLogin(firebaseUser).catch(() => undefined);
+        }
+        const idToken = await firebaseUser.getIdToken();
+        const synced = await syncSessionWithBackend(idToken);
+        if (!active) return;
+
+        lastSyncedSigRef.current = synced.user
+          ? `${synced.user.isRegistered}:${synced.user.isActive}:${synced.user.permissions.join(',')}:${synced.user.department || ''}:${synced.user.whatsappNumber || ''}:${Boolean(synced.user.isDepartmentAdmin)}`
+          : 'none';
+        setWsAuthToken(getInMemoryAuthToken() ?? idToken);
+        setAuthSession(synced);
+
+        if (firebaseUser.emailVerified && firebaseUser.email) {
+          unsubscribeMyAccess = subscribeMyUserAccess(
+            firebaseUser.email,
+            (record) => {
+              if (!active) return;
+              const sig = record
+                ? `true:${record.isActive}:${record.permissions.join(',')}:${record.department || ''}:${record.whatsappNumber || ''}:${Boolean(record.isDepartmentAdmin)}`
+                : 'false:false::::';
+
+              setAuthSession((prev) => {
+                if (!prev?.user) return prev;
+                return {
+                  ...prev,
+                  user: {
+                    ...prev.user,
+                    name: record?.displayName || prev.user.name,
+                    picture: record?.avatarUrl || prev.user.picture,
+                    isRegistered: Boolean(record),
+                    isActive: Boolean(record?.isActive),
+                    isOwner: Boolean(record?.isOwner),
+                    department: record?.department ?? prev.user.department,
+                    whatsappNumber:
+                      record?.whatsappNumber ?? prev.user.whatsappNumber,
+                    isDepartmentAdmin: Boolean(record?.isDepartmentAdmin),
+                    permissions: record?.isActive ? record.permissions : [],
+                  },
+                };
+              });
+
+              if (
+                lastSyncedSigRef.current !== null &&
+                sig !== lastSyncedSigRef.current
+              ) {
+                lastSyncedSigRef.current = sig;
+                void firebaseUser
+                  .getIdToken()
+                  .then(async (freshToken) => {
+                    const updated = await syncSessionWithBackend(freshToken);
+                    if (active) {
+                      setWsAuthToken(getInMemoryAuthToken() ?? freshToken);
+                      setAuthSession(updated);
+                    }
+                  })
+                  .catch(() => undefined);
+              }
+            }
+          );
+        }
+      } catch {
+        if (active) {
+          void refreshAuthSession();
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribeAuth();
+      if (unsubscribeMyAccess) {
+        unsubscribeMyAccess();
+      }
+    };
+  }, [refreshAuthSession]);
+
+  const hasMenuAccess = useCallback(
+    (menuKey: MenuPermissionKey): boolean => {
+      const u = authSession?.user;
+      return Boolean(
+        authSession?.authenticated &&
+          u?.isRegistered &&
+          u?.isActive &&
+          u.permissions.includes(menuKey)
+      );
+    },
+    [authSession]
+  );
+
+  const canSignage = hasMenuAccess('signage');
+  const canDashboardTv = hasMenuAccess('dashboard-tv');
+  const canFo =
+    hasMenuAccess('fo') ||
+    hasMenuAccess('fo-fuel') ||
+    hasMenuAccess('fo-car-log') ||
+    hasMenuAccess('fo-offer-handle') ||
+    hasMenuAccess('fo-settings');
+  const canWorkOrder = hasMenuAccess('workorder');
+  const canMeal =
+    hasMenuAccess('meal') ||
+    hasMenuAccess('meal-canteen') ||
+    hasMenuAccess('meal-hr');
+  const canMod =
+    hasMenuAccess('mod') || hasMenuAccess('mod-settings');
+  const canRemote = hasMenuAccess('remote');
+  const canUsers = hasMenuAccess('users');
+  const canIt = canSignage || canDashboardTv || canRemote || canUsers;
+  const signedInUser = authSession?.authenticated ? authSession.user : null;
+  const canRequestAccess =
+    !signedInUser || !signedInUser.isRegistered || !signedInUser.isActive;
+  const pendingAccessCount = authSession?.pendingAccessRequestsCount ?? 0;
+
+  const visibleNavTabs = useMemo(() => {
+    const tabs: Array<{
+      id: TabKey;
+      label: string;
+      icon: typeof LayoutDashboard;
+      badge?: number;
+    }> = [{ id: 'dashboard', label: appT.nav.dashboard, icon: LayoutDashboard }];
+
+    if (canFo) {
+      tabs.push({
+        id: 'fo',
+        label: appT.nav.fo,
+        icon: ClipboardList,
+      });
+    }
+    if (canWorkOrder) {
+      tabs.push({
+        id: 'workorder',
+        label: appT.nav.workorder,
+        icon: Wrench,
+      });
+    }
+    if (canMeal) {
+      tabs.push({
+        id: 'meal',
+        label: appT.nav.meal,
+        icon: Utensils,
+      });
+    }
+    if (canMod) {
+      tabs.push({
+        id: 'mod',
+        label: appT.nav.mod,
+        icon: ClipboardCheck,
+      });
+    }
+    if (canIt) {
+      tabs.push({
+        id: 'it',
+        label: appT.nav.it,
+        icon: ShieldCheck,
+        badge: canUsers && pendingAccessCount > 0 ? pendingAccessCount : undefined,
+      });
+    }
+    if (canRequestAccess) {
+      tabs.push({
+        id: 'request-access',
+        label: appT.nav.requestAccess,
+        icon: UserPlus,
+      });
+    }
+    return tabs;
+  }, [
+    appT.nav.dashboard,
+    appT.nav.fo,
+    appT.nav.it,
+    appT.nav.meal,
+    appT.nav.mod,
+    appT.nav.requestAccess,
+    appT.nav.workorder,
+    canFo,
+    canIt,
+    canMeal,
+    canMod,
+    canRequestAccess,
+    canUsers,
+    canWorkOrder,
+    pendingAccessCount,
+  ]);
+
+  useEffect(() => {
+    if (!visibleNavTabs.some((t) => t.id === activeTab)) {
+      setActiveTab('dashboard');
+    }
+  }, [activeTab, visibleNavTabs]);
+
+  const {
+    current: pmsCurrent,
+    isChecking: pmsChecking,
+    checkNow: checkPmsNow,
+  } = usePmsMonitor(5000);
+
+  const signage = useSignageAdmin(canSignage);
+  const { isInstalled } = usePWAInstall();
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      document.documentElement.lang = locale;
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [locale]);
+
+  useEffect(() => {
+    if (!langMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (
+        langMenuRef.current &&
+        !langMenuRef.current.contains(e.target as Node)
+      ) {
+        setLangMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLangMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [langMenuOpen]);
+
+  if (previewSlug && canSignage) {
+    return (
+      <TvSignagePlayer
+        slug={previewSlug}
+        onExitPreview={() => setPreviewSlug(null)}
+      />
+    );
+  }
+
+  const isRemoteAdmin = Boolean(
+    signedInUser?.isRegistered &&
+      signedInUser?.isActive &&
+      (signedInUser.isOwner ||
+        (signedInUser.permissions.includes('users') &&
+          signedInUser.permissions.includes('remote')))
+  );
+  const showMobileNav = visibleNavTabs.length > 1;
+  const mobileGridClass =
+    visibleNavTabs.length === 2
+      ? 'grid-cols-2'
+      : visibleNavTabs.length === 3
+        ? 'grid-cols-3'
+        : visibleNavTabs.length === 4
+          ? 'grid-cols-4'
+          : visibleNavTabs.length === 5
+            ? 'grid-cols-5'
+            : visibleNavTabs.length === 6
+              ? 'grid-cols-6'
+              : 'grid-cols-7';
+
+  return (
+    <RemoteDeskProvider
+      authToken={wsAuthToken}
+      isRemoteAuthorized={canRemote}
+      isRemoteAdmin={isRemoteAdmin}
+    >
+      <div
+        className={`min-h-screen flex flex-col bg-[#081428] text-slate-100 overflow-x-clip print:bg-white print:text-slate-900 print:pb-0 ${
+          showMobileNav ? 'pb-24 md:pb-10' : 'pb-6 md:pb-10'
+        }`}
+      >
+        {/* Top Bar: Brand + Permission-Filtered Desktop Nav + Controls (Mobile-Safe Width) */}
+        <header className="print:hidden sticky top-0 z-30 h-14 md:h-16 bg-[#0B1B36]/95 backdrop-blur-md border-b border-[#1E3A63] w-full">
+          <div className="max-w-6xl mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
+            <a
+              href="#top"
+              onClick={(e) => {
+                e.preventDefault();
+                setActiveTab('dashboard');
+              }}
+              className="font-display text-sm sm:text-lg font-bold tracking-tight text-white truncate min-w-0"
+            >
+              Aston Inn Mataram - Dashboard
+            </a>
+
+          <nav
+            aria-label={appT.nav.mainAria}
+            className="hidden md:flex items-center gap-2.5 lg:gap-3.5 text-xs lg:text-sm font-medium overflow-x-auto max-w-[54vw] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+          >
+            {visibleNavTabs.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 inline-flex items-center gap-1.5 ${
+                  activeTab === item.id
+                    ? 'border-[#D4A853] text-white'
+                    : 'border-transparent text-slate-300 hover:text-white'
+                }`}
+              >
+                <span>{item.label}</span>
+                {typeof item.badge === 'number' && item.badge > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            {/* Global Dashboard Language Menu */}
+            <div className="relative" ref={langMenuRef}>
+              <button
+                type="button"
+                onClick={() => setLangMenuOpen((v) => !v)}
+                aria-expanded={langMenuOpen}
+                aria-haspopup="listbox"
+                aria-label={appT.nav.selectLanguage}
+                className="inline-flex items-center gap-1 sm:gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-medium text-slate-100 hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Globe className="w-3.5 h-3.5 text-[#E7C675] shrink-0" aria-hidden="true" />
+                <span className="font-mono uppercase">{currentLocaleMeta.code}</span>
+                <span className="hidden lg:inline text-slate-300">
+                  · {currentLocaleMeta.label.split(' ')[0]}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform shrink-0 ${
+                    langMenuOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {langMenuOpen && (
+                <div
+                  role="listbox"
+                  aria-label={appT.nav.languageLabel}
+                  className="absolute right-0 top-full mt-2 w-56 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto bg-[#0E2242] border border-[#254578] rounded-2xl shadow-2xl py-1.5 z-50"
+                >
+                  <div className="px-3.5 py-2 border-b border-[#1E3A63] text-[11px] font-semibold text-slate-400">
+                    {appT.nav.languageLabel}
+                  </div>
+                  {SUPPORTED_LOCALES.map((loc) => {
+                    const active = loc.code === locale;
+                    return (
+                      <button
+                        key={loc.code}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onClick={() => {
+                          setLocale(loc.code);
+                          setLangMenuOpen(false);
+                        }}
+                        className={`w-full min-h-[42px] px-3.5 py-2 flex items-center justify-between gap-2 text-left text-xs transition-colors ${
+                          active
+                            ? 'bg-[#132B52] font-semibold text-white'
+                            : 'text-slate-300 hover:bg-[#132B52]/70 hover:text-white'
+                        }`}
+                      >
+                        <div className="min-w-0 truncate">
+                          <span className="font-mono text-[11px] uppercase text-[#E7C675] mr-2">
+                            {loc.code}
+                          </span>
+                          <span>{loc.label}</span>
+                        </div>
+                        {active && (
+                          <Check className="w-4 h-4 text-[#D4A853] shrink-0" aria-hidden="true" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {isInstalled ? (
+              <button
+                type="button"
+                onClick={checkPmsNow}
+                disabled={pmsChecking}
+                aria-label={appT.nav.checkSignal}
+                className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-medium text-slate-100 hover:bg-[#193768] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 ${pmsChecking ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span className="hidden lg:inline">{appT.nav.checkSignal}</span>
+              </button>
+            ) : (
+              <PWAInstallButton labels={appT.pwa} />
+            )}
+
+            {/* Google Sign-In / Account Button */}
+            <button
+              type="button"
+              onClick={() => setLoginModalOpen(true)}
+              aria-label={signedInUser ? signedInUser.name : appT.nav.login}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                signedInUser
+                  ? 'border border-[#254578] bg-[#132B52] text-white hover:bg-[#193768]'
+                  : 'bg-[#D4A853] text-[#081428] hover:bg-[#E2BA6A]'
+              }`}
+            >
+              {signedInUser ? (
+                <>
+                  {signedInUser.picture ? (
+                    <img
+                      src={signedInUser.picture}
+                      alt={signedInUser.name}
+                      referrerPolicy="no-referrer"
+                      className="w-5 h-5 rounded-full object-cover shrink-0 border border-[#254578]"
+                    />
+                  ) : (
+                    <UserCheck className="w-3.5 h-3.5 text-[#E7C675] shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="hidden min-[400px]:inline max-w-[84px] sm:max-w-[110px] truncate">
+                    {signedInUser.name.split(' ')[0]}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{appT.nav.login}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Container */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-7 space-y-5 sm:space-y-6">
+        {activeTab === 'dashboard' && (
+          <DashboardOverview
+            pmsCurrent={pmsCurrent}
+            pmsChecking={pmsChecking}
+            onRefreshPms={checkPmsNow}
+            t={appT}
+            locale={locale}
+            canRequestAccess={canRequestAccess}
+            onOpenRequestAccess={() => setActiveTab('request-access')}
+            onOpenLogin={() => setLoginModalOpen(true)}
+          />
+        )}
+
+        {activeTab === 'request-access' && canRequestAccess && (
+          <RequestAccessPanel
+            defaultEmail={
+              signedInUser && !signedInUser.isRegistered ? signedInUser.email : ''
+            }
+            defaultName={
+              signedInUser && !signedInUser.isRegistered ? signedInUser.name : ''
+            }
+            onBackToLogin={() => setLoginModalOpen(true)}
+          />
+        )}
+
+        {activeTab === 'fo' && canFo && (
+          <FoWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
+        {activeTab === 'workorder' && canWorkOrder && (
+          <WorkOrderWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
+        {activeTab === 'meal' && canMeal && (
+          <MealWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
+        {activeTab === 'mod' && canMod && (
+          <ModWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
+        {activeTab === 'it' && canIt && (
+          <ItWorkspace
+            canSignage={canSignage}
+            canDashboardTv={canDashboardTv}
+            canRemote={canRemote}
+            canUsers={canUsers}
+            signage={signage}
+            onPreviewScreen={(slug) => setPreviewSlug(slug)}
+            appT={appT}
+            locale={locale}
+            onChangeLocale={setLocale}
+            onNavigateDashboard={() => setActiveTab('dashboard')}
+            currentUserEmail={signedInUser?.email}
+            onUsersChanged={() => void refreshAuthSession()}
+            pendingAccessCount={pendingAccessCount}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Tab Bar */}
+      {showMobileNav && (
+        <nav
+          aria-label={appT.nav.mobileAria}
+          className="print:hidden md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0B1B36]/95 backdrop-blur-md border-t border-[#1E3A63] pb-safe"
+        >
+          <div
+            className={
+              visibleNavTabs.length > 6
+                ? 'flex items-center overflow-x-auto h-14 px-1'
+                : `grid ${mobileGridClass} h-14 items-center`
+            }
+          >
+            {visibleNavTabs.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`relative flex flex-col items-center justify-center h-full transition-colors ${
+                    visibleNavTabs.length > 6 ? 'min-w-[64px] flex-1 shrink-0 px-1' : ''
+                  } ${
+                    isActive ? 'text-[#E7C675] font-semibold' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <div className="relative">
+                    <Icon className="w-5 h-5" aria-hidden="true" />
+                    {typeof item.badge === 'number' && item.badge > 0 && (
+                      <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+
+      <LoginModal
+        open={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        session={authSession}
+        onSessionChange={(next) => {
+          setWsAuthToken(getInMemoryAuthToken());
+          setAuthSession(next);
+        }}
+        onOpenRequestAccess={() => setActiveTab('request-access')}
+      />
+
+      <OfflineIndicator message={appT.pwa.offlineNotice} />
+      </div>
+    </RemoteDeskProvider>
+  );
+}
+
+export default function App() {
+  const tvSlug = getTvSlugFromPath();
+  if (tvSlug) {
+    return (
+      <ErrorBoundary>
+        <TvSignagePlayer slug={tvSlug} />
+      </ErrorBoundary>
+    );
+  }
+  if (isTvKioskPath()) {
+    return (
+      <ErrorBoundary>
+        <TvKioskClient />
+      </ErrorBoundary>
+    );
+  }
+  return (
+    <ErrorBoundary>
+      <AdminApp />
+    </ErrorBoundary>
+  );
+}

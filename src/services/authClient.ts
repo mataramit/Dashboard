@@ -1,6 +1,7 @@
 import { GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import { ensureOwnerOrRecordLogin } from './firebaseUsersService';
+import type { SheetsSyncConfig } from './foClient';
 
 export type MenuPermissionKey =
   | 'signage'
@@ -20,9 +21,11 @@ export type MenuPermissionKey =
   | 'users';
 
 export type UserAuthType = 'google' | 'staff';
+export type AccessRequestStatus = 'pending' | 'approved' | 'rejected';
 
 export interface AuthUserSession {
   email: string;
+  contactEmail?: string;
   name: string;
   picture?: string;
   authType?: UserAuthType;
@@ -41,6 +44,7 @@ export interface SessionStatusResponse {
   firebaseAuthEnabled?: boolean;
   googleOAuthConfigured: boolean;
   callbackUrls: string[];
+  pendingAccessRequestsCount?: number;
   user: AuthUserSession | null;
 }
 
@@ -48,6 +52,7 @@ export interface UserAccessRecordDto {
   id: string;
   authType?: UserAuthType;
   email: string;
+  contactEmail?: string;
   username?: string;
   displayName: string;
   department?: string;
@@ -60,6 +65,22 @@ export interface UserAccessRecordDto {
   createdAt: string;
   updatedAt: string;
   lastLoginAt?: string;
+}
+
+export interface AccessRequestDto {
+  id: string;
+  status: AccessRequestStatus;
+  authType: UserAuthType;
+  email?: string;
+  contactEmail?: string;
+  username?: string;
+  displayName: string;
+  department: string;
+  whatsappNumber: string;
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  rejectReason?: string;
 }
 
 export function normalizeWhatsAppDisplay(raw?: string): string {
@@ -205,6 +226,10 @@ export async function syncSessionWithBackend(
     firebaseAuthEnabled: Boolean(data.firebaseAuthEnabled),
     googleOAuthConfigured: Boolean(data.googleOAuthConfigured),
     callbackUrls: Array.isArray(data.callbackUrls) ? data.callbackUrls : [],
+    pendingAccessRequestsCount:
+      typeof data.pendingAccessRequestsCount === 'number'
+        ? data.pendingAccessRequestsCount
+        : 0,
     user: data.user ?? null,
   };
 }
@@ -244,6 +269,10 @@ export async function loginWithStaffCredentials(
     firebaseAuthEnabled: Boolean(data.firebaseAuthEnabled),
     googleOAuthConfigured: Boolean(data.googleOAuthConfigured),
     callbackUrls: Array.isArray(data.callbackUrls) ? data.callbackUrls : [],
+    pendingAccessRequestsCount:
+      typeof data.pendingAccessRequestsCount === 'number'
+        ? data.pendingAccessRequestsCount
+        : 0,
     user: data.user ?? null,
   };
 }
@@ -294,6 +323,9 @@ export async function logoutAuthSession(): Promise<void> {
 export async function fetchUsersDirectory(): Promise<{
   users: UserAccessRecordDto[];
   departments: string[];
+  accessRequests: AccessRequestDto[];
+  pendingAccessRequestsCount: number;
+  sheetsSync: SheetsSyncConfig | null;
 }> {
   const res = await authFetch('/api/users', { cache: 'no-store' });
   const data = await res.json();
@@ -303,6 +335,12 @@ export async function fetchUsersDirectory(): Promise<{
   return {
     users: Array.isArray(data.users) ? data.users : [],
     departments: Array.isArray(data.departments) ? data.departments : [],
+    accessRequests: Array.isArray(data.accessRequests) ? data.accessRequests : [],
+    pendingAccessRequestsCount:
+      typeof data.pendingAccessRequestsCount === 'number'
+        ? data.pendingAccessRequestsCount
+        : 0,
+    sheetsSync: data.sheetsSync ?? null,
   };
 }
 
@@ -314,6 +352,7 @@ export async function fetchUsersList(): Promise<UserAccessRecordDto[]> {
 export async function createOrUpdateUserAccess(payload: {
   authType?: UserAuthType;
   email?: string;
+  contactEmail?: string;
   username?: string;
   password?: string;
   displayName: string;
@@ -346,6 +385,8 @@ export async function updateUserAccess(
     isActive?: boolean;
     username?: string;
     password?: string;
+    email?: string;
+    contactEmail?: string;
   }
 ): Promise<UserAccessRecordDto> {
   const res = await authFetch(`/api/users/${encodeURIComponent(id)}`, {
@@ -368,4 +409,170 @@ export async function deleteUserAccess(id: string): Promise<void> {
   if (!res.ok) {
     throw new Error(data.error || 'Gagal menghapus pengguna.');
   }
+}
+
+export async function fetchAccessRequestDepartments(): Promise<string[]> {
+  const res = await authFetch('/api/access-requests/departments', {
+    cache: 'no-store',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    return [];
+  }
+  return Array.isArray(data.departments) ? data.departments : [];
+}
+
+export async function submitAccessRequest(payload: {
+  authType: UserAuthType;
+  email?: string;
+  contactEmail?: string;
+  username?: string;
+  password?: string;
+  displayName: string;
+  department: string;
+  whatsappNumber: string;
+}): Promise<AccessRequestDto> {
+  const res = await authFetch('/api/access-requests', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mengirim permintaan akses.');
+  }
+  return data.request as AccessRequestDto;
+}
+
+export async function approveAccessRequest(id: string): Promise<{
+  request: AccessRequestDto;
+  user: UserAccessRecordDto;
+  pendingCount: number;
+}> {
+  const res = await authFetch(
+    `/api/access-requests/${encodeURIComponent(id)}/approve`,
+    { method: 'POST' }
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyetujui permintaan akses.');
+  }
+  return {
+    request: data.request as AccessRequestDto,
+    user: data.user as UserAccessRecordDto,
+    pendingCount:
+      typeof data.pendingCount === 'number' ? data.pendingCount : 0,
+  };
+}
+
+export async function rejectAccessRequest(
+  id: string,
+  reason?: string
+): Promise<{
+  request: AccessRequestDto;
+  pendingCount: number;
+}> {
+  const res = await authFetch(
+    `/api/access-requests/${encodeURIComponent(id)}/reject`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menolak permintaan akses.');
+  }
+  return {
+    request: data.request as AccessRequestDto,
+    pendingCount:
+      typeof data.pendingCount === 'number' ? data.pendingCount : 0,
+  };
+}
+
+export async function updateDashboardSheetsConfig(patch: {
+  enabled?: boolean;
+  scriptUrl?: string;
+  scriptSecret?: string;
+  clearSecret?: boolean;
+}): Promise<SheetsSyncConfig> {
+  const res = await authFetch('/api/dashboard/sheets/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(
+      data.error || 'Gagal menyimpan konfigurasi Spreadsheet Dashboard.'
+    );
+  }
+  return data.sheetsSync as SheetsSyncConfig;
+}
+
+export async function testDashboardSheetsConnection(override?: {
+  scriptUrl?: string;
+  scriptSecret?: string;
+}): Promise<{
+  spreadsheetName: string;
+  sheetsSync: SheetsSyncConfig;
+}> {
+  const res = await authFetch('/api/dashboard/sheets/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(override ?? {}),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(
+      data.error || 'Gagal menguji koneksi Spreadsheet Dashboard.'
+    );
+  }
+  return {
+    spreadsheetName: data.spreadsheetName || '',
+    sheetsSync: data.sheetsSync as SheetsSyncConfig,
+  };
+}
+
+export async function syncDashboardSheetsNow(): Promise<{
+  spreadsheetName: string;
+  syncedCounts: Record<string, number>;
+  sheetsSync: SheetsSyncConfig;
+}> {
+  const res = await authFetch('/api/dashboard/sheets/sync', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(
+      data.error || 'Gagal sinkronisasi data ke Spreadsheet Dashboard.'
+    );
+  }
+  return {
+    spreadsheetName: data.spreadsheetName || '',
+    syncedCounts: data.syncedCounts || {},
+    sheetsSync: data.sheetsSync as SheetsSyncConfig,
+  };
+}
+
+export async function pullDashboardSheetsNow(): Promise<{
+  spreadsheetName: string;
+  restoredCounts: Record<string, number>;
+  sheetsSync: SheetsSyncConfig;
+}> {
+  const res = await authFetch('/api/dashboard/sheets/pull', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(
+      data.error || 'Gagal memulihkan data dari Spreadsheet Dashboard.'
+    );
+  }
+  return {
+    spreadsheetName: data.spreadsheetName || '',
+    restoredCounts: data.restoredCounts || {},
+    sheetsSync: data.sheetsSync as SheetsSyncConfig,
+  };
 }

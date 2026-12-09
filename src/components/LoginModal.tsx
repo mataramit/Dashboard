@@ -10,6 +10,7 @@ import {
   LogOut,
   ShieldCheck,
   UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
 import {
@@ -27,6 +28,7 @@ interface LoginModalProps {
   onClose: () => void;
   session: SessionStatusResponse | null;
   onSessionChange: (nextSession: SessionStatusResponse) => void;
+  onOpenRequestAccess?: () => void;
 }
 
 type LoginTabMode = 'staff' | 'admin';
@@ -54,6 +56,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onClose,
   session,
   onSessionChange,
+  onOpenRequestAccess,
 }) => {
   const [loginMode, setLoginMode] = useState<LoginTabMode>('staff');
   const [username, setUsername] = useState('');
@@ -260,11 +263,28 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
               {/* Access status */}
               {!user.isRegistered || !user.isActive ? (
-                <div className="rounded-xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs sm:text-sm text-amber-200 space-y-1">
-                  <p className="font-semibold">Akses Menu Belum Aktif</p>
-                  <p className="text-xs text-amber-200/90 leading-relaxed">
-                    Hubungi admin utama untuk mengaktifkan izin menu untuk akun ini.
-                  </p>
+                <div className="rounded-xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs sm:text-sm text-amber-200 space-y-2.5">
+                  <div className="space-y-1">
+                    <p className="font-semibold">Akses Menu Belum Aktif</p>
+                    <p className="text-xs text-amber-200/90 leading-relaxed">
+                      {!user.isRegistered
+                        ? 'Akun Anda belum terdaftar. Ajukan permintaan akses agar Admin dapat menyetujui dan mengaktifkan menu Anda.'
+                        : 'Akun Anda sedang menunggu aktivasi atau dinonaktifkan oleh admin utama.'}
+                    </p>
+                  </div>
+                  {!user.isRegistered && onOpenRequestAccess && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenRequestAccess();
+                      }}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold whitespace-nowrap"
+                    >
+                      <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span>Ajukan Request Access</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3.5 space-y-2">
@@ -444,6 +464,23 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                         ? 'Menghubungkan...'
                         : 'Masuk dengan Google (Admin)'}
                     </span>
+                  </button>
+                </div>
+              )}
+
+              {onOpenRequestAccess && (
+                <div className="pt-2 border-t border-[#1E3A63] flex items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-400">Belum terdaftar di dashboard?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenRequestAccess();
+                    }}
+                    className="inline-flex items-center gap-1.5 font-semibold text-[#E7C675] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Request Access</span>
                   </button>
                 </div>
               )}

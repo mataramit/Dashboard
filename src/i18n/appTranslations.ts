@@ -12,8 +12,10 @@ export interface AppTranslation {
     workorder: string;
     meal: string;
     mod: string;
+    it: string;
     remote: string;
     users: string;
+    requestAccess: string;
     manual: string;
     login: string;
     logout: string;
@@ -250,8 +252,10 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: 'Work Order',
       meal: 'Meal',
       mod: 'MOD',
+      it: 'IT',
       remote: 'Remote',
       users: 'Pengguna',
+      requestAccess: 'Request Access',
       manual: 'Manual',
       login: 'Login',
       logout: 'Keluar',
@@ -492,8 +496,10 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: 'Work Orders',
       meal: 'Meal',
       mod: 'MOD',
+      it: 'IT',
       remote: 'Remote',
       users: 'Users',
+      requestAccess: 'Request Access',
       manual: 'Manual',
       login: 'Login',
       logout: 'Sign Out',
@@ -734,8 +740,10 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: '作業指示',
       meal: '食事',
       mod: 'MOD',
+      it: 'IT',
       remote: 'リモート',
       users: 'ユーザー',
+      requestAccess: 'アクセス申請',
       manual: 'マニュアル',
       login: 'ログイン',
       logout: 'ログアウト',
@@ -976,8 +984,10 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: 'Órdenes',
       meal: 'Comidas',
       mod: 'MOD',
+      it: 'TI',
       remote: 'Remoto',
       users: 'Usuarios',
+      requestAccess: 'Solicitar Acceso',
       manual: 'Manual',
       login: 'Entrar',
       logout: 'Salir',
@@ -1218,8 +1228,10 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: 'Aufträge',
       meal: 'Mahlzeit',
       mod: 'MOD',
+      it: 'IT',
       remote: 'Remote',
       users: 'Benutzer',
+      requestAccess: 'Zugriff anfragen',
       manual: 'Handbuch',
       login: 'Anmelden',
       logout: 'Abmelden',

@@ -72,8 +72,18 @@ export function AddTvModal({ open, groups, onClose, onEnrollTv }: AddTvModalProp
     onClose();
   };
 
+  const isLocalOrPreview =
+    typeof window !== 'undefined' &&
+    (['localhost', '127.0.0.1'].includes(window.location.hostname) ||
+      window.location.hostname.includes('ais-') ||
+      window.location.hostname.endsWith('.run.app'));
+  const apkServerUrl =
+    typeof window !== 'undefined' && !isLocalOrPreview
+      ? window.location.origin
+      : 'https://aston-inn-mataram-dashboard.mataramit.workers.dev';
+
   const tvUrl = enrolledDevice
-    ? `${window.location.origin}/tv?code=${enrolledDevice.pairingCode}`
+    ? `${apkServerUrl}/tv?code=${enrolledDevice.pairingCode}`
     : '';
 
   const modalContent = (
@@ -241,10 +251,10 @@ export function AddTvModal({ open, groups, onClose, onEnrollTv }: AddTvModalProp
                 </div>
                 <div className="p-3 bg-[#132B52] border border-[#254578] rounded-xl space-y-1.5 font-mono text-[11px] text-slate-200">
                   <div className="flex items-center justify-between gap-2 min-w-0">
-                    <span className="truncate min-w-0">URL Server: {window.location.origin}</span>
+                    <span className="truncate min-w-0">URL Server: {apkServerUrl}</span>
                     <button
                       type="button"
-                      onClick={() => handleCopy('url', window.location.origin)}
+                      onClick={() => handleCopy('url', apkServerUrl)}
                       className="text-[#E7C675] hover:underline shrink-0 font-sans font-medium"
                     >
                       {copied === 'url' ? 'Tersalin' : 'Salin URL'}

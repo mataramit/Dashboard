@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Plus,
@@ -20,6 +22,8 @@ interface TvSetupGuideViewProps {
   onTestAdb: (ip: string) => Promise<{ adbAvailable?: boolean; output?: string; error?: string }>;
 }
 
+const DEFAULT_CLOUDFLARE_SERVER = 'https://aston-inn-mataram-dashboard.mataramit.workers.dev';
+
 export function TvSetupGuideView({
   devices,
   onOpenAddTv,
@@ -30,7 +34,16 @@ export function TvSetupGuideView({
   const [adbIp, setAdbIp] = useState('192.168.50.101');
   const [adbResult, setAdbResult] = useState<string | null>(null);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
+  const [copiedServer, setCopiedServer] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const cloudflareServerUrl =
+    typeof window !== 'undefined' &&
+    !['localhost', '127.0.0.1'].includes(window.location.hostname) &&
+    !window.location.hostname.includes('ais-') &&
+    !window.location.hostname.endsWith('.run.app')
+      ? window.location.origin
+      : DEFAULT_CLOUDFLARE_SERVER;
 
   const realCount = devices.filter((d) => d.connectionMode === 'real').length;
   const demoCount = devices.filter((d) => d.connectionMode === 'simulated').length;
@@ -145,7 +158,28 @@ export function TvSetupGuideView({
         <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-white">
             <Tv className="w-4 h-4 text-emerald-400" />
-            <span>APK Agent Android TV (Lintas VLAN &amp; Internet)</span>
+            <span>APK Agent Android TV (Cloudflare · Lintas VLAN &amp; Internet)</span>
+          </div>
+
+          <div className="bg-[#071122] border border-[#1E3A63] rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0">
+              <div className="text-[11px] text-slate-400">URL Server Cloudflare (sudah tertanam di APK):</div>
+              <code className="block text-xs font-mono text-[#E7C675] truncate">
+                {cloudflareServerUrl}
+              </code>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(cloudflareServerUrl);
+                setCopiedServer(true);
+                setTimeout(() => setCopiedServer(false), 1500);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#E7C675] bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768] shrink-0"
+            >
+              {copiedServer ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedServer ? 'Tersalin' : 'Salin'}</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -153,24 +187,14 @@ export function TvSetupGuideView({
               type="button"
               onClick={() =>
                 handleDownload(
-                  `/api/agent/download/android-project-zip?server=${encodeURIComponent(window.location.origin)}`,
-                  'displaygrid-android-tv-agent.zip'
+                  `/api/agent/download/android-project-zip?server=${encodeURIComponent(cloudflareServerUrl)}`,
+                  'DisplayGridAgent-AndroidProject.zip'
                 )
               }
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#081428] bg-[#D4A853] rounded-lg hover:bg-[#E2BA6A]"
             >
               <Download className="w-3.5 h-3.5" />
               Project APK Android TV (.zip)
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                handleDownload('/api/agent/download/start-tunnel-bat', 'start-public-tunnel.bat')
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768]"
-            >
-              <Download className="w-3.5 h-3.5" />
-              start-public-tunnel.bat
             </button>
             <button
               type="button"
@@ -210,7 +234,7 @@ export function TvSetupGuideView({
             <span>ADB Relay &amp; Skrip Provisioning (1 VLAN)</span>
           </div>
           <div className="bg-[#071122] border border-[#1E3A63] text-[#E7C675] rounded-xl p-3 font-mono text-[11px] overflow-x-auto">
-            node hotel-adb-relay.mjs http://127.0.0.1:3000
+            node hotel-adb-relay.mjs --server {cloudflareServerUrl}
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -237,16 +261,6 @@ export function TvSetupGuideView({
             <button
               type="button"
               onClick={() =>
-                handleDownload('/api/agent/download/start-grid-bat', 'start-displaygrid.bat')
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768]"
-            >
-              <Download className="w-3.5 h-3.5" />
-              start-displaygrid.bat
-            </button>
-            <button
-              type="button"
-              onClick={() =>
                 handleDownload('/api/agent/download/start-relay-bat', 'start-adb-relay.bat')
               }
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768]"
@@ -262,7 +276,7 @@ export function TvSetupGuideView({
       <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-5 space-y-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-white">
           <Terminal className="w-4 h-4 text-[#E7C675]" />
-          <span>Uji Koneksi ADB Langsung (Self-Hosted VLAN TV)</span>
+          <span>Uji Koneksi ADB Langsung (Khusus Jaringan Lokal / Non-Cloudflare)</span>
         </div>
         <form onSubmit={handleAdbTest} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
           <input

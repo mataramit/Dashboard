@@ -8,22 +8,19 @@ import {
   Globe,
   LayoutDashboard,
   LogIn,
-  Monitor,
   RefreshCw,
-  ScreenShare,
-  Tv,
+  ShieldCheck,
   UserCheck,
-  Users,
+  UserPlus,
   Utensils,
   Wrench,
 } from 'lucide-react';
-import AstonRemoteDesk from './aston-remote/AstonRemoteDesk';
 import { RemoteDeskProvider } from './aston-remote/context/RemoteDeskContext';
 import { DashboardOverview } from './components/DashboardOverview';
-import { DashboardTvWorkspace } from './components/displaygrid/DashboardTvWorkspace';
 import { TvKioskClient } from './components/displaygrid/TvKioskClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FoWorkspace } from './components/fo/FoWorkspace';
+import { ItWorkspace } from './components/it/ItWorkspace';
 import { LoginModal } from './components/LoginModal';
 import { MealWorkspace } from './components/meal/MealWorkspace';
 import { ModWorkspace } from './components/mod/ModWorkspace';
@@ -31,9 +28,8 @@ import {
   OfflineIndicator,
   PWAInstallButton,
 } from './components/PWAInstallButton';
-import { SignageManager } from './components/SignageManager';
+import { RequestAccessPanel } from './components/RequestAccessPanel';
 import { TvSignagePlayer } from './components/TvSignagePlayer';
-import { UsersManager } from './components/UsersManager';
 import { WorkOrderWorkspace } from './components/workorder/WorkOrderWorkspace';
 import { auth } from './firebase';
 import { usePmsMonitor } from './hooks/usePmsMonitor';
@@ -60,14 +56,12 @@ import type { SupportedLocale } from './types/fleet';
 
 type TabKey =
   | 'dashboard'
-  | 'signage'
-  | 'dashboard-tv'
   | 'fo'
   | 'workorder'
   | 'meal'
   | 'mod'
-  | 'remote'
-  | 'users';
+  | 'it'
+  | 'request-access';
 
 const LOCALE_STORAGE_KEY = 'aston_ui_locale_v1';
 
@@ -83,13 +77,18 @@ function loadSavedLocale(): SupportedLocale {
   return 'id';
 }
 
+function normalizeAppPathname(): string {
+  const cleaned = window.location.pathname.replace(/^\/ris(?=\/|$)/, '');
+  return cleaned || '/';
+}
+
 function getTvSlugFromPath(): string | null {
-  const match = window.location.pathname.match(/^\/tv\/([^/]+)\/?$/);
+  const match = normalizeAppPathname().match(/^\/tv\/([^/]+)\/?$/);
   return match ? decodeURIComponent(match[1]) : null;
 }
 
 function isTvKioskPath(): boolean {
-  return /^\/tv\/?$/.test(window.location.pathname);
+  return /^\/tv\/?$/.test(normalizeAppPathname());
 }
 
 function AdminApp() {
@@ -286,24 +285,20 @@ function AdminApp() {
     hasMenuAccess('mod') || hasMenuAccess('mod-settings');
   const canRemote = hasMenuAccess('remote');
   const canUsers = hasMenuAccess('users');
+  const canIt = canSignage || canDashboardTv || canRemote || canUsers;
+  const signedInUser = authSession?.authenticated ? authSession.user : null;
+  const canRequestAccess =
+    !signedInUser || !signedInUser.isRegistered || !signedInUser.isActive;
+  const pendingAccessCount = authSession?.pendingAccessRequestsCount ?? 0;
 
   const visibleNavTabs = useMemo(() => {
     const tabs: Array<{
       id: TabKey;
       label: string;
       icon: typeof LayoutDashboard;
+      badge?: number;
     }> = [{ id: 'dashboard', label: appT.nav.dashboard, icon: LayoutDashboard }];
 
-    if (canSignage) {
-      tabs.push({ id: 'signage', label: appT.nav.signage, icon: Tv });
-    }
-    if (canDashboardTv) {
-      tabs.push({
-        id: 'dashboard-tv',
-        label: appT.nav.dashboardTv,
-        icon: Monitor,
-      });
-    }
     if (canFo) {
       tabs.push({
         id: 'fo',
@@ -332,35 +327,38 @@ function AdminApp() {
         icon: ClipboardCheck,
       });
     }
-    if (canRemote) {
+    if (canIt) {
       tabs.push({
-        id: 'remote',
-        label: appT.nav.remote,
-        icon: ScreenShare,
+        id: 'it',
+        label: appT.nav.it,
+        icon: ShieldCheck,
+        badge: canUsers && pendingAccessCount > 0 ? pendingAccessCount : undefined,
       });
     }
-    if (canUsers) {
-      tabs.push({ id: 'users', label: appT.nav.users, icon: Users });
+    if (canRequestAccess) {
+      tabs.push({
+        id: 'request-access',
+        label: appT.nav.requestAccess,
+        icon: UserPlus,
+      });
     }
     return tabs;
   }, [
     appT.nav.dashboard,
-    appT.nav.dashboardTv,
     appT.nav.fo,
+    appT.nav.it,
     appT.nav.meal,
     appT.nav.mod,
-    appT.nav.remote,
-    appT.nav.signage,
-    appT.nav.users,
+    appT.nav.requestAccess,
     appT.nav.workorder,
-    canDashboardTv,
     canFo,
+    canIt,
     canMeal,
     canMod,
-    canRemote,
-    canSignage,
+    canRequestAccess,
     canUsers,
     canWorkOrder,
+    pendingAccessCount,
   ]);
 
   useEffect(() => {
@@ -421,7 +419,6 @@ function AdminApp() {
     );
   }
 
-  const signedInUser = authSession?.authenticated ? authSession.user : null;
   const isRemoteAdmin = Boolean(
     signedInUser?.isRegistered &&
       signedInUser?.isActive &&
@@ -470,20 +467,25 @@ function AdminApp() {
 
           <nav
             aria-label={appT.nav.mainAria}
-            className="hidden md:flex items-center gap-3.5 lg:gap-4 text-xs lg:text-sm font-medium overflow-x-auto max-w-[54vw]"
+            className="hidden md:flex items-center gap-2.5 lg:gap-3.5 text-xs lg:text-sm font-medium overflow-x-auto max-w-[54vw] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
           >
             {visibleNavTabs.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 inline-flex items-center gap-1.5 ${
                   activeTab === item.id
                     ? 'border-[#D4A853] text-white'
                     : 'border-transparent text-slate-300 hover:text-white'
                 }`}
               >
-                {item.label}
+                <span>{item.label}</span>
+                {typeof item.badge === 'number' && item.badge > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
+                    {item.badge}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -620,37 +622,21 @@ function AdminApp() {
             onRefreshPms={checkPmsNow}
             t={appT}
             locale={locale}
+            canRequestAccess={canRequestAccess}
+            onOpenRequestAccess={() => setActiveTab('request-access')}
+            onOpenLogin={() => setLoginModalOpen(true)}
           />
         )}
 
-        {activeTab === 'signage' && canSignage && (
-          <SignageManager
-            screens={signage.screens}
-            events={signage.events}
-            connectedScreenSlugs={signage.connectedScreenSlugs}
-            driveConnected={signage.driveConnected}
-            onConnectDrive={signage.connectGoogleDrive}
-            onListDriveMedia={signage.listDriveMediaFiles}
-            onPickDriveMedia={signage.pickDriveMediaEntry}
-            onDeleteDriveFile={signage.deleteDriveMediaFile}
-            onCreateScreen={signage.createScreen}
-            onUpdateScreen={signage.updateScreen}
-            onDeleteScreen={signage.deleteScreen}
-            onUploadMedia={signage.uploadMediaFiles}
-            onCreateEvent={signage.createEvent}
-            onUpdateEvent={signage.updateEvent}
-            onDeleteEvent={signage.deleteEvent}
-            onPreviewScreen={(slug) => setPreviewSlug(slug)}
-            t={appT.signage}
-            locale={locale}
-          />
-        )}
-
-        {activeTab === 'dashboard-tv' && canDashboardTv && (
-          <DashboardTvWorkspace
-            locale={locale}
-            onChangeLocale={setLocale}
-            appLabels={appT.tvWorkspace}
+        {activeTab === 'request-access' && canRequestAccess && (
+          <RequestAccessPanel
+            defaultEmail={
+              signedInUser && !signedInUser.isRegistered ? signedInUser.email : ''
+            }
+            defaultName={
+              signedInUser && !signedInUser.isRegistered ? signedInUser.name : ''
+            }
+            onBackToLogin={() => setLoginModalOpen(true)}
           />
         )}
 
@@ -682,18 +668,21 @@ function AdminApp() {
           />
         )}
 
-        {activeTab === 'remote' && canRemote && (
-          <AstonRemoteDesk
-            onNavigateDashboard={() => setActiveTab('dashboard')}
+        {activeTab === 'it' && canIt && (
+          <ItWorkspace
+            canSignage={canSignage}
+            canDashboardTv={canDashboardTv}
+            canRemote={canRemote}
+            canUsers={canUsers}
+            signage={signage}
+            onPreviewScreen={(slug) => setPreviewSlug(slug)}
+            appT={appT}
             locale={locale}
-          />
-        )}
-
-        {activeTab === 'users' && canUsers && (
-          <UsersManager
+            onChangeLocale={setLocale}
+            onNavigateDashboard={() => setActiveTab('dashboard')}
             currentUserEmail={signedInUser?.email}
             onUsersChanged={() => void refreshAuthSession()}
-            locale={locale}
+            pendingAccessCount={pendingAccessCount}
           />
         )}
       </main>
@@ -719,13 +708,20 @@ function AdminApp() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex flex-col items-center justify-center h-full transition-colors ${
+                  className={`relative flex flex-col items-center justify-center h-full transition-colors ${
                     visibleNavTabs.length > 6 ? 'min-w-[64px] flex-1 shrink-0 px-1' : ''
                   } ${
                     isActive ? 'text-[#E7C675] font-semibold' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <Icon className="w-5 h-5" aria-hidden="true" />
+                  <div className="relative">
+                    <Icon className="w-5 h-5" aria-hidden="true" />
+                    {typeof item.badge === 'number' && item.badge > 0 && (
+                      <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
                   <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
                     {item.label}
                   </span>
@@ -744,6 +740,7 @@ function AdminApp() {
           setWsAuthToken(getInMemoryAuthToken());
           setAuthSession(next);
         }}
+        onOpenRequestAccess={() => setActiveTab('request-access')}
       />
 
       <OfflineIndicator message={appT.pwa.offlineNotice} />

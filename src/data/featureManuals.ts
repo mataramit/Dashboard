@@ -104,7 +104,7 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
       {
         heading: '1. Tambah & Hubungkan TV Nyata',
         detail:
-          'Klik Tambah & Connect TV untuk mendaftarkan unit kamar dan memperoleh 6-digit Pairing Code. Masukkan URL server & kode pada aplikasi APK Agent TV atau buka /tv?code=KODE.',
+          'Klik Tambah & Connect TV untuk mendaftarkan unit kamar dan memperoleh 6-digit Pairing Code. APK Agent Android TV sudah terhubung otomatis ke https://aston-inn-mataram-dashboard.mataramit.workers.dev — cukup masukkan kode pairing (atau buka /tv?code=KODE).',
       },
       {
         heading: '2. Periksa & Edit Detail Kamar',
@@ -365,7 +365,7 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
       {
         heading: '1. Add & Pair Real TVs',
         detail:
-          'Click Add & Connect TV to generate a 6-digit Pairing Code, then enter it inside the TV APK Agent or open /tv?code=CODE.',
+          'Click Add & Connect TV to generate a 6-digit Pairing Code. The Android TV APK Agent is pre-configured for https://aston-inn-mataram-dashboard.mataramit.workers.dev — just enter the pairing code (or open /tv?code=CODE).',
       },
       {
         heading: '2. Inspect & Edit Rooms',

@@ -18,13 +18,14 @@ import {
 } from 'lucide-react';
 import type { SheetsSyncConfig } from '../services/foClient';
 import {
+  generateDashboardAppsScriptCode,
   generateFoAppsScriptCode,
   generateMealAppsScriptCode,
   generateModAppsScriptCode,
 } from '../utils/googleAppsScripts';
 
 interface SpreadsheetSyncPanelProps {
-  mode: 'fo' | 'meal' | 'mod';
+  mode: 'fo' | 'meal' | 'mod' | 'dashboard';
   sectionNumber?: string;
   config?: SheetsSyncConfig | null;
   enabled: boolean;
@@ -108,29 +109,38 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
         ? generateFoAppsScriptCode()
         : mode === 'meal'
         ? generateMealAppsScriptCode()
-        : generateModAppsScriptCode(),
+        : mode === 'mod'
+        ? generateModAppsScriptCode()
+        : generateDashboardAppsScriptCode(),
     [mode]
   );
 
   const isFo = mode === 'fo';
   const isMod = mode === 'mod';
+  const isDashboard = mode === 'dashboard';
   const titlePrefix = sectionNumber ? `${sectionNumber}. ` : '';
   const heading = isFo
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu FO & Work Order)`
     : isMod
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu MOD Report)`
+    : isDashboard
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Dashboard & Pengguna)`
     : `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu Meal & Kantin)`;
 
   const subtitle = isFo
     ? 'Gunakan 1 file Google Spreadsheet khusus FO (sheet FuelLogs, CarLogs, OfferHandles, WorkOrders, FoHistory, dan FoSettings) agar kapasitas penyimpanan tidak bercampur dengan Menu Meal atau MOD.'
     : isMod
     ? 'Gunakan 1 file Google Spreadsheet terpisah khusus MOD Report (sheet ModSubmissions, ModTargets, ModHistory, dan ModMeta) agar laporan harian Manager on Duty tersimpan rapi tanpa memenuhi Spreadsheet lain.'
+    : isDashboard
+    ? 'Gunakan 1 file Google Spreadsheet khusus Dashboard (sheet Users, AccessRequests, SignageScreens, SignageEvents, dan DashboardMeta) agar akun pengguna dan permintaan akses tersinkron otomatis tanpa PC server.'
     : 'Gunakan 1 file Google Spreadsheet terpisah khusus Meal & Kantin (sheet MealAttendances, MealSections, FeedbackCampaigns, FeedbackSubmissions, dan MealHistory) agar data ribuan absensi makan tetap ringan dan aman.';
 
   const scriptFilename = isFo
     ? 'fo-apps-script.gs'
     : isMod
     ? 'mod-apps-script.gs'
+    : isDashboard
+    ? 'dashboard-apps-script.gs'
     : 'meal-apps-script.gs';
 
   const handleCopyScript = async () => {
@@ -415,7 +425,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <Code2 className="w-4 h-4 text-[#E7C675] shrink-0" />
               <span className="text-xs sm:text-sm font-bold text-white truncate">
-                Google Apps Script Khusus {isFo ? 'FO & Work Order' : isMod ? 'MOD Report' : 'Meal & Kantin'} ({scriptFilename})
+                Google Apps Script Khusus {isFo ? 'FO & Work Order' : isMod ? 'MOD Report' : isDashboard ? 'Dashboard & Pengguna' : 'Meal & Kantin'} ({scriptFilename})
               </span>
             </div>
             {showScript ? (
@@ -431,7 +441,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
                 <li>
                   Buat <strong className="text-white">Google Spreadsheet baru yang terpisah</strong> khusus untuk{' '}
                   <strong className="text-[#E7C675]">
-                    {isFo ? 'Menu FO & Work Order' : isMod ? 'Menu MOD Report' : 'Menu Meal & Kantin'}
+                    {isFo ? 'Menu FO & Work Order' : isMod ? 'Menu MOD Report' : isDashboard ? 'Dashboard & Pengguna' : 'Menu Meal & Kantin'}
                   </strong>{' '}
                   di Google Drive Anda.
                 </li>

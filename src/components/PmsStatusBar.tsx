@@ -9,6 +9,7 @@ interface PmsStatusBarProps {
   isChecking: boolean;
   onRefresh: () => void;
   t?: AppTranslation['pms'];
+  compact?: boolean;
 }
 
 function getSimpleStatusLabel(
@@ -39,9 +40,54 @@ export const PmsStatusBar: React.FC<PmsStatusBarProps> = ({
   isChecking,
   onRefresh,
   t = appTranslations.id.pms,
+  compact = false,
 }) => {
   const [imgError, setImgError] = useState(false);
   const statusInfo = getSimpleStatusLabel(current, isChecking, t);
+
+  if (compact) {
+    return (
+      <div
+        role="status"
+        aria-label={t.ariaLabel}
+        title={`${t.ariaLabel} (${current?.host || 'apse1.pms.sentec.io'})`}
+        className="inline-flex items-center gap-2 min-h-[38px] px-2.5 py-1 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-slate-100 max-w-full shrink-0"
+      >
+        <SignalBars
+          status={current ? current.status : 'checking'}
+          latencyMs={current?.latencyMs ?? null}
+          size="sm"
+          surface="dark"
+        />
+        <span className="text-[11px] font-semibold text-slate-300">
+          Sentec
+        </span>
+        <span className="font-mono text-xs font-semibold text-white tabular-nums whitespace-nowrap">
+          {current?.latencyMs !== null && current?.latencyMs !== undefined
+            ? `${current.latencyMs}ms`
+            : '--'}
+        </span>
+        <span
+          className={`text-[11px] font-semibold whitespace-nowrap ${statusInfo.colorClass}`}
+        >
+          {statusInfo.text}
+        </span>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={isChecking}
+          aria-label={t.recheckAria}
+          title={t.recheckAria}
+          className="min-h-[26px] min-w-[26px] -mr-1 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-[#193768] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+        >
+          <RefreshCw
+            className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`}
+            aria-hidden="true"
+          />
+        </button>
+      </div>
+    );
+  }
 
   return (
     <section

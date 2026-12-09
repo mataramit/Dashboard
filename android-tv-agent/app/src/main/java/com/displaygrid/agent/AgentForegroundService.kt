@@ -92,7 +92,8 @@ class AgentForegroundService : Service() {
 
     private fun sendHeartbeatOnce() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val serverUrl = normalizeServerUrl(prefs.getString(KEY_SERVER_URL, "") ?: "")
+        val rawServer = prefs.getString(KEY_SERVER_URL, "") ?: ""
+        val serverUrl = normalizeServerUrl(rawServer.ifBlank { DEFAULT_SERVER_URL })
         val deviceId = prefs.getString(KEY_DEVICE_ID, "") ?: ""
         if (serverUrl.isEmpty() || deviceId.isEmpty()) return
 
@@ -456,6 +457,7 @@ class AgentForegroundService : Service() {
         const val KEY_LAST_STATUS = "last_status"
         const val KEY_LAST_SYNC = "last_sync"
         const val ACTION_STATUS_UPDATE = "com.displaygrid.agent.STATUS_UPDATE"
+        const val DEFAULT_SERVER_URL = "https://aston-inn-mataram-dashboard.mataramit.workers.dev"
 
         private const val CHANNEL_ID = "displaygrid_agent_channel"
         private const val NOTIF_ID = 3091
@@ -466,7 +468,21 @@ class AgentForegroundService : Service() {
         }
 
         fun normalizeServerUrl(raw: String): String {
-            return raw.trim().trimEnd('/')
+            var cleaned = raw.trim().trimEnd('/')
+            if (cleaned.isEmpty()) return DEFAULT_SERVER_URL
+            if (!cleaned.startsWith("http://") && !cleaned.startsWith("https://")) {
+                cleaned = "https://$cleaned"
+            }
+            return runCatching {
+                val parsed = URL(cleaned)
+                val cleanPath = (parsed.path ?: "")
+                    .trimEnd('/')
+                    .replace(Regex("/ris$"), "")
+                val portPart = if (parsed.port != -1 && parsed.port != parsed.defaultPort) ":${parsed.port}" else ""
+                "${parsed.protocol}://${parsed.host}$portPart$cleanPath".trimEnd('/')
+            }.getOrElse {
+                cleaned.replace(Regex("/ris/?$"), "").trimEnd('/')
+            }
         }
 
         fun isExcludedClearDataPkg(pkg: String): Boolean {
@@ -477,9 +493,11 @@ class AgentForegroundService : Service() {
         fun postJson(urlStr: String, body: JSONObject): String {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 10000
+                readTimeout = 12000
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "DisplayGridAgent/1.1 (AndroidTV)")
                 doOutput = true
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }

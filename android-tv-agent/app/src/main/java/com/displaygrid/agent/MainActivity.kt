@@ -46,10 +46,17 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(AgentForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
         val savedUrl = prefs.getString(AgentForegroundService.KEY_SERVER_URL, "") ?: ""
         val defaultUrl = getString(R.string.default_server_url)
+        val resolvedDefault = if (!defaultUrl.contains("YOUR-DISPLAYGRID")) {
+            AgentForegroundService.normalizeServerUrl(defaultUrl)
+        } else {
+            AgentForegroundService.DEFAULT_SERVER_URL
+        }
         serverInput.setText(
-            if (savedUrl.isNotEmpty()) savedUrl
-            else if (!defaultUrl.contains("YOUR-DISPLAYGRID")) defaultUrl
-            else "https://"
+            if (savedUrl.isNotEmpty() && !savedUrl.contains("YOUR-DISPLAYGRID")) {
+                AgentForegroundService.normalizeServerUrl(savedUrl)
+            } else {
+                resolvedDefault
+            }
         )
 
         val pairingFromIntent = intent?.getStringExtra("pairingCode") ?: ""
@@ -112,21 +119,21 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Koneksi Lintas VLAN & Internet ke Dashboard PC Server / Cloud"
+            text = "Koneksi Lintas VLAN & Internet ke Cloudflare Dashboard"
             textSize = 14f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, 8, 0, 28)
         }
 
         val serverLabel = TextView(this).apply {
-            text = "URL Server DisplayGrid (HTTPS / IP Server)"
+            text = "URL Server Cloudflare Dashboard"
             textSize = 13f
             setTextColor(Color.parseColor("#CBD5E1"))
             setPadding(0, 0, 0, 8)
         }
 
         serverInput = EditText(this).apply {
-            hint = "https://server-hotel-anda.com atau http://ip-server:3000"
+            hint = AgentForegroundService.DEFAULT_SERVER_URL
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#64748B"))
             setBackgroundColor(Color.parseColor("#0F172A"))
@@ -249,6 +256,7 @@ class MainActivity : Activity() {
             return
         }
 
+        serverInput.setText(serverUrl)
         connectBtn.isEnabled = false
         statusText.text = "Menghubungi $serverUrl..."
 
@@ -256,7 +264,7 @@ class MainActivity : Activity() {
             try {
                 val body = JSONObject().apply {
                     put("pairingCode", code)
-                    put("agentVersion", "Android-TV-APK-1.0")
+                    put("agentVersion", "Android-TV-APK-1.1")
                     put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
                     put("osVersion", "Android TV ${Build.VERSION.RELEASE}")
                     put("serialNumber", Build.HARDWARE)

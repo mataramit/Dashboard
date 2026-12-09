@@ -63,6 +63,14 @@ import {
   verifyFirebaseIdToken,
   verifySessionToken,
 } from './auth';
+import {
+  callGoogleAppsScript,
+  sanitizeStoredSheetsSync,
+  toPublicSheetsSync,
+  validateGoogleAppsScriptUrl,
+  type SheetsSyncPublicConfig,
+  type SheetsSyncStoredConfig,
+} from '../server/appsScriptSync';
 import type {
   Env,
   MenuPermissionKey,
@@ -72,6 +80,9 @@ import type {
 } from './types';
 
 export const OWNER_ADMIN_EMAIL = 'mataramit@astonhotelsinternational.com';
+const DEFAULT_DASHBOARD_SHEETS_URL =
+  'https://script.google.com/macros/s/AKfycbw6DrITPYbQW3rGknzUlhC1h7yAkfyydah3TFoI5aH9GO6bjQ6CC-zt4ps8ix0NwCPvrA/exec';
+
 const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'signage',
   'dashboard-tv',
@@ -94,10 +105,13 @@ const USERNAME_REGEX = /^[a-z0-9._-]{3,40}$/;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const OAUTH_EXCHANGE_TTL_MS = 2 * 60 * 1000;
 
+type AccessRequestStatus = 'pending' | 'approved' | 'rejected';
+
 interface UserAccessRecord {
   id: string;
   authType?: UserAuthType;
   email: string;
+  contactEmail?: string;
   username?: string;
   passwordHash?: string;
   passwordSalt?: string;
@@ -119,8 +133,33 @@ type PublicUserAccessRecord = Omit<
   'passwordHash' | 'passwordSalt'
 >;
 
+interface AccessRequestRecord {
+  id: string;
+  status: AccessRequestStatus;
+  authType: UserAuthType;
+  email?: string;
+  contactEmail?: string;
+  username?: string;
+  passwordHash?: string;
+  passwordSalt?: string;
+  displayName: string;
+  department: string;
+  whatsappNumber: string;
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  rejectReason?: string;
+}
+
+type PublicAccessRequestRecord = Omit<
+  AccessRequestRecord,
+  'passwordHash' | 'passwordSalt'
+>;
+
 interface UsersDatabase {
   users: UserAccessRecord[];
+  accessRequests: AccessRequestRecord[];
+  sheetsSync?: SheetsSyncStoredConfig;
 }
 
 interface SignageDatabase {
@@ -225,11 +264,42 @@ function isValidWhatsAppNumber(normalized: string): boolean {
   return /^[1-9][0-9]{7,16}$/.test(normalized);
 }
 
+function getCanonicalUserIdentityKey(user: {
+  authType?: UserAuthType;
+  email?: string;
+  username?: string;
+  id?: string;
+}): string {
+  const isStaff = user.authType === 'staff' || Boolean(user.username);
+  if (isStaff && user.username) {
+    return `staff:${normalizeUsername(user.username)}`;
+  }
+  if (user.email) {
+    return `google:${normalizeEmail(user.email)}`;
+  }
+  return `id:${String(user.id || '').toLowerCase()}`;
+}
+
 function toPublicUserRecord(user: UserAccessRecord): PublicUserAccessRecord {
   const { passwordHash: _h, passwordSalt: _s, ...pub } = user;
   return {
     ...pub,
     authType: pub.authType ?? (pub.username ? 'staff' : 'google'),
+  };
+}
+
+function toPublicAccessRequest(
+  reqItem: AccessRequestRecord
+): PublicAccessRequestRecord {
+  const { passwordHash: _h, passwordSalt: _s, ...pub } = reqItem;
+  return pub;
+}
+
+function defaultDashboardSheetsConfig(): SheetsSyncStoredConfig {
+  return {
+    enabled: true,
+    scriptUrl: DEFAULT_DASHBOARD_SHEETS_URL,
+    scriptSecret: '',
   };
 }
 
@@ -264,6 +334,8 @@ function createUsersSeed(): UsersDatabase {
         updatedAt: now,
       },
     ],
+    accessRequests: [],
+    sheetsSync: defaultDashboardSheetsConfig(),
   };
 }
 
@@ -420,9 +492,20 @@ export class AstonHubDO implements DurableObject {
       }
       this.fallbackSessionSecret = secret;
 
-      const storedUsers = await this.ctx.storage.get<UsersDatabase>('usersDb');
+      const storedUsers = await this.ctx.storage.get<Partial<UsersDatabase>>('usersDb');
       if (storedUsers && Array.isArray(storedUsers.users)) {
-        this.usersDb = this.ensureOwnerInvariant(storedUsers);
+        this.usersDb = this.ensureOwnerInvariant({
+          users: storedUsers.users,
+          accessRequests: Array.isArray(storedUsers.accessRequests)
+            ? storedUsers.accessRequests
+            : [],
+          sheetsSync: (() => {
+            const cleaned = sanitizeStoredSheetsSync(storedUsers.sheetsSync);
+            return cleaned.scriptUrl
+              ? cleaned
+              : { ...cleaned, ...defaultDashboardSheetsConfig() };
+          })(),
+        });
       } else {
         this.usersDb = createUsersSeed();
         await this.ctx.storage.put('usersDb', this.usersDb);
@@ -530,11 +613,98 @@ export class AstonHubDO implements DurableObject {
     void this.ctx.storage.put('usersDb', this.usersDb);
   }
 
+  private deduplicateUsersList(users: UserAccessRecord[]): {
+    deduped: UserAccessRecord[];
+    changed: boolean;
+  } {
+    const map = new Map<string, UserAccessRecord>();
+    let changed = false;
+
+    for (const raw of users) {
+      if (!raw || typeof raw !== 'object') {
+        changed = true;
+        continue;
+      }
+      const authType: UserAuthType =
+        raw.authType ?? (raw.username ? 'staff' : 'google');
+      const normalized: UserAccessRecord = {
+        ...raw,
+        authType,
+        email: raw.email ? normalizeEmail(raw.email) : '',
+        username: raw.username ? normalizeUsername(raw.username) : undefined,
+        contactEmail: raw.contactEmail
+          ? normalizeEmail(raw.contactEmail)
+          : undefined,
+        permissions: sanitizePermissions(raw.permissions),
+      };
+      const key = getCanonicalUserIdentityKey(normalized);
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, normalized);
+        continue;
+      }
+
+      changed = true;
+      const preferIncoming =
+        normalized.id === 'usr-owner-aston-it' ||
+        (normalized.updatedAt || '') > (existing.updatedAt || '');
+      const primary = preferIncoming ? normalized : existing;
+      const secondary = preferIncoming ? existing : normalized;
+
+      map.set(key, {
+        ...secondary,
+        ...primary,
+        id:
+          existing.id === 'usr-owner-aston-it'
+            ? 'usr-owner-aston-it'
+            : primary.id || secondary.id,
+        department: primary.department || secondary.department,
+        whatsappNumber: primary.whatsappNumber || secondary.whatsappNumber,
+        contactEmail: primary.contactEmail || secondary.contactEmail,
+        isDepartmentAdmin:
+          primary.isDepartmentAdmin !== undefined
+            ? primary.isDepartmentAdmin
+            : secondary.isDepartmentAdmin,
+        avatarUrl: primary.avatarUrl || secondary.avatarUrl,
+        passwordHash: primary.passwordHash || secondary.passwordHash,
+        passwordSalt: primary.passwordSalt || secondary.passwordSalt,
+        lastLoginAt:
+          (primary.lastLoginAt || '') >= (secondary.lastLoginAt || '')
+            ? primary.lastLoginAt || secondary.lastLoginAt
+            : secondary.lastLoginAt,
+        permissions:
+          primary.permissions.length > 0
+            ? primary.permissions
+            : secondary.permissions,
+      });
+    }
+
+    const deduped = Array.from(map.values());
+    if (deduped.length !== users.length) {
+      changed = true;
+    }
+    return { deduped, changed };
+  }
+
   private ensureOwnerInvariant(db: UsersDatabase): UsersDatabase {
     const now = new Date().toISOString();
-    let changed = false;
+    const { deduped, changed: dedupChanged } = this.deduplicateUsersList(db.users);
+    db.users = deduped;
+    let changed = dedupChanged;
+
+    if (!Array.isArray(db.accessRequests)) {
+      db.accessRequests = [];
+      changed = true;
+    }
+    if (db.sheetsSync === undefined) {
+      db.sheetsSync = defaultDashboardSheetsConfig();
+      changed = true;
+    }
+
     const idx = db.users.findIndex(
-      (u) => normalizeEmail(u.email) === OWNER_ADMIN_EMAIL
+      (u) =>
+        (u.authType ?? 'google') === 'google' &&
+        normalizeEmail(u.email) === OWNER_ADMIN_EMAIL
     );
     if (idx === -1) {
       db.users.unshift({
@@ -580,11 +750,30 @@ export class AstonHubDO implements DurableObject {
     return db;
   }
 
+  private listAccessRequestsSorted(): PublicAccessRequestRecord[] {
+    return [...this.usersDb.accessRequests]
+      .sort((a, b) => {
+        if (a.status === 'pending' && b.status !== 'pending') return -1;
+        if (a.status !== 'pending' && b.status === 'pending') return 1;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      })
+      .map(toPublicAccessRequest);
+  }
+
+  private getPendingAccessRequestsCount(): number {
+    return this.usersDb.accessRequests.filter((r) => r.status === 'pending')
+      .length;
+  }
+
   private findUserByEmail(email: string): UserAccessRecord | null {
     const target = normalizeEmail(email);
     if (!target) return null;
     return (
-      this.usersDb.users.find((u) => normalizeEmail(u.email) === target) ?? null
+      this.usersDb.users.find(
+        (u) =>
+          (u.authType ?? (u.username ? 'staff' : 'google')) === 'google' &&
+          normalizeEmail(u.email) === target
+      ) ?? null
     );
   }
 
@@ -709,6 +898,7 @@ export class AstonHubDO implements DurableObject {
   private async upsertStaffUser(input: {
     username: string;
     password?: string;
+    contactEmail?: string;
     displayName: string;
     department?: string;
     whatsappNumber?: string;
@@ -722,6 +912,18 @@ export class AstonHubDO implements DurableObject {
         'Username karyawan harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
       );
     }
+
+    let cleanContactEmail: string | undefined;
+    if (input.contactEmail !== undefined) {
+      const trimmedEmail = normalizeEmail(input.contactEmail);
+      if (trimmedEmail) {
+        if (!isValidEmailFormat(trimmedEmail)) {
+          throw new Error('Format alamat email karyawan tidak valid.');
+        }
+        cleanContactEmail = trimmedEmail;
+      }
+    }
+
     const now = new Date().toISOString();
     const cleanPerms = sanitizePermissions(input.permissions);
     const cleanDept = sanitizeDepartment(input.department);
@@ -754,6 +956,10 @@ export class AstonHubDO implements DurableObject {
         authType: 'staff',
         username,
         email: existing.email || syntheticEmail,
+        contactEmail:
+          input.contactEmail !== undefined
+            ? cleanContactEmail
+            : existing.contactEmail,
         passwordHash,
         passwordSalt,
         displayName:
@@ -786,6 +992,7 @@ export class AstonHubDO implements DurableObject {
       authType: 'staff',
       username,
       email: syntheticEmail,
+      ...(cleanContactEmail ? { contactEmail: cleanContactEmail } : {}),
       passwordHash: hashed.hashHex,
       passwordSalt: hashed.saltHex,
       displayName: input.displayName.trim().slice(0, 100) || username,
@@ -814,6 +1021,8 @@ export class AstonHubDO implements DurableObject {
       isActive?: boolean;
       username?: string;
       password?: string;
+      email?: string;
+      contactEmail?: string;
     }
   ): Promise<PublicUserAccessRecord | null> {
     const targetEmail = normalizeEmail(id);
@@ -821,7 +1030,8 @@ export class AstonHubDO implements DurableObject {
     const idx = this.usersDb.users.findIndex(
       (u) =>
         u.id === id ||
-        normalizeEmail(u.email) === targetEmail ||
+        ((u.authType ?? 'google') === 'google' &&
+          normalizeEmail(u.email) === targetEmail) ||
         (u.username && normalizeUsername(u.username) === targetUsername)
     );
     if (idx === -1) return null;
@@ -829,6 +1039,8 @@ export class AstonHubDO implements DurableObject {
     const existing = this.usersDb.users[idx];
     const isOwner =
       existing.isOwner || normalizeEmail(existing.email) === OWNER_ADMIN_EMAIL;
+    const isStaff = existing.authType === 'staff' || Boolean(existing.username);
+
     const nextPermissions =
       patch.permissions !== undefined
         ? sanitizePermissions(patch.permissions)
@@ -839,11 +1051,7 @@ export class AstonHubDO implements DurableObject {
 
     let nextPasswordHash = existing.passwordHash;
     let nextPasswordSalt = existing.passwordSalt;
-    if (
-      patch.password !== undefined &&
-      patch.password.trim() &&
-      (existing.authType === 'staff' || existing.username)
-    ) {
+    if (patch.password !== undefined && patch.password.trim() && isStaff) {
       if (patch.password.trim().length < 4) {
         throw new Error('Password karyawan minimal 4 karakter.');
       }
@@ -853,10 +1061,8 @@ export class AstonHubDO implements DurableObject {
     }
 
     let nextUsername = existing.username;
-    if (
-      patch.username !== undefined &&
-      (existing.authType === 'staff' || existing.username)
-    ) {
+    let nextEmail = existing.email;
+    if (patch.username !== undefined && isStaff) {
       const cleanU = normalizeUsername(patch.username);
       if (!isValidUsernameFormat(cleanU)) {
         throw new Error(
@@ -870,6 +1076,42 @@ export class AstonHubDO implements DurableObject {
         throw new Error(`Username "${cleanU}" sudah digunakan karyawan lain.`);
       }
       nextUsername = cleanU;
+      if (!existing.email || existing.email.endsWith('@staff.astonmataram.local')) {
+        nextEmail = `${cleanU}@staff.astonmataram.local`;
+      }
+    }
+
+    if (patch.email !== undefined && !isStaff) {
+      const cleanE = normalizeEmail(patch.email);
+      if (!isValidEmailFormat(cleanE)) {
+        throw new Error('Format alamat email Google tidak valid.');
+      }
+      if (isOwner && cleanE !== OWNER_ADMIN_EMAIL) {
+        throw new Error('Email Admin Utama tidak dapat diubah.');
+      }
+      const dupGoogle = this.usersDb.users.some(
+        (u, i) =>
+          i !== idx &&
+          (u.authType ?? 'google') === 'google' &&
+          normalizeEmail(u.email) === cleanE
+      );
+      if (dupGoogle) {
+        throw new Error(`Email Google "${cleanE}" sudah terdaftar.`);
+      }
+      nextEmail = cleanE;
+    }
+
+    let nextContactEmail = existing.contactEmail;
+    if (patch.contactEmail !== undefined && isStaff) {
+      const cleanContact = normalizeEmail(patch.contactEmail);
+      if (!cleanContact) {
+        nextContactEmail = undefined;
+      } else {
+        if (!isValidEmailFormat(cleanContact)) {
+          throw new Error('Format alamat email karyawan tidak valid.');
+        }
+        nextContactEmail = cleanContact;
+      }
     }
 
     let nextWa = existing.whatsappNumber;
@@ -885,6 +1127,8 @@ export class AstonHubDO implements DurableObject {
 
     const updated: UserAccessRecord = {
       ...existing,
+      email: nextEmail,
+      contactEmail: nextContactEmail,
       username: nextUsername,
       passwordHash: nextPasswordHash,
       passwordSalt: nextPasswordSalt,
@@ -913,6 +1157,635 @@ export class AstonHubDO implements DurableObject {
     this.usersDb.users[idx] = updated;
     this.saveUsersDb();
     return toPublicUserRecord(updated);
+  }
+
+  private async createAccessRequest(input: {
+    authType: UserAuthType;
+    email?: string;
+    contactEmail?: string;
+    username?: string;
+    password?: string;
+    displayName: string;
+    department: string;
+    whatsappNumber: string;
+  }): Promise<PublicAccessRequestRecord> {
+    const authType: UserAuthType = input.authType === 'google' ? 'google' : 'staff';
+    const displayName = (input.displayName || '').trim().slice(0, 100);
+    if (!displayName) {
+      throw new Error('Nama lengkap wajib diisi.');
+    }
+    const department = sanitizeDepartment(input.department);
+    if (!department) {
+      throw new Error('Departemen wajib dipilih atau diisi.');
+    }
+    const whatsappNumber = normalizeWhatsAppNumber(input.whatsappNumber);
+    if (!isValidWhatsAppNumber(whatsappNumber)) {
+      throw new Error(
+        'Nomor WhatsApp wajib diisi dan valid (8–16 digit, contoh: 081234567890).'
+      );
+    }
+
+    const now = new Date().toISOString();
+
+    if (authType === 'google') {
+      const cleanEmail = normalizeEmail(input.email || '');
+      if (!isValidEmailFormat(cleanEmail)) {
+        throw new Error('Masukkan alamat Gmail / Google yang valid.');
+      }
+      const existsActive = this.usersDb.users.some(
+        (u) =>
+          (u.authType ?? 'google') === 'google' &&
+          normalizeEmail(u.email) === cleanEmail
+      );
+      if (existsActive) {
+        throw new Error(
+          `Akun Google "${cleanEmail}" sudah terdaftar. Silakan langsung Login atau hubungi Admin.`
+        );
+      }
+      const pendingDup = this.usersDb.accessRequests.some(
+        (r) =>
+          r.status === 'pending' &&
+          r.authType === 'google' &&
+          normalizeEmail(r.email || '') === cleanEmail
+      );
+      if (pendingDup) {
+        throw new Error(
+          `Permintaan akses untuk "${cleanEmail}" sudah terkirim dan sedang menunggu persetujuan Admin.`
+        );
+      }
+
+      const created: AccessRequestRecord = {
+        id: `req-${crypto.randomUUID().slice(0, 8)}`,
+        status: 'pending',
+        authType: 'google',
+        email: cleanEmail,
+        displayName,
+        department,
+        whatsappNumber,
+        createdAt: now,
+      };
+      this.usersDb.accessRequests.unshift(created);
+      this.saveUsersDb();
+      return toPublicAccessRequest(created);
+    }
+
+    const username = normalizeUsername(input.username || '');
+    if (!isValidUsernameFormat(username)) {
+      throw new Error(
+        'Username minimal 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau hubung).'
+      );
+    }
+    const rawPassword = (input.password || '').trim();
+    if (rawPassword.length < 4) {
+      throw new Error('Kata sandi minimal 4 karakter.');
+    }
+
+    let cleanContactEmail: string | undefined;
+    if (input.contactEmail !== undefined) {
+      const trimmed = normalizeEmail(input.contactEmail);
+      if (trimmed) {
+        if (!isValidEmailFormat(trimmed)) {
+          throw new Error('Format alamat email tidak valid.');
+        }
+        cleanContactEmail = trimmed;
+      }
+    }
+
+    const existsStaff = this.usersDb.users.some(
+      (u) =>
+        (u.authType === 'staff' || Boolean(u.username)) &&
+        normalizeUsername(u.username || '') === username
+    );
+    if (existsStaff) {
+      throw new Error(
+        `Username "${username}" sudah terdaftar. Silakan langsung Login atau pilih username lain.`
+      );
+    }
+    const pendingStaffDup = this.usersDb.accessRequests.some(
+      (r) =>
+        r.status === 'pending' &&
+        r.authType === 'staff' &&
+        normalizeUsername(r.username || '') === username
+    );
+    if (pendingStaffDup) {
+      throw new Error(
+        `Permintaan akses untuk username "${username}" sedang menunggu persetujuan Admin.`
+      );
+    }
+
+    const hashed = await hashPasswordPbkdf2(rawPassword);
+    const created: AccessRequestRecord = {
+      id: `req-${crypto.randomUUID().slice(0, 8)}`,
+      status: 'pending',
+      authType: 'staff',
+      username,
+      ...(cleanContactEmail ? { contactEmail: cleanContactEmail } : {}),
+      passwordHash: hashed.hashHex,
+      passwordSalt: hashed.saltHex,
+      displayName,
+      department,
+      whatsappNumber,
+      createdAt: now,
+    };
+    this.usersDb.accessRequests.unshift(created);
+    this.saveUsersDb();
+    return toPublicAccessRequest(created);
+  }
+
+  private approveAccessRequest(
+    requestId: string,
+    reviewerName: string
+  ): { request: PublicAccessRequestRecord; user: PublicUserAccessRecord } {
+    const idx = this.usersDb.accessRequests.findIndex((r) => r.id === requestId);
+    if (idx === -1) {
+      throw new Error('Permintaan akses tidak ditemukan.');
+    }
+    const reqItem = this.usersDb.accessRequests[idx];
+    if (reqItem.status !== 'pending') {
+      throw new Error('Permintaan akses ini sudah diproses sebelumnya.');
+    }
+
+    const now = new Date().toISOString();
+    let createdUser: UserAccessRecord;
+
+    if (reqItem.authType === 'google') {
+      const cleanEmail = normalizeEmail(reqItem.email || '');
+      if (!isValidEmailFormat(cleanEmail)) {
+        throw new Error('Email permintaan akses tidak valid.');
+      }
+      const dupIdx = this.usersDb.users.findIndex(
+        (u) =>
+          (u.authType ?? 'google') === 'google' &&
+          normalizeEmail(u.email) === cleanEmail
+      );
+      if (dupIdx !== -1) {
+        createdUser = {
+          ...this.usersDb.users[dupIdx],
+          displayName: reqItem.displayName || this.usersDb.users[dupIdx].displayName,
+          department: reqItem.department || this.usersDb.users[dupIdx].department,
+          whatsappNumber:
+            reqItem.whatsappNumber || this.usersDb.users[dupIdx].whatsappNumber,
+          isActive: true,
+          updatedAt: now,
+        };
+        this.usersDb.users[dupIdx] = createdUser;
+      } else {
+        createdUser = {
+          id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+          authType: 'google',
+          email: cleanEmail,
+          displayName: reqItem.displayName,
+          department: reqItem.department,
+          whatsappNumber: reqItem.whatsappNumber,
+          isDepartmentAdmin: false,
+          isActive: true,
+          isOwner: cleanEmail === OWNER_ADMIN_EMAIL,
+          permissions:
+            cleanEmail === OWNER_ADMIN_EMAIL ? [...ALL_MENU_PERMISSIONS] : [],
+          createdAt: now,
+          updatedAt: now,
+        };
+        this.usersDb.users.push(createdUser);
+      }
+    } else {
+      const cleanUsername = normalizeUsername(reqItem.username || '');
+      if (!isValidUsernameFormat(cleanUsername)) {
+        throw new Error('Username permintaan akses tidak valid.');
+      }
+      if (!reqItem.passwordHash || !reqItem.passwordSalt) {
+        throw new Error('Data kredensial permintaan akses tidak lengkap.');
+      }
+      const dupIdx = this.usersDb.users.findIndex(
+        (u) => normalizeUsername(u.username || '') === cleanUsername
+      );
+      if (dupIdx !== -1) {
+        createdUser = {
+          ...this.usersDb.users[dupIdx],
+          displayName: reqItem.displayName || this.usersDb.users[dupIdx].displayName,
+          contactEmail: reqItem.contactEmail || this.usersDb.users[dupIdx].contactEmail,
+          department: reqItem.department || this.usersDb.users[dupIdx].department,
+          whatsappNumber:
+            reqItem.whatsappNumber || this.usersDb.users[dupIdx].whatsappNumber,
+          passwordHash: reqItem.passwordHash,
+          passwordSalt: reqItem.passwordSalt,
+          isActive: true,
+          updatedAt: now,
+        };
+        this.usersDb.users[dupIdx] = createdUser;
+      } else {
+        createdUser = {
+          id: `stf-${crypto.randomUUID().slice(0, 8)}`,
+          authType: 'staff',
+          username: cleanUsername,
+          email: `${cleanUsername}@staff.astonmataram.local`,
+          ...(reqItem.contactEmail ? { contactEmail: reqItem.contactEmail } : {}),
+          passwordHash: reqItem.passwordHash,
+          passwordSalt: reqItem.passwordSalt,
+          displayName: reqItem.displayName,
+          department: reqItem.department,
+          whatsappNumber: reqItem.whatsappNumber,
+          isDepartmentAdmin: false,
+          isActive: true,
+          isOwner: false,
+          permissions: [],
+          createdAt: now,
+          updatedAt: now,
+        };
+        this.usersDb.users.push(createdUser);
+      }
+    }
+
+    const updatedReq: AccessRequestRecord = {
+      ...reqItem,
+      status: 'approved',
+      reviewedAt: now,
+      reviewedBy: reviewerName || 'Admin',
+      passwordHash: undefined,
+      passwordSalt: undefined,
+    };
+    this.usersDb.accessRequests[idx] = updatedReq;
+    this.saveUsersDb();
+
+    return {
+      request: toPublicAccessRequest(updatedReq),
+      user: toPublicUserRecord(createdUser),
+    };
+  }
+
+  private rejectAccessRequest(
+    requestId: string,
+    reviewerName: string,
+    reason?: string
+  ): PublicAccessRequestRecord {
+    const idx = this.usersDb.accessRequests.findIndex((r) => r.id === requestId);
+    if (idx === -1) {
+      throw new Error('Permintaan akses tidak ditemukan.');
+    }
+    const reqItem = this.usersDb.accessRequests[idx];
+    if (reqItem.status !== 'pending') {
+      throw new Error('Permintaan akses ini sudah diproses sebelumnya.');
+    }
+    const updatedReq: AccessRequestRecord = {
+      ...reqItem,
+      status: 'rejected',
+      reviewedAt: new Date().toISOString(),
+      reviewedBy: reviewerName || 'Admin',
+      rejectReason:
+        typeof reason === 'string' && reason.trim()
+          ? reason.trim().slice(0, 200)
+          : undefined,
+      passwordHash: undefined,
+      passwordSalt: undefined,
+    };
+    this.usersDb.accessRequests[idx] = updatedReq;
+    this.saveUsersDb();
+    return toPublicAccessRequest(updatedReq);
+  }
+
+  private getDashboardSheetsStoredConfig(): SheetsSyncStoredConfig {
+    return sanitizeStoredSheetsSync(this.usersDb.sheetsSync);
+  }
+
+  private getDashboardSheetsPublicConfig(): SheetsSyncPublicConfig {
+    return toPublicSheetsSync(this.usersDb.sheetsSync);
+  }
+
+  private updateDashboardSheetsConfig(input: {
+    enabled?: boolean;
+    scriptUrl?: string;
+    scriptSecret?: string;
+    clearSecret?: boolean;
+  }): SheetsSyncPublicConfig {
+    const prev = sanitizeStoredSheetsSync(this.usersDb.sheetsSync);
+    const nextUrl =
+      input.scriptUrl !== undefined
+        ? String(input.scriptUrl || '').trim().slice(0, 400)
+        : prev.scriptUrl;
+    if (nextUrl) {
+      validateGoogleAppsScriptUrl(nextUrl);
+    }
+    const nextSecret = input.clearSecret
+      ? ''
+      : input.scriptSecret !== undefined && input.scriptSecret.trim()
+        ? input.scriptSecret.trim().slice(0, 200)
+        : prev.scriptSecret;
+
+    this.usersDb.sheetsSync = {
+      ...prev,
+      enabled:
+        (input.enabled !== undefined ? Boolean(input.enabled) : prev.enabled) &&
+        Boolean(nextUrl),
+      scriptUrl: nextUrl,
+      scriptSecret: nextSecret,
+    };
+    this.saveUsersDb();
+    return toPublicSheetsSync(this.usersDb.sheetsSync);
+  }
+
+  private recordDashboardSheetsStatus(
+    status: 'ok' | 'error',
+    message: string,
+    spreadsheetName?: string
+  ): void {
+    const prev = sanitizeStoredSheetsSync(this.usersDb.sheetsSync);
+    this.usersDb.sheetsSync = {
+      ...prev,
+      lastSyncAt: new Date().toISOString(),
+      lastSyncStatus: status,
+      lastSyncMessage: message.slice(0, 300),
+      lastSyncedSpreadsheetName:
+        spreadsheetName || prev.lastSyncedSpreadsheetName,
+    };
+    this.saveUsersDb();
+  }
+
+  private async testDashboardGoogleSheetsConnection(override?: {
+    scriptUrl?: string;
+    scriptSecret?: string;
+  }): Promise<{ spreadsheetName: string; sheetsSync: SheetsSyncPublicConfig }> {
+    const saved = this.getDashboardSheetsStoredConfig();
+    const scriptUrl = (override?.scriptUrl ?? saved.scriptUrl).trim();
+    const scriptSecret =
+      override?.scriptSecret && override.scriptSecret.trim()
+        ? override.scriptSecret.trim()
+        : saved.scriptSecret;
+
+    const result = await callGoogleAppsScript({
+      scriptUrl,
+      scriptSecret,
+      action: 'ping',
+      timeoutMs: 15000,
+    });
+    const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
+    if (saved.scriptUrl === scriptUrl && scriptUrl) {
+      this.recordDashboardSheetsStatus('ok', `Terhubung ke "${ssName}".`, ssName);
+    }
+    return {
+      spreadsheetName: ssName,
+      sheetsSync: this.getDashboardSheetsPublicConfig(),
+    };
+  }
+
+  private async syncDashboardToGoogleSheetsNow(): Promise<{
+    spreadsheetName: string;
+    syncedCounts: Record<string, number>;
+    sheetsSync: SheetsSyncPublicConfig;
+  }> {
+    const cfg = this.getDashboardSheetsStoredConfig();
+    if (!cfg.scriptUrl) {
+      throw new Error(
+        'URL Web App Google Apps Script Dashboard belum diisi.'
+      );
+    }
+
+    const payload = {
+      users: this.usersDb.users.map(toPublicUserRecord),
+      accessRequests: this.usersDb.accessRequests.map(toPublicAccessRequest),
+      signageScreens: this.signageDb.screens,
+      signageEvents: this.signageDb.events,
+      meta: {
+        id: 'dashboard-meta-active',
+        updatedAt: new Date().toISOString(),
+        totalUsers: this.usersDb.users.length,
+        pendingRequests: this.getPendingAccessRequestsCount(),
+        totalScreens: this.signageDb.screens.length,
+        totalEvents: this.signageDb.events.length,
+      },
+    };
+
+    try {
+      const result = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'sync_all',
+        payload,
+        timeoutMs: 25000,
+      });
+      const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
+      this.recordDashboardSheetsStatus(
+        'ok',
+        `Sinkronisasi Dashboard ke "${ssName}" berhasil.`,
+        ssName
+      );
+      return {
+        spreadsheetName: ssName,
+        syncedCounts: result.syncedCounts || {},
+        sheetsSync: this.getDashboardSheetsPublicConfig(),
+      };
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal sinkronisasi Spreadsheet Dashboard.';
+      this.recordDashboardSheetsStatus('error', msg);
+      throw new Error(msg);
+    }
+  }
+
+  private async autoSyncDashboardSheetsIfEnabled(): Promise<void> {
+    const cfg = this.getDashboardSheetsStoredConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return;
+    try {
+      await this.syncDashboardToGoogleSheetsNow();
+    } catch {
+      // Status captured on sheetsSync
+    }
+  }
+
+  private async pullDashboardFromGoogleSheets(): Promise<{
+    spreadsheetName: string;
+    restoredCounts: Record<string, number>;
+    sheetsSync: SheetsSyncPublicConfig;
+  }> {
+    const cfg = this.getDashboardSheetsStoredConfig();
+    if (!cfg.scriptUrl) {
+      throw new Error(
+        'URL Web App Google Apps Script Dashboard belum diisi.'
+      );
+    }
+
+    const result = await callGoogleAppsScript({
+      scriptUrl: cfg.scriptUrl,
+      scriptSecret: cfg.scriptSecret,
+      action: 'fetch_all',
+      timeoutMs: 25000,
+    });
+    const remote = (result.payload || {}) as Record<string, unknown>;
+    const existingById = new Map<string, UserAccessRecord>(
+      this.usersDb.users.map((u) => [u.id, u])
+    );
+    const existingByIdentity = new Map<string, UserAccessRecord>(
+      this.usersDb.users.map((u) => [getCanonicalUserIdentityKey(u), u])
+    );
+
+    let restoredUsers = 0;
+    if (Array.isArray(remote.users) && remote.users.length > 0) {
+      const nextUsers: UserAccessRecord[] = [];
+      for (const item of remote.users) {
+        if (!item || typeof item !== 'object') continue;
+        const raw = item as Partial<UserAccessRecord>;
+        const authType: UserAuthType =
+          raw.authType === 'staff' || raw.username ? 'staff' : 'google';
+        const key = getCanonicalUserIdentityKey({
+          authType,
+          email: raw.email,
+          username: raw.username,
+          id: raw.id,
+        });
+        const localMatch =
+          (raw.id ? existingById.get(raw.id) : undefined) ||
+          existingByIdentity.get(key);
+        const now = new Date().toISOString();
+        nextUsers.push({
+          id:
+            typeof raw.id === 'string' && raw.id
+              ? raw.id
+              : localMatch?.id || `usr-${crypto.randomUUID().slice(0, 8)}`,
+          authType,
+          email: raw.email ? normalizeEmail(raw.email) : localMatch?.email || '',
+          ...(raw.contactEmail
+            ? { contactEmail: normalizeEmail(raw.contactEmail) }
+            : localMatch?.contactEmail
+              ? { contactEmail: localMatch.contactEmail }
+              : {}),
+          ...(raw.username
+            ? { username: normalizeUsername(raw.username) }
+            : localMatch?.username
+              ? { username: localMatch.username }
+              : {}),
+          passwordHash: localMatch?.passwordHash,
+          passwordSalt: localMatch?.passwordSalt,
+          displayName:
+            typeof raw.displayName === 'string' && raw.displayName.trim()
+              ? raw.displayName.trim().slice(0, 100)
+              : localMatch?.displayName || 'User',
+          department:
+            typeof raw.department === 'string'
+              ? sanitizeDepartment(raw.department)
+              : localMatch?.department,
+          whatsappNumber:
+            typeof raw.whatsappNumber === 'string' && raw.whatsappNumber
+              ? normalizeWhatsAppNumber(raw.whatsappNumber)
+              : localMatch?.whatsappNumber,
+          isDepartmentAdmin:
+            raw.isDepartmentAdmin !== undefined
+              ? Boolean(raw.isDepartmentAdmin)
+              : Boolean(localMatch?.isDepartmentAdmin),
+          avatarUrl:
+            typeof raw.avatarUrl === 'string'
+              ? raw.avatarUrl
+              : localMatch?.avatarUrl,
+          isActive:
+            raw.isActive !== undefined
+              ? Boolean(raw.isActive)
+              : localMatch?.isActive ?? true,
+          isOwner:
+            Boolean(raw.isOwner) ||
+            (authType === 'google' &&
+              normalizeEmail(raw.email || '') === OWNER_ADMIN_EMAIL),
+          permissions: sanitizePermissions(raw.permissions),
+          createdAt:
+            typeof raw.createdAt === 'string'
+              ? raw.createdAt
+              : localMatch?.createdAt || now,
+          updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : now,
+          lastLoginAt:
+            typeof raw.lastLoginAt === 'string'
+              ? raw.lastLoginAt
+              : localMatch?.lastLoginAt,
+        });
+      }
+      this.usersDb.users = nextUsers;
+      restoredUsers = nextUsers.length;
+    }
+
+    let restoredRequests = 0;
+    if (Array.isArray(remote.accessRequests)) {
+      const existingReqMap = new Map<string, AccessRequestRecord>(
+        this.usersDb.accessRequests.map((r) => [r.id, r])
+      );
+      const nextReqs: AccessRequestRecord[] = [];
+      for (const item of remote.accessRequests) {
+        if (!item || typeof item !== 'object') continue;
+        const raw = item as Partial<AccessRequestRecord>;
+        if (!raw.id || !raw.displayName) continue;
+        const prevReq = existingReqMap.get(raw.id);
+        nextReqs.push({
+          id: String(raw.id),
+          status:
+            raw.status === 'approved' || raw.status === 'rejected'
+              ? raw.status
+              : 'pending',
+          authType: raw.authType === 'google' ? 'google' : 'staff',
+          ...(raw.email ? { email: normalizeEmail(raw.email) } : {}),
+          ...(raw.contactEmail
+            ? { contactEmail: normalizeEmail(raw.contactEmail) }
+            : {}),
+          ...(raw.username
+            ? { username: normalizeUsername(raw.username) }
+            : {}),
+          passwordHash: prevReq?.passwordHash,
+          passwordSalt: prevReq?.passwordSalt,
+          displayName: String(raw.displayName).slice(0, 100),
+          department: sanitizeDepartment(raw.department) || 'Front Office',
+          whatsappNumber: normalizeWhatsAppNumber(raw.whatsappNumber),
+          createdAt:
+            typeof raw.createdAt === 'string'
+              ? raw.createdAt
+              : prevReq?.createdAt || new Date().toISOString(),
+          reviewedAt:
+            typeof raw.reviewedAt === 'string' ? raw.reviewedAt : undefined,
+          reviewedBy:
+            typeof raw.reviewedBy === 'string' ? raw.reviewedBy : undefined,
+          rejectReason:
+            typeof raw.rejectReason === 'string' ? raw.rejectReason : undefined,
+        });
+      }
+      this.usersDb.accessRequests = nextReqs;
+      restoredRequests = nextReqs.length;
+    }
+
+    this.ensureOwnerInvariant(this.usersDb);
+    this.saveUsersDb();
+
+    let restoredScreens = 0;
+    let restoredEvents = 0;
+    if (
+      Array.isArray(remote.signageScreens) ||
+      Array.isArray(remote.signageEvents)
+    ) {
+      if (Array.isArray(remote.signageScreens)) {
+        this.signageDb.screens = (
+          remote.signageScreens as SignageScreen[]
+        ).filter((s) => s && typeof s.id === 'string' && typeof s.slug === 'string');
+        restoredScreens = this.signageDb.screens.length;
+      }
+      if (Array.isArray(remote.signageEvents)) {
+        this.signageDb.events = (
+          remote.signageEvents as SignageEvent[]
+        ).filter((e) => e && typeof e.id === 'string' && typeof e.title === 'string');
+        restoredEvents = this.signageDb.events.length;
+      }
+      this.saveSignageDb();
+      this.broadcastSignageUpdates();
+    }
+
+    const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
+    this.recordDashboardSheetsStatus(
+      'ok',
+      `Data Dashboard berhasil dipulihkan dari "${ssName}".`,
+      ssName
+    );
+    return {
+      spreadsheetName: ssName,
+      restoredCounts: {
+        Users: restoredUsers,
+        AccessRequests: restoredRequests,
+        SignageScreens: restoredScreens,
+        SignageEvents: restoredEvents,
+      },
+      sheetsSync: this.getDashboardSheetsPublicConfig(),
+    };
   }
 
   private async verifyStaffCredentials(
@@ -947,7 +1820,9 @@ export class AstonHubDO implements DurableObject {
   ): UserAccessRecord | null {
     const cleanEmail = normalizeEmail(email);
     const idx = this.usersDb.users.findIndex(
-      (u) => normalizeEmail(u.email) === cleanEmail
+      (u) =>
+        (u.authType ?? (u.username ? 'staff' : 'google')) === 'google' &&
+        normalizeEmail(u.email) === cleanEmail
     );
     if (idx === -1) return null;
 
@@ -971,13 +1846,17 @@ export class AstonHubDO implements DurableObject {
   private deleteUser(id: string): boolean {
     const targetEmail = normalizeEmail(id);
     const idx = this.usersDb.users.findIndex(
-      (u) => u.id === id || normalizeEmail(u.email) === targetEmail
+      (u) =>
+        u.id === id ||
+        ((u.authType ?? 'google') === 'google' &&
+          normalizeEmail(u.email) === targetEmail)
     );
     if (idx === -1) return false;
     const target = this.usersDb.users[idx];
     if (
       target.isOwner ||
-      normalizeEmail(target.email) === OWNER_ADMIN_EMAIL
+      ((target.authType ?? 'google') === 'google' &&
+        normalizeEmail(target.email) === OWNER_ADMIN_EMAIL)
     ) {
       throw new Error('Akun admin utama tidak dapat dihapus.');
     }
@@ -990,7 +1869,8 @@ export class AstonHubDO implements DurableObject {
     const target = normalizeEmail(email);
     if (!target || target === OWNER_ADMIN_EMAIL) return false;
     const idx = this.usersDb.users.findIndex(
-      (u) => normalizeEmail(u.email) === target
+      (u) =>
+        normalizeEmail(u.email) === target && (u.authType ?? 'google') === 'google'
     );
     if (idx === -1) return false;
     if (this.usersDb.users[idx].isOwner) return false;
@@ -2243,6 +3123,9 @@ export class AstonHubDO implements DurableObject {
     if (pathname === '/api/auth/session' && method === 'GET') {
       const { payload } = await this.extractSessionAuth(request);
       const user = payload ? this.resolveSessionUser(payload) : null;
+      const canSeeUsers = Boolean(
+        user?.isRegistered && user?.isActive && user.permissions.includes('users')
+      );
       return jsonResponse({
         authenticated: Boolean(user),
         firebaseAuthEnabled:
@@ -2254,6 +3137,12 @@ export class AstonHubDO implements DurableObject {
           this.isGoogleOAuthConfigured(),
         callbackUrls: this.getCallbackUrls(request),
         user,
+        ...(canSeeUsers
+          ? {
+              pendingAccessRequestsCount:
+                this.getPendingAccessRequestsCount(),
+            }
+          : {}),
       });
     }
 
@@ -2646,6 +3535,9 @@ export class AstonHubDO implements DurableObject {
         ownerEmail: OWNER_ADMIN_EMAIL,
         departments: this.foStore.getDepartments(),
         users: this.usersDb.users.map(toPublicUserRecord),
+        accessRequests: this.listAccessRequestsSorted(),
+        pendingAccessRequestsCount: this.getPendingAccessRequestsCount(),
+        sheetsSync: this.getDashboardSheetsPublicConfig(),
       });
     }
 
@@ -2683,6 +3575,10 @@ export class AstonHubDO implements DurableObject {
           const user = await this.upsertStaffUser({
             username: typeof body.username === 'string' ? body.username : '',
             password: typeof body.password === 'string' ? body.password : undefined,
+            contactEmail:
+              typeof body.contactEmail === 'string'
+                ? body.contactEmail
+                : undefined,
             displayName,
             department,
             whatsappNumber,
@@ -2690,6 +3586,7 @@ export class AstonHubDO implements DurableObject {
             permissions,
             isActive,
           });
+          this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
           return jsonResponse({ ok: true, user }, 201);
         }
 
@@ -2702,6 +3599,7 @@ export class AstonHubDO implements DurableObject {
           permissions,
           isActive,
         });
+        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
         return jsonResponse({ ok: true, user }, 201);
       } catch (err) {
         return jsonResponse(
@@ -2736,6 +3634,8 @@ export class AstonHubDO implements DurableObject {
         isActive?: boolean;
         username?: string;
         password?: string;
+        email?: string;
+        contactEmail?: string;
       } = {};
       if (typeof body.displayName === 'string') {
         patch.displayName = body.displayName;
@@ -2763,11 +3663,19 @@ export class AstonHubDO implements DurableObject {
       if (typeof body.password === 'string' && body.password.trim()) {
         patch.password = body.password;
       }
+      if (typeof body.email === 'string') {
+        patch.email = body.email;
+      }
+      if (body.contactEmail !== undefined) {
+        patch.contactEmail =
+          typeof body.contactEmail === 'string' ? body.contactEmail : '';
+      }
       try {
         const updated = await this.updateUser(id, patch);
         if (!updated) {
           return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
         }
+        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
         return jsonResponse({ ok: true, user: updated });
       } catch (err) {
         return jsonResponse(
@@ -2796,7 +3704,8 @@ export class AstonHubDO implements DurableObject {
         ((existing.authType === 'staff' &&
           authUser.authType === 'staff' &&
           existing.username === authUser.username) ||
-          normalizeEmail(existing.email) === normalizeEmail(authUser.email))
+          ((existing.authType ?? 'google') === 'google' &&
+            normalizeEmail(existing.email) === normalizeEmail(authUser.email)))
       ) {
         return jsonResponse(
           { error: 'Anda tidak dapat menghapus akun yang sedang digunakan.' },
@@ -2808,12 +3717,282 @@ export class AstonHubDO implements DurableObject {
         if (!removed) {
           return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
         }
+        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
         return jsonResponse({ ok: true });
       } catch (err) {
         return jsonResponse(
           {
             error:
               err instanceof Error ? err.message : 'Gagal menghapus pengguna.',
+          },
+          400
+        );
+      }
+    }
+
+    // Request Access & Approval API
+    if (pathname === '/api/access-requests/departments' && method === 'GET') {
+      return jsonResponse({ departments: this.foStore.getDepartments() });
+    }
+
+    if (pathname === '/api/access-requests' && method === 'POST') {
+      if (!passesCsrfCheck(request)) {
+        return jsonResponse(
+          { error: 'Validasi keamanan permintaan gagal.' },
+          403
+        );
+      }
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const authType: UserAuthType =
+          body.authType === 'google' ? 'google' : 'staff';
+        const requestItem = await this.createAccessRequest({
+          authType,
+          email: typeof body.email === 'string' ? body.email : undefined,
+          contactEmail:
+            typeof body.contactEmail === 'string'
+              ? body.contactEmail
+              : undefined,
+          username: typeof body.username === 'string' ? body.username : undefined,
+          password: typeof body.password === 'string' ? body.password : undefined,
+          displayName:
+            typeof body.displayName === 'string' ? body.displayName : '',
+          department:
+            typeof body.department === 'string' ? body.department : '',
+          whatsappNumber:
+            typeof body.whatsappNumber === 'string' ? body.whatsappNumber : '',
+        });
+        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+        return jsonResponse({ ok: true, request: requestItem }, 201);
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal mengirim permintaan akses.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/access-requests' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      return jsonResponse({
+        accessRequests: this.listAccessRequestsSorted(),
+        pendingCount: this.getPendingAccessRequestsCount(),
+      });
+    }
+
+    if (
+      pathname.startsWith('/api/access-requests/') &&
+      pathname.endsWith('/approve') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'users');
+      if (errorResponse) return errorResponse;
+      const reqId = decodeURIComponent(
+        pathname.slice(
+          '/api/access-requests/'.length,
+          pathname.length - '/approve'.length
+        )
+      ).trim();
+      try {
+        const result = this.approveAccessRequest(
+          reqId,
+          authUser?.name || authUser?.email || 'Admin'
+        );
+        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          request: result.request,
+          user: result.user,
+          pendingCount: this.getPendingAccessRequestsCount(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyetujui permintaan akses.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/access-requests/') &&
+      pathname.endsWith('/reject') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'users');
+      if (errorResponse) return errorResponse;
+      const reqId = decodeURIComponent(
+        pathname.slice(
+          '/api/access-requests/'.length,
+          pathname.length - '/reject'.length
+        )
+      ).trim();
+      const body = (await request.json().catch(() => ({}))) as {
+        reason?: string;
+      };
+      try {
+        const updated = this.rejectAccessRequest(
+          reqId,
+          authUser?.name || authUser?.email || 'Admin',
+          typeof body.reason === 'string' ? body.reason : undefined
+        );
+        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          request: updated,
+          pendingCount: this.getPendingAccessRequestsCount(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menolak permintaan akses.',
+          },
+          400
+        );
+      }
+    }
+
+    // Dedicated Dashboard Google Spreadsheet Sync
+    if (pathname === '/api/dashboard/sheets/config' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      return jsonResponse({
+        ok: true,
+        sheetsSync: this.getDashboardSheetsPublicConfig(),
+      });
+    }
+
+    if (pathname === '/api/dashboard/sheets/config' && method === 'PUT') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      try {
+        const sheetsSync = this.updateDashboardSheetsConfig({
+          enabled:
+            typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          scriptUrl:
+            typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+          scriptSecret:
+            typeof body.scriptSecret === 'string'
+              ? body.scriptSecret
+              : undefined,
+          clearSecret: Boolean(body.clearSecret),
+        });
+        return jsonResponse({ ok: true, sheetsSync });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan konfigurasi Spreadsheet Dashboard.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/dashboard/sheets/test' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        scriptUrl?: string;
+        scriptSecret?: string;
+      };
+      try {
+        const result = await this.testDashboardGoogleSheetsConnection({
+          scriptUrl:
+            typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+          scriptSecret:
+            typeof body.scriptSecret === 'string'
+              ? body.scriptSecret
+              : undefined,
+        });
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menguji koneksi Spreadsheet Dashboard.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/dashboard/sheets/sync' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      try {
+        const result = await this.syncDashboardToGoogleSheetsNow();
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal sinkronisasi Spreadsheet Dashboard.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/dashboard/sheets/pull' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      try {
+        const result = await this.pullDashboardFromGoogleSheets();
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memulihkan data dari Spreadsheet Dashboard.',
           },
           400
         );
@@ -4996,6 +6175,7 @@ export class AstonHubDO implements DurableObject {
       this.signageDb.screens = [...this.signageDb.screens, screen];
       this.saveSignageDb();
       this.broadcastSignageUpdates();
+      this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
       return jsonResponse(screen, 201);
     }
 
@@ -5064,6 +6244,7 @@ export class AstonHubDO implements DurableObject {
       this.signageDb.screens[idx] = updated;
       this.saveSignageDb();
       this.broadcastSignageUpdates();
+      this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
       return jsonResponse(updated);
     }
 
@@ -5086,6 +6267,7 @@ export class AstonHubDO implements DurableObject {
       }));
       this.saveSignageDb();
       this.broadcastSignageUpdates();
+      this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
       return jsonResponse({ ok: true });
     }
 
@@ -5200,6 +6382,7 @@ export class AstonHubDO implements DurableObject {
       this.signageDb.events = [created, ...this.signageDb.events];
       this.saveSignageDb();
       this.broadcastSignageUpdates();
+      this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
       return jsonResponse(created, 201);
     }
 
@@ -5291,6 +6474,7 @@ export class AstonHubDO implements DurableObject {
         await this.safeDeleteUnreferencedUploads(removedUrls);
       }
       this.broadcastSignageUpdates();
+      this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
       return jsonResponse(updated);
     }
 
@@ -5315,6 +6499,7 @@ export class AstonHubDO implements DurableObject {
       this.saveSignageDb();
       await this.safeDeleteUnreferencedUploads(urls);
       this.broadcastSignageUpdates();
+      this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
       return jsonResponse({ ok: true });
     }
 

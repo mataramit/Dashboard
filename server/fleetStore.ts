@@ -378,6 +378,10 @@ export interface FleetStoreAdapterOptions {
   onSave?: (state: PersistedFleetState) => void;
 }
 
+const IS_CLOUDFLARE_RUNTIME =
+  typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined' ||
+  (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers');
+
 export class FleetStore {
   private devices: TVDevice[] = [];
   private groups: ScreenGroup[] = INITIAL_GROUPS.map((g) => ({ ...g }));
@@ -392,7 +396,7 @@ export class FleetStore {
   private onSave?: (state: PersistedFleetState) => void;
 
   constructor(options: FleetStoreAdapterOptions = {}) {
-    this.skipDisk = Boolean(options.skipDisk);
+    this.skipDisk = Boolean(options.skipDisk) || IS_CLOUDFLARE_RUNTIME;
     this.onSave = options.onSave;
 
     const loaded = options.initialState
@@ -1887,7 +1891,6 @@ export class FleetStore {
   }
 }
 
-export const fleetStore =
-  typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined'
-    ? new FleetStore({ skipDisk: true })
-    : new FleetStore();
+export const fleetStore = IS_CLOUDFLARE_RUNTIME
+  ? (undefined as unknown as FleetStore)
+  : new FleetStore();

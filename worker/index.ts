@@ -18,6 +18,7 @@ export { AstonHubDO };
 
 const PROVISION_SCRIPT = `#!/usr/bin/env bash
 # DisplayGrid Hotel Google TV Bulk Provisioning Script (ADB over LAN)
+# Pre-configured for https://aston-inn-mataram-dashboard.mataramit.workers.dev
 # Usage: ./provision-hotel-tv.sh <TV_IP_ADDRESS> <PAIRING_CODE>
 # Example: ./provision-hotel-tv.sh 192.168.50.101 A8K2P9
 
@@ -45,9 +46,36 @@ echo "[3/4] Granting Device Owner privilege (enables silent uninstall, Wi-Fi loc
 adb -s "\${TV_IP}:5555" shell dpm set-device-owner com.displaygrid.agent/.DisplayGridDeviceAdmin || true
 
 echo "[4/4] Launching DisplayGrid Kiosk Player..."
-adb -s "\${TV_IP}:5555" shell am start -n com.displaygrid.agent/.MainActivity --es pairingCode "$PAIRING_CODE"
+adb -s "\${TV_IP}:5555" shell am start -n com.displaygrid.agent/.MainActivity --es pairingCode "$PAIRING_CODE" --ez initLocalAdb true
 echo "Done. Check DisplayGrid Console to verify live heartbeat."
 `;
+
+async function serveDownloadAsset(
+  env: Env,
+  originUrl: URL,
+  assetFile: string,
+  downloadName: string,
+  contentType: string
+): Promise<Response> {
+  const assetUrl = new URL(originUrl.toString());
+  assetUrl.pathname = `/downloads/${assetFile}`;
+  assetUrl.search = '';
+  const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString()));
+  if (!assetRes.ok) {
+    return jsonResponse(
+      { error: `File ${downloadName} belum tersedia di bundle.` },
+      404
+    );
+  }
+  return new Response(assetRes.body, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Content-Disposition': `attachment; filename="${downloadName}"`,
+      'Cache-Control': 'public, max-age=300',
+    },
+  });
+}
 
 const IMAGE_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -386,8 +414,20 @@ async function handleGoogleDriveMediaGet(
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    const pathname = url.pathname;
+    const rawUrl = new URL(request.url);
+    const originalPathname = rawUrl.pathname;
+    const pathname =
+      originalPathname === '/ris' || originalPathname === '/ris/'
+        ? '/'
+        : originalPathname.startsWith('/ris/')
+          ? originalPathname.slice('/ris'.length)
+          : originalPathname;
+    const url = new URL(rawUrl.toString());
+    url.pathname = pathname;
+    const routedRequest =
+      pathname === originalPathname
+        ? request
+        : new Request(url.toString(), request);
     const method = request.method.toUpperCase();
 
     // 1. Edge Stateless Health & PMS Check
@@ -400,16 +440,16 @@ export default {
 
     // 2. Edge Stateless Translation / Voice / TTS
     if (pathname === '/api/translate' && method === 'POST') {
-      return handleTranslate(request, env);
+      return handleTranslate(routedRequest, env);
     }
     if (pathname === '/api/translate-auto' && method === 'POST') {
-      return handleTranslateAuto(request, env);
+      return handleTranslateAuto(routedRequest, env);
     }
     if (pathname === '/api/voice-turn' && method === 'POST') {
-      return handleVoiceTurn(request, env);
+      return handleVoiceTurn(routedRequest, env);
     }
     if (pathname === '/api/transcribe' && method === 'POST') {
-      return handleTranscribe(request, env);
+      return handleTranscribe(routedRequest, env);
     }
     if (pathname === '/api/tts' && method === 'GET') {
       return handleTts(url);
@@ -464,24 +504,94 @@ export default {
       });
     }
 
+    if (pathname === '/api/agent/download/android-project-zip' && method === 'GET') {
+      return serveDownloadAsset(
+        env,
+        url,
+        'DisplayGridAgent-AndroidProject.zip',
+        'DisplayGridAgent-AndroidProject.zip',
+        'application/zip'
+      );
+    }
+
+    if (pathname === '/api/agent/download/android-agent' && method === 'GET') {
+      return serveDownloadAsset(
+        env,
+        url,
+        'AgentForegroundService.kt',
+        'AgentForegroundService.kt',
+        'text/plain; charset=utf-8'
+      );
+    }
+
+    if (pathname === '/api/agent/download/provision-bat' && method === 'GET') {
+      return serveDownloadAsset(
+        env,
+        url,
+        'provision-tv-adb.bat',
+        'provision-tv-adb.bat',
+        'application/bat; charset=utf-8'
+      );
+    }
+
+    if (pathname === '/api/agent/download/lan-relay' && method === 'GET') {
+      return serveDownloadAsset(
+        env,
+        url,
+        'hotel-adb-relay.mjs',
+        'hotel-adb-relay.mjs',
+        'application/javascript; charset=utf-8'
+      );
+    }
+
+    if (pathname === '/api/agent/download/start-relay-bat' && method === 'GET') {
+      return serveDownloadAsset(
+        env,
+        url,
+        'start-adb-relay.bat',
+        'start-adb-relay.bat',
+        'application/bat; charset=utf-8'
+      );
+    }
+
+    if (pathname === '/api/agent/download/start-grid-bat' && method === 'GET') {
+      return serveDownloadAsset(
+        env,
+        url,
+        'start-displaygrid.bat',
+        'start-displaygrid.bat',
+        'application/bat; charset=utf-8'
+      );
+    }
+
+    if (pathname === '/api/agent/download/start-tunnel-bat' && method === 'GET') {
+      return serveDownloadAsset(
+        env,
+        url,
+        'start-public-tunnel.bat',
+        'start-public-tunnel.bat',
+        'application/bat; charset=utf-8'
+      );
+    }
+
     // 4. Digital Signage Media Serving (Google Drive Proxy + Optional R2 Fallback)
     if (
       pathname.startsWith('/api/signage/gdrive/') &&
       (method === 'GET' || method === 'HEAD')
     ) {
       const rawFileId = pathname.slice('/api/signage/gdrive/'.length);
-      return handleGoogleDriveMediaGet(request, rawFileId);
+      return handleGoogleDriveMediaGet(routedRequest, rawFileId);
     }
 
     if (pathname === '/api/signage/upload' && method === 'POST') {
-      return handleSignageUpload(request, env);
+      return handleSignageUpload(routedRequest, env);
     }
 
     if (
       pathname.startsWith('/uploads/') &&
       (method === 'GET' || method === 'HEAD')
     ) {
-      return handleUploadsGet(request, env, pathname);
+      return handleUploadsGet(routedRequest, env, pathname);
     }
 
     // 5. Stateful Hubs routed to AstonHubDO (WebSocket /ws, SSE, Fleet, Signage, Auth, Users)
@@ -492,10 +602,10 @@ export default {
       pathname === '/auth/callback/' ||
       pathname.startsWith('/api/')
     ) {
-      return getHubStub(env).fetch(request);
+      return getHubStub(env).fetch(routedRequest);
     }
 
     // 6. Frontend Static Assets & SPA Routing Fallback
-    return env.ASSETS.fetch(request);
+    return env.ASSETS.fetch(routedRequest);
   },
 };

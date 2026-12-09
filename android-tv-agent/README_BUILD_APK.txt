@@ -23,6 +23,7 @@ Cara Pasang ke Google TV:
    adb install -r DisplayGridAgent.apk
    adb shell dpm set-device-owner com.displaygrid.agent/.DisplayGridDeviceAdmin
 3. Buka aplikasi "DisplayGrid TV Agent" di TV:
-   - Isi URL Server DisplayGrid Anda (contoh: https://... atau URL tunnel PC Server)
+   - URL Server sudah otomatis terisi ke Cloudflare Dashboard:
+     https://aston-inn-mataram-dashboard.mataramit.workers.dev
    - Isi 6-Digit Pairing Code yang muncul saat klik "+ Tambah & Connect TV" di Dashboard
    - Klik "Hubungkan TV ke Server". Selesai!

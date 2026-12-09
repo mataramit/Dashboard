@@ -415,13 +415,17 @@ function createSeedState(): ModDatabaseState {
   };
 }
 
+const IS_CLOUDFLARE_RUNTIME =
+  typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined' ||
+  (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers');
+
 export class ModStore {
   private state: ModDatabaseState;
   private skipDisk: boolean;
   private onChange?: (state: ModDatabaseState) => void;
 
   constructor(options: ModStoreOptions = {}) {
-    this.skipDisk = Boolean(options.skipDisk);
+    this.skipDisk = Boolean(options.skipDisk) || IS_CLOUDFLARE_RUNTIME;
     this.onChange = options.onChange;
     this.state = options.initialState
       ? this.normalizeState(options.initialState)
@@ -1867,4 +1871,6 @@ export class ModStore {
   }
 }
 
-export const modStore = new ModStore();
+export const modStore = IS_CLOUDFLARE_RUNTIME
+  ? (undefined as unknown as ModStore)
+  : new ModStore();

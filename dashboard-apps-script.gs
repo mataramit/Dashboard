@@ -3,6 +3,8 @@
  * =====================================================================
  * Pasang script ini di Google Spreadsheet khusus Dashboard:
  * https://docs.google.com/spreadsheets/d/1bKPdzXC_-SwzXdgQ401hHCKgcQO5R-1NnG0a0COf490/edit
+ * Web App Deployment URL aktif:
+ * https://script.google.com/macros/s/AKfycbw6DrITPYbQW3rGknzUlhC1h7yAkfyydah3TFoI5aH9GO6bjQ6CC-zt4ps8ix0NwCPvrA/exec
  *
  * Cara Pasang:
  * 1. Buka Google Spreadsheet Dashboard Anda.

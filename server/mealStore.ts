@@ -327,8 +327,9 @@ function createSeedState(): MealDatabaseState {
     feedbackSubmissions: [],
     history: [],
     sheetsSync: {
-      enabled: false,
-      scriptUrl: '',
+      enabled: true,
+      scriptUrl:
+        'https://script.google.com/macros/s/AKfycbyBXc8HZEeFW67qZ5F4q0iATYOjODz6yCbvbSpJ3k8NoQAIdMfB1TmItsacODVieazPbg/exec',
       scriptSecret: '',
     },
   };
@@ -492,13 +493,17 @@ export function computeFeedbackAnalytics(
   };
 }
 
+const IS_CLOUDFLARE_RUNTIME =
+  typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined' ||
+  (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers');
+
 export class MealStore {
   private readonly skipDisk: boolean;
   private readonly onChange?: (state: MealDatabaseState) => void;
   private state: MealDatabaseState;
 
   constructor(options: MealStoreOptions = {}) {
-    this.skipDisk = Boolean(options.skipDisk);
+    this.skipDisk = Boolean(options.skipDisk) || IS_CLOUDFLARE_RUNTIME;
     this.onChange = options.onChange;
     if (options.initialState) {
       this.state = this.hydrateState(options.initialState);
@@ -578,11 +583,17 @@ export class MealStore {
       feedbackCampaigns,
       feedbackSubmissions,
       history,
-      sheetsSync: sanitizeStoredSheetsSync(raw.sheetsSync),
+      sheetsSync:
+        raw.sheetsSync !== undefined
+          ? sanitizeStoredSheetsSync(raw.sheetsSync)
+          : seed.sheetsSync,
     };
   }
 
   private loadFromDisk(): MealDatabaseState {
+    if (this.skipDisk) {
+      return createSeedState();
+    }
     try {
       if (fs.existsSync(MEAL_DB_FILE)) {
         const raw = fs.readFileSync(MEAL_DB_FILE, 'utf8');
@@ -1630,4 +1641,6 @@ export class MealStore {
   }
 }
 
-export const mealStore = new MealStore();
+export const mealStore = IS_CLOUDFLARE_RUNTIME
+  ? (undefined as unknown as MealStore)
+  : new MealStore();

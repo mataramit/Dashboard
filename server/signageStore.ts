@@ -116,6 +116,40 @@ export function getSignageState(): SignageStatePayload {
   };
 }
 
+export function getSignageSnapshotForSync(): {
+  screens: SignageScreen[];
+  events: SignageEvent[];
+} {
+  return {
+    screens: db.screens,
+    events: db.events,
+  };
+}
+
+export function restoreSignageFromSync(input: {
+  screens?: SignageScreen[];
+  events?: SignageEvent[];
+}): { screens: number; events: number } {
+  const nextScreens = Array.isArray(input.screens)
+    ? input.screens.filter(
+        (s) => s && typeof s.id === 'string' && typeof s.slug === 'string'
+      )
+    : db.screens;
+  const nextEvents = Array.isArray(input.events)
+    ? input.events.filter(
+        (e) => e && typeof e.id === 'string' && typeof e.title === 'string'
+      )
+    : db.events;
+
+  db = {
+    screens: nextScreens,
+    events: nextEvents,
+  };
+  saveDatabase(db);
+  broadcastSignageUpdates();
+  return { screens: nextScreens.length, events: nextEvents.length };
+}
+
 function isEventCurrentlyActive(event: SignageEvent, nowMs: number): boolean {
   if (!event.isActive) return false;
   if (event.mediaItems.length === 0) return false;

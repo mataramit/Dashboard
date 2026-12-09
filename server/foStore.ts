@@ -288,8 +288,9 @@ export function createInitialFoState(): FoDatabaseState {
         phoneNumberId: '',
       },
       sheetsSync: {
-        enabled: false,
-        scriptUrl: '',
+        enabled: true,
+        scriptUrl:
+          'https://script.google.com/macros/s/AKfycbwFRu8APtoMHbN3yExz-TD1ggsun903O5rBB6I2Fiq3e-JxvWhsjsYrsEFF2DLJg7f_/exec',
         scriptSecret: '',
       },
       updatedAt: now,
@@ -375,7 +376,10 @@ function hydrateState(raw?: Partial<FoDatabaseState>): FoDatabaseState {
       departments: cleanStringList(settingsRaw?.departments, DEFAULT_DEPARTMENTS),
       priorities: cleanStringList(settingsRaw?.priorities, DEFAULT_PRIORITIES),
       whatsappGateway: sanitizeStoredGateway(settingsRaw?.whatsappGateway),
-      sheetsSync: sanitizeStoredSheetsSync(settingsRaw?.sheetsSync),
+      sheetsSync:
+        settingsRaw?.sheetsSync !== undefined
+          ? sanitizeStoredSheetsSync(settingsRaw.sheetsSync)
+          : base.settings.sheetsSync,
       updatedAt:
         typeof settingsRaw?.updatedAt === 'string'
           ? settingsRaw.updatedAt
@@ -426,13 +430,17 @@ function toPublicGatewayConfig(
   };
 }
 
+const IS_CLOUDFLARE_RUNTIME =
+  typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined' ||
+  (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers');
+
 export class FoStore {
   private state: FoDatabaseState;
   private skipDisk: boolean;
   private onChange?: (state: FoDatabaseState) => void;
 
   constructor(options: FoStoreOptions = {}) {
-    this.skipDisk = Boolean(options.skipDisk);
+    this.skipDisk = Boolean(options.skipDisk) || IS_CLOUDFLARE_RUNTIME;
     this.onChange = options.onChange;
     if (options.initialState) {
       this.state = hydrateState(options.initialState);
@@ -444,6 +452,9 @@ export class FoStore {
   }
 
   private loadFromDisk(): FoDatabaseState {
+    if (this.skipDisk) {
+      return createInitialFoState();
+    }
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
@@ -1629,4 +1640,6 @@ export class FoStore {
   }
 }
 
-export const foStore = new FoStore();
+export const foStore = IS_CLOUDFLARE_RUNTIME
+  ? (undefined as unknown as FoStore)
+  : new FoStore();

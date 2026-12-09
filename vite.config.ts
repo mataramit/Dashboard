@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {buildZipBuffer, collectDirectoryEntries} from './server/zipArchive';
 
 export default defineConfig(() => {
   return {
@@ -55,7 +56,8 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
+          globIgnores: ['downloads/**'],
+          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/downloads\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -107,6 +109,74 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+
+          if (fs.existsSync(distDir)) {
+            const downloadsDir = path.resolve(distDir, 'downloads');
+            fs.mkdirSync(downloadsDir, {recursive: true});
+
+            const androidProjectDir = path.resolve(__dirname, 'android-tv-agent');
+            if (fs.existsSync(androidProjectDir)) {
+              const entries = collectDirectoryEntries(
+                androidProjectDir,
+                'android-tv-agent',
+                (relPath, content) => {
+                  if (relPath.endsWith('.bat')) {
+                    return Buffer.from(
+                      content.toString('utf8').replace(/\r?\n/g, '\r\n'),
+                      'utf8',
+                    );
+                  }
+                  return content;
+                },
+              );
+              const zipBuffer = buildZipBuffer(entries);
+              fs.writeFileSync(
+                path.join(downloadsDir, 'DisplayGridAgent-AndroidProject.zip'),
+                zipBuffer,
+              );
+            }
+
+            const singleFiles: Array<{src: string; dest: string; crlf?: boolean}> = [
+              {
+                src: 'android-tv-agent/app/src/main/java/com/displaygrid/agent/AgentForegroundService.kt',
+                dest: 'AgentForegroundService.kt',
+              },
+              {
+                src: 'android-tv-agent/provision-tv-adb.bat',
+                dest: 'provision-tv-adb.bat',
+                crlf: true,
+              },
+              {
+                src: 'hotel-adb-relay.mjs',
+                dest: 'hotel-adb-relay.mjs',
+              },
+              {
+                src: 'start-adb-relay.bat',
+                dest: 'start-adb-relay.bat',
+                crlf: true,
+              },
+              {
+                src: 'start-displaygrid.bat',
+                dest: 'start-displaygrid.bat',
+                crlf: true,
+              },
+              {
+                src: 'start-public-tunnel.bat',
+                dest: 'start-public-tunnel.bat',
+                crlf: true,
+              },
+            ];
+
+            for (const item of singleFiles) {
+              const absSrc = path.resolve(__dirname, item.src);
+              if (!fs.existsSync(absSrc)) continue;
+              const raw = fs.readFileSync(absSrc);
+              const out = item.crlf
+                ? Buffer.from(raw.toString('utf8').replace(/\r?\n/g, '\r\n'), 'utf8')
+                : raw;
+              fs.writeFileSync(path.join(downloadsDir, item.dest), out);
+            }
           }
         },
       },

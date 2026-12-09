@@ -29,8 +29,10 @@ import {
   deleteEvent,
   deleteScreen,
   getPublicScreenPayload,
+  getSignageSnapshotForSync,
   getSignageState,
   registerSseClient,
+  restoreSignageFromSync,
   safeDeleteUnreferencedUploads,
   unregisterSseClient,
   updateEvent,
@@ -1300,18 +1302,35 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const dashboardSignageSyncProvider = {
+    getSignage: getSignageSnapshotForSync,
+    restoreSignage: restoreSignageFromSync,
+  };
+  const autoSyncDashboardSheets = () => {
+    void usersStore.autoSyncToGoogleSheetsIfEnabled(dashboardSignageSyncProvider);
+  };
+
   // ============================================================================
   // Firebase Authentication & Users Access Control API
   // ============================================================================
   app.get('/api/auth/session', async (req, res) => {
     const { payload } = await extractSessionAuthWithFirebaseFallback(req);
     const user = payload ? resolveSessionUser(payload) : null;
+    const canSeeUsers = Boolean(
+      user?.isRegistered && user?.isActive && user.permissions.includes('users')
+    );
     res.json({
       authenticated: Boolean(user),
       firebaseAuthEnabled: Boolean(firebaseAdminAuth),
       googleOAuthConfigured: Boolean(firebaseAdminAuth) || isGoogleOAuthConfigured(),
       callbackUrls: getCallbackUrls(req),
       user,
+      ...(canSeeUsers
+        ? {
+            pendingAccessRequestsCount:
+              usersStore.getPendingAccessRequestsCount(),
+          }
+        : {}),
     });
   });
 
@@ -1649,12 +1668,15 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Users Management CRUD (protected by 'users' menu permission)
+  // Users Management CRUD & Access Requests (protected by 'users' menu permission)
   app.get('/api/users', requireMenuPermission('users'), (_req, res) => {
     res.json({
       ownerEmail: OWNER_ADMIN_EMAIL,
       departments: foStore.getDepartments(),
       users: usersStore.listUsers(),
+      accessRequests: usersStore.listAccessRequests(),
+      pendingAccessRequestsCount: usersStore.getPendingAccessRequestsCount(),
+      sheetsSync: usersStore.getSheetsSyncPublicConfig(),
     });
   });
 
@@ -1682,9 +1704,14 @@ async function startServer() {
           typeof req.body?.username === 'string' ? req.body.username : '';
         const password =
           typeof req.body?.password === 'string' ? req.body.password : undefined;
+        const contactEmail =
+          typeof req.body?.contactEmail === 'string'
+            ? req.body.contactEmail
+            : undefined;
         const user = await usersStore.upsertStaffUser({
           username,
           password,
+          contactEmail,
           displayName,
           department,
           whatsappNumber,
@@ -1692,6 +1719,7 @@ async function startServer() {
           permissions,
           isActive,
         });
+        autoSyncDashboardSheets();
         res.status(201).json({ ok: true, user });
         return;
       }
@@ -1706,6 +1734,7 @@ async function startServer() {
         permissions,
         isActive,
       });
+      autoSyncDashboardSheets();
       res.status(201).json({ ok: true, user });
     } catch (err) {
       res.status(400).json({
@@ -1725,6 +1754,8 @@ async function startServer() {
       isActive?: boolean;
       username?: string;
       password?: string;
+      email?: string;
+      contactEmail?: string;
     } = {};
 
     if (typeof req.body?.displayName === 'string') {
@@ -1755,6 +1786,13 @@ async function startServer() {
     if (typeof req.body?.password === 'string' && req.body.password.trim()) {
       patch.password = req.body.password;
     }
+    if (typeof req.body?.email === 'string') {
+      patch.email = req.body.email;
+    }
+    if (req.body?.contactEmail !== undefined) {
+      patch.contactEmail =
+        typeof req.body.contactEmail === 'string' ? req.body.contactEmail : '';
+    }
 
     try {
       const updated = await usersStore.updateUser(id, patch);
@@ -1762,6 +1800,7 @@ async function startServer() {
         res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
         return;
       }
+      autoSyncDashboardSheets();
       res.json({ ok: true, user: updated });
     } catch (err) {
       res.status(400).json({
@@ -1783,7 +1822,8 @@ async function startServer() {
       ((existing.authType === 'staff' &&
         authUser.authType === 'staff' &&
         existing.username === authUser.username) ||
-        normalizeEmail(existing.email) === normalizeEmail(authUser.email))
+        ((existing.authType ?? 'google') === 'google' &&
+          normalizeEmail(existing.email) === normalizeEmail(authUser.email)))
     ) {
       res.status(400).json({ error: 'Anda tidak dapat menghapus akun yang sedang digunakan.' });
       return;
@@ -1794,6 +1834,7 @@ async function startServer() {
         res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
         return;
       }
+      autoSyncDashboardSheets();
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({
@@ -1801,6 +1842,233 @@ async function startServer() {
       });
     }
   });
+
+  // Public Request Access submission & Admin Approval/Rejection
+  app.get('/api/access-requests/departments', (_req, res) => {
+    res.json({ departments: foStore.getDepartments() });
+  });
+
+  app.post('/api/access-requests', async (req, res) => {
+    if (!passesCsrfCheck(req)) {
+      res.status(403).json({ error: 'Validasi keamanan permintaan gagal.' });
+      return;
+    }
+    try {
+      const authType: UserAuthType =
+        req.body?.authType === 'google' ? 'google' : 'staff';
+      const requestItem = await usersStore.createAccessRequest({
+        authType,
+        email: typeof req.body?.email === 'string' ? req.body.email : undefined,
+        contactEmail:
+          typeof req.body?.contactEmail === 'string'
+            ? req.body.contactEmail
+            : undefined,
+        username:
+          typeof req.body?.username === 'string' ? req.body.username : undefined,
+        password:
+          typeof req.body?.password === 'string' ? req.body.password : undefined,
+        displayName:
+          typeof req.body?.displayName === 'string' ? req.body.displayName : '',
+        department:
+          typeof req.body?.department === 'string' ? req.body.department : '',
+        whatsappNumber:
+          typeof req.body?.whatsappNumber === 'string'
+            ? req.body.whatsappNumber
+            : '',
+      });
+      autoSyncDashboardSheets();
+      res.status(201).json({ ok: true, request: requestItem });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengirim permintaan akses.',
+      });
+    }
+  });
+
+  app.get('/api/access-requests', requireMenuPermission('users'), (_req, res) => {
+    res.json({
+      accessRequests: usersStore.listAccessRequests(),
+      pendingCount: usersStore.getPendingAccessRequestsCount(),
+    });
+  });
+
+  app.post(
+    '/api/access-requests/:id/approve',
+    requireMenuPermission('users'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser?: ResolvedSessionUser }
+      ).authUser;
+      const id = String(req.params.id || '').trim();
+      try {
+        const result = usersStore.approveAccessRequest(
+          id,
+          authUser?.name || authUser?.email || 'Admin'
+        );
+        autoSyncDashboardSheets();
+        res.json({
+          ok: true,
+          request: result.request,
+          user: result.user,
+          pendingCount: usersStore.getPendingAccessRequestsCount(),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyetujui permintaan akses.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/access-requests/:id/reject',
+    requireMenuPermission('users'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser?: ResolvedSessionUser }
+      ).authUser;
+      const id = String(req.params.id || '').trim();
+      const reason =
+        typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+      try {
+        const updated = usersStore.rejectAccessRequest(
+          id,
+          authUser?.name || authUser?.email || 'Admin',
+          reason
+        );
+        autoSyncDashboardSheets();
+        res.json({
+          ok: true,
+          request: updated,
+          pendingCount: usersStore.getPendingAccessRequestsCount(),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menolak permintaan akses.',
+        });
+      }
+    }
+  );
+
+  // Dedicated Dashboard Google Spreadsheet Sync
+  app.get(
+    '/api/dashboard/sheets/config',
+    requireMenuPermission('users'),
+    (_req, res) => {
+      res.json({
+        ok: true,
+        sheetsSync: usersStore.getSheetsSyncPublicConfig(),
+      });
+    }
+  );
+
+  app.put(
+    '/api/dashboard/sheets/config',
+    requireMenuPermission('users'),
+    (req, res) => {
+      try {
+        const sheetsSync = usersStore.updateSheetsSyncConfig({
+          enabled:
+            typeof req.body?.enabled === 'boolean'
+              ? req.body.enabled
+              : undefined,
+          scriptUrl:
+            typeof req.body?.scriptUrl === 'string'
+              ? req.body.scriptUrl
+              : undefined,
+          scriptSecret:
+            typeof req.body?.scriptSecret === 'string'
+              ? req.body.scriptSecret
+              : undefined,
+          clearSecret: Boolean(req.body?.clearSecret),
+        });
+        res.json({ ok: true, sheetsSync });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyimpan konfigurasi Spreadsheet Dashboard.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/dashboard/sheets/test',
+    requireMenuPermission('users'),
+    async (req, res) => {
+      try {
+        const result = await usersStore.testGoogleSheetsConnection({
+          scriptUrl:
+            typeof req.body?.scriptUrl === 'string'
+              ? req.body.scriptUrl
+              : undefined,
+          scriptSecret:
+            typeof req.body?.scriptSecret === 'string'
+              ? req.body.scriptSecret
+              : undefined,
+        });
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menguji koneksi Spreadsheet Dashboard.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/dashboard/sheets/sync',
+    requireMenuPermission('users'),
+    async (_req, res) => {
+      try {
+        const result = await usersStore.syncToGoogleSheetsNow(
+          dashboardSignageSyncProvider
+        );
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal sinkronisasi Spreadsheet Dashboard.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/dashboard/sheets/pull',
+    requireMenuPermission('users'),
+    async (_req, res) => {
+      try {
+        const result = await usersStore.pullFromGoogleSheets(
+          dashboardSignageSyncProvider
+        );
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memulihkan data dari Spreadsheet Dashboard.',
+        });
+      }
+    }
+  );
 
   // ============================================================================
   // FO Operations API (Granular sub-menu guards, Offer Handle internal to FO)
@@ -3977,6 +4245,7 @@ async function startServer() {
       fitMode: body.fitMode,
       muteVideo: body.muteVideo,
     });
+    autoSyncDashboardSheets();
     res.status(201).json(created);
   });
 
@@ -4012,6 +4281,7 @@ async function startServer() {
       res.status(404).json({ error: 'Screen tidak ditemukan.' });
       return;
     }
+    autoSyncDashboardSheets();
     res.json(updated);
   });
 
@@ -4022,6 +4292,7 @@ async function startServer() {
       res.status(404).json({ error: 'Screen tidak ditemukan.' });
       return;
     }
+    autoSyncDashboardSheets();
     res.json({ ok: true });
   });
 
@@ -4149,6 +4420,7 @@ async function startServer() {
       isActive: body.isActive ?? true,
       mediaItems,
     });
+    autoSyncDashboardSheets();
     res.status(201).json(created);
   });
 
@@ -4203,6 +4475,7 @@ async function startServer() {
       res.status(404).json({ error: 'Event atau promo tidak ditemukan.' });
       return;
     }
+    autoSyncDashboardSheets();
     res.json(updated);
   });
 
@@ -4213,6 +4486,7 @@ async function startServer() {
       res.status(404).json({ error: 'Event atau promo tidak ditemukan.' });
       return;
     }
+    autoSyncDashboardSheets();
     res.json({ ok: true });
   });
 
@@ -4407,24 +4681,19 @@ async function startServer() {
       return;
     }
 
-    const forwardedHost =
-      typeof req.headers['x-forwarded-host'] === 'string'
-        ? req.headers['x-forwarded-host'].split(',')[0].trim()
-        : undefined;
-    const hostHeader = forwardedHost || req.get('host');
-    const forwardedProto =
-      typeof req.headers['x-forwarded-proto'] === 'string'
-        ? req.headers['x-forwarded-proto'].split(',')[0].trim()
-        : req.protocol;
-    let requestedServer = hostHeader ? `${forwardedProto}://${hostHeader}` : '';
+    let requestedServer = 'https://aston-inn-mataram-dashboard.mataramit.workers.dev';
     if (typeof req.query.server === 'string' && req.query.server.trim()) {
       try {
         const parsed = new URL(req.query.server.trim());
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const isLocal =
+          parsed.hostname === 'localhost' ||
+          parsed.hostname === '127.0.0.1' ||
+          parsed.hostname.endsWith('.local');
+        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !isLocal) {
           requestedServer = parsed.origin;
         }
       } catch {
-        // fallback to derived origin
+        // fallback to Cloudflare default URL
       }
     }
 
@@ -4432,7 +4701,8 @@ async function startServer() {
       if (relPath.endsWith('strings.xml') && requestedServer) {
         const updated = content
           .toString('utf8')
-          .replace('https://YOUR-DISPLAYGRID-SERVER-URL', requestedServer);
+          .replace('https://YOUR-DISPLAYGRID-SERVER-URL', requestedServer)
+          .replace('https://aston-inn-mataram-dashboard.mataramit.workers.dev', requestedServer);
         return Buffer.from(updated, 'utf8');
       }
       if (relPath.endsWith('.bat')) {

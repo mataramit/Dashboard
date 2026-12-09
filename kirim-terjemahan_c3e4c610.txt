@@ -1,0 +1,3409 @@
+=== FILE: .env.example ===
+# GEMINI_API_KEY: Required for fast neural translation and audio transcription fallback.
+# AI Studio automatically injects this at runtime from user secrets.
+GEMINI_API_KEY="MY_GEMINI_API_KEY"
+
+# GOOGLE_TRANSLATE_API_KEY: Optional official Google Cloud Translation v2 API key.
+# When set, /api/translate prioritizes official Google Cloud Translation v2.
+GOOGLE_TRANSLATE_API_KEY=
+
+# APP_URL: The URL where this applet is hosted.
+APP_URL="MY_APP_URL"
+
+
+=== FILE: index.html ===
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Aston Inn Mataram Translater</title>
+    <meta
+      name="description"
+      content="Penerjemah suara real-time yang ringan, cepat, dan akurat untuk Aston Inn Mataram dengan dukungan teks dan suara otomatis."
+    />
+    <meta property="og:title" content="Aston Inn Mataram Translater" />
+    <meta
+      property="og:description"
+      content="Penerjemah suara real-time yang ringan, cepat, dan akurat untuk Aston Inn Mataram dengan dukungan teks dan suara otomatis."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- PWA & Mobile Safari Meta Tags -->
+    <meta name="theme-color" content="#00215B" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Aston Trans" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+
+    <!-- Brand Typography: Cinzel (ASTON wordmark) + Plus Jakarta Sans (UI & Transcripts) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#F7F8FA] text-slate-900 antialiased selection:bg-[#D6964A]/20 selection:text-[#00215B]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
+
+=== FILE: metadata.json ===
+{
+  "name": "Aston Inn Mataram Translater",
+  "description": "Penerjemah suara real-time yang ringan, cepat, dan akurat untuk Aston Inn Mataram dengan dukungan teks dan suara otomatis.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
+
+=== FILE: package.json ===
+{
+  "name": "react-example",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
+    "build": "vite build",
+    "preview": "vite preview",
+    "clean": "rm -rf dist server.js",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0",
+    "vite-plugin-pwa": "^2.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "@types/express": "^4.17.21"
+  }
+}
+
+
+=== FILE: README.md ===
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
+
+# Run and deploy your AI Studio app
+
+This contains everything you need to run your app locally.
+
+View your app in AI Studio: https://ai.studio/apps/77bfc8b8-1f8f-4d29-ab57-a2e2ba6036a2
+
+## Run Locally
+
+**Prerequisites:**  Node.js
+
+
+1. Install dependencies:
+   `npm install`
+2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+3. Run the app:
+   `npm run dev`
+
+
+=== FILE: server.ts ===
+import 'dotenv/config';
+import express from 'express';
+import http from 'http';
+import path from 'path';
+import {fileURLToPath} from 'url';
+import {GoogleGenAI, ThinkingLevel, Type} from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const isProduction = process.env.NODE_ENV === 'production';
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} melebihi batas waktu (${ms}ms).`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+// Allowlisted languages mapped to human-readable English names and Google TTS codes
+const ALLOWED_LANGUAGES: Record<string, {name: string; ttsCode: string}> = {
+  id: {name: 'Indonesian', ttsCode: 'id'},
+  en: {name: 'English', ttsCode: 'en'},
+  ja: {name: 'Japanese', ttsCode: 'ja'},
+  ko: {name: 'Korean', ttsCode: 'ko'},
+  'zh-CN': {name: 'Simplified Chinese (Mandarin)', ttsCode: 'zh-CN'},
+  ar: {name: 'Arabic', ttsCode: 'ar'},
+  nl: {name: 'Dutch', ttsCode: 'nl'},
+  fr: {name: 'French', ttsCode: 'fr'},
+  de: {name: 'German', ttsCode: 'de'},
+  es: {name: 'Spanish', ttsCode: 'es'},
+  ru: {name: 'Russian', ttsCode: 'ru'},
+  ms: {name: 'Malay', ttsCode: 'ms'},
+  th: {name: 'Thai', ttsCode: 'th'},
+  vi: {name: 'Vietnamese', ttsCode: 'vi'},
+  it: {name: 'Italian', ttsCode: 'it'},
+  pt: {name: 'Portuguese', ttsCode: 'pt'},
+  hi: {name: 'Hindi', ttsCode: 'hi'},
+  tr: {name: 'Turkish', ttsCode: 'tr'},
+};
+
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/webm',
+  'audio/webm;codecs=opus',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/ogg;codecs=opus',
+  'audio/wav',
+  'audio/mpeg',
+]);
+
+// Bounded in-memory translation cache for instant repeat responses
+const translationCache = new Map<string, {translatedText: string; engine: string}>();
+const MAX_CACHE_ENTRIES = 500;
+
+function setCache(key: string, value: {translatedText: string; engine: string}) {
+  if (translationCache.size >= MAX_CACHE_ENTRIES) {
+    const firstKey = translationCache.keys().next().value;
+    if (firstKey) translationCache.delete(firstKey);
+  }
+  translationCache.set(key, value);
+}
+
+// Track Google public gtx cooldown when egress IP is rate-limited (429)
+let googlePublicBlockedUntil = 0;
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+async function translateWithOfficialGoogleApi(
+  text: string,
+  sourceLang: string,
+  targetLang: string,
+  apiKey: string
+): Promise<{translatedText: string; detectedSourceLang?: string}> {
+  const params = new URLSearchParams({
+    key: apiKey,
+    q: text,
+    target: targetLang,
+    format: 'text',
+  });
+  if (sourceLang !== 'auto') {
+    params.set('source', sourceLang);
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3500);
+  try {
+    const response = await fetch(
+      'https://translation.googleapis.com/language/translate/v2',
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: params.toString(),
+        signal: controller.signal,
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`Google Cloud Translation status ${response.status}`);
+    }
+    const json = (await response.json()) as {
+      data?: {
+        translations?: Array<{
+          translatedText?: string;
+          detectedSourceLanguage?: string;
+        }>;
+      };
+    };
+    const item = json.data?.translations?.[0];
+    if (!item?.translatedText) {
+      throw new Error('Empty translation payload from Google Cloud Translation');
+    }
+    return {
+      translatedText: item.translatedText,
+      detectedSourceLang: item.detectedSourceLanguage,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function translateWithGooglePublic(
+  text: string,
+  sourceLang: string,
+  targetLang: string
+): Promise<{translatedText: string; detectedSourceLang?: string}> {
+  const url = new URL('https://translate.googleapis.com/translate_a/single');
+  url.searchParams.set('client', 'gtx');
+  url.searchParams.set('sl', sourceLang);
+  url.searchParams.set('tl', targetLang);
+  url.searchParams.set('dt', 't');
+  url.searchParams.set('q', text);
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1400);
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+      },
+      signal: controller.signal,
+    });
+    if (response.status === 429 || response.status === 403) {
+      googlePublicBlockedUntil = Date.now() + 5 * 60 * 1000;
+      throw new Error(`Google Translate rate limited (${response.status})`);
+    }
+    if (!response.ok) {
+      throw new Error(`Google Translate HTTP ${response.status}`);
+    }
+    const data = (await response.json()) as unknown[];
+    const segments = Array.isArray(data?.[0]) ? (data[0] as unknown[][]) : [];
+    const translatedText = segments
+      .map((seg) => (typeof seg?.[0] === 'string' ? seg[0] : ''))
+      .join('')
+      .trim();
+    if (!translatedText) {
+      throw new Error('Empty Google Translate response');
+    }
+    const detectedSourceLang =
+      typeof data?.[2] === 'string' ? data[2] : undefined;
+    return {translatedText, detectedSourceLang};
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function translateWithGeminiFast(
+  text: string,
+  sourceLang: string,
+  targetLang: string
+): Promise<string> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error('Translation service unavailable: missing GEMINI_API_KEY');
+  }
+
+  const targetName = ALLOWED_LANGUAGES[targetLang]?.name ?? targetLang;
+  const sourceName =
+    sourceLang === 'auto'
+      ? 'the detected source language'
+      : (ALLOWED_LANGUAGES[sourceLang]?.name ?? sourceLang);
+
+  const response = await withTimeout(
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Translate from ${sourceName} into ${targetName}:\n${text}`,
+      config: {
+        thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
+        systemInstruction:
+          'You are a real-time professional voice translator for Aston Inn Mataram hotel. Translate the input accurately, naturally, and idiomatically into the target language. Output ONLY the final translated text with proper punctuation and zero commentary, quotes, or markdown.',
+      },
+    }),
+    9000,
+    'Terjemahan AI'
+  );
+
+  const translated = response.text?.trim();
+  if (!translated) {
+    throw new Error('Empty translation returned from Gemini');
+  }
+  return translated;
+}
+
+async function detectPairAndTranslateText(
+  text: string,
+  langA: string,
+  langB: string
+): Promise<{
+  detectedLang: string;
+  targetLang: string;
+  translatedText: string;
+  engine: string;
+}> {
+  const officialKey = process.env.GOOGLE_TRANSLATE_API_KEY?.trim();
+
+  // Fast path: if official Google Translate key is available or public endpoint is open,
+  // auto-detect source language first when possible.
+  if (officialKey || Date.now() >= googlePublicBlockedUntil) {
+    try {
+      const probe = officialKey
+        ? await translateWithOfficialGoogleApi(text, 'auto', langB, officialKey)
+        : await translateWithGooglePublic(text, 'auto', langB);
+
+      const detected = probe.detectedSourceLang?.toLowerCase() ?? '';
+      const langBBase = langB.split('-')[0].toLowerCase();
+      const langABase = langA.split('-')[0].toLowerCase();
+
+      if (detected && (detected === langB.toLowerCase() || detected === langBBase)) {
+        // Input was actually langB -> translate into langA
+        const toA = officialKey
+          ? await translateWithOfficialGoogleApi(text, langB, langA, officialKey)
+          : await translateWithGooglePublic(text, langB, langA);
+        return {
+          detectedLang: langB,
+          targetLang: langA,
+          translatedText: toA.translatedText,
+          engine: 'google-translate',
+        };
+      }
+
+      if (detected && (detected === langA.toLowerCase() || detected === langABase)) {
+        return {
+          detectedLang: langA,
+          targetLang: langB,
+          translatedText: probe.translatedText,
+          engine: 'google-translate',
+        };
+      }
+    } catch {
+      // Fall through to Gemini bilingual detector + translator
+    }
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error('Translation service unavailable: missing GEMINI_API_KEY');
+  }
+
+  const nameA = ALLOWED_LANGUAGES[langA]?.name ?? langA;
+  const nameB = ALLOWED_LANGUAGES[langB]?.name ?? langB;
+
+  const response = await withTimeout(
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Language A: ${nameA} (${langA})\nLanguage B: ${nameB} (${langB})\nInput text:\n${text}`,
+      config: {
+        thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
+        systemInstruction:
+          'Detect whether the input text is Language A or Language B (choose the closest match if mixed or another language, defaulting to A if unclear and B if closer to B), then translate it accurately and naturally into the OTHER language of the pair. Output ONLY JSON.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            detectedSide: {
+              type: Type.STRING,
+              description: 'Either "A" if input is Language A, or "B" if input is Language B.',
+            },
+            translatedText: {
+              type: Type.STRING,
+              description: 'The accurate natural translation in the opposite language.',
+            },
+          },
+          required: ['detectedSide', 'translatedText'],
+        },
+      },
+    }),
+    9000,
+    'Deteksi bahasa'
+  );
+
+  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+    detectedSide?: string;
+    translatedText?: string;
+  };
+  const isB = parsed.detectedSide?.toUpperCase() === 'B';
+  const detectedLang = isB ? langB : langA;
+  const targetLang = isB ? langA : langB;
+  const translatedText = parsed.translatedText?.trim();
+
+  if (!translatedText) {
+    throw new Error('Empty bilingual translation result');
+  }
+
+  return {
+    detectedLang,
+    targetLang,
+    translatedText,
+    engine: 'google-neural',
+  };
+}
+
+async function createServer() {
+  const app = express();
+  app.use(express.json({limit: '10mb'}));
+
+  // Health endpoint
+  app.get('/api/health', (_req, res) => {
+    res.json({ok: true});
+  });
+
+  // Bilingual auto-detect text translation endpoint (Language A <-> Language B)
+  app.post('/api/translate-auto', async (req, res) => {
+    try {
+      const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      const langA = typeof req.body?.langA === 'string' ? req.body.langA.trim() : 'id';
+      const langB = typeof req.body?.langB === 'string' ? req.body.langB.trim() : 'en';
+
+      if (!rawText) {
+        return res.status(400).json({error: 'Teks tidak boleh kosong.'});
+      }
+      if (rawText.length > 2500) {
+        return res.status(400).json({error: 'Teks terlalu panjang (maksimal 2500 karakter).'});
+      }
+      if (!ALLOWED_LANGUAGES[langA] || !ALLOWED_LANGUAGES[langB]) {
+        return res.status(400).json({error: 'Pasangan bahasa tidak valid.'});
+      }
+      if (langA === langB) {
+        return res.json({
+          detectedLang: langA,
+          targetLang: langB,
+          translatedText: rawText,
+          engine: 'direct',
+        });
+      }
+
+      const cacheKey = `pair:${langA}:${langB}:${rawText}`;
+      const cached = translationCache.get(cacheKey);
+      if (cached) {
+        try {
+          const parsedCached = JSON.parse(cached.translatedText) as {
+            detectedLang: string;
+            targetLang: string;
+            translatedText: string;
+          };
+          return res.json({...parsedCached, engine: cached.engine, cached: true});
+        } catch {
+          // Ignore malformed cache
+        }
+      }
+
+      const result = await detectPairAndTranslateText(rawText, langA, langB);
+      setCache(cacheKey, {
+        translatedText: JSON.stringify({
+          detectedLang: result.detectedLang,
+          targetLang: result.targetLang,
+          translatedText: result.translatedText,
+        }),
+        engine: result.engine,
+      });
+
+      return res.json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal menerjemahkan teks.';
+      return res.status(502).json({error: message});
+    }
+  });
+
+  // Bilingual auto-detect voice turn: transcribes audio, detects A vs B, translates to opposite
+  app.post('/api/voice-turn', async (req, res) => {
+    try {
+      const audioBase64 =
+        typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+      const rawMime =
+        typeof req.body?.mimeType === 'string'
+          ? req.body.mimeType.trim().toLowerCase()
+          : 'audio/webm';
+      const langA = typeof req.body?.langA === 'string' ? req.body.langA.trim() : 'id';
+      const langB = typeof req.body?.langB === 'string' ? req.body.langB.trim() : 'en';
+
+      if (!audioBase64 || audioBase64.length > 8 * 1024 * 1024) {
+        return res.status(400).json({error: 'Data audio tidak valid atau terlalu besar.'});
+      }
+      if (!ALLOWED_LANGUAGES[langA] || !ALLOWED_LANGUAGES[langB]) {
+        return res.status(400).json({error: 'Pasangan bahasa tidak valid.'});
+      }
+
+      const normalizedMime = rawMime.split(';')[0];
+      if (
+        !ALLOWED_AUDIO_MIME_TYPES.has(rawMime) &&
+        !ALLOWED_AUDIO_MIME_TYPES.has(normalizedMime)
+      ) {
+        return res.status(400).json({error: 'Format audio tidak didukung.'});
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'Layanan suara memerlukan GEMINI_API_KEY di panel Secrets.',
+        });
+      }
+
+      const nameA = ALLOWED_LANGUAGES[langA].name;
+      const nameB = ALLOWED_LANGUAGES[langB].name;
+
+      let hasSpeech = false;
+      let detectedSide: 'A' | 'B' = 'A';
+      let transcript = '';
+      let translatedText = '';
+      let engine = 'google-neural';
+
+      try {
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: normalizedMime,
+                    data: audioBase64,
+                  },
+                },
+                {
+                  text: `Listen to this audio carefully. The two active conversation languages are:\n- Language A: ${nameA} (${langA})\n- Language B: ${nameB} (${langB})\n\n1. If there is only silence, breathing, or background noise with no clear spoken words, set hasSpeech to false and leave transcript and translatedText empty. Do NOT invent or repeat prompt instructions.\n2. If someone is speaking, transcribe ONLY the exact spoken words in their original language into "transcript".\n3. Set "detectedSide" to "A" if spoken in ${nameA}, or "B" if spoken in ${nameB}.\n4. Translate "transcript" naturally and accurately into the OTHER language of the pair and put it in "translatedText".`,
+                },
+              ],
+            },
+            config: {
+              thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  hasSpeech: {type: Type.BOOLEAN},
+                  detectedSide: {type: Type.STRING},
+                  transcript: {type: Type.STRING},
+                  translatedText: {type: Type.STRING},
+                },
+                required: ['hasSpeech', 'detectedSide', 'transcript', 'translatedText'],
+              },
+            },
+          }),
+          10000,
+          'Pemrosesan suara'
+        );
+
+        const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+          hasSpeech?: boolean;
+          detectedSide?: string;
+          transcript?: string;
+          translatedText?: string;
+        };
+
+        hasSpeech = Boolean(parsed.hasSpeech);
+        transcript = (parsed.transcript ?? '').trim();
+        translatedText = (parsed.translatedText ?? '').trim();
+        detectedSide = parsed.detectedSide?.toUpperCase() === 'B' ? 'B' : 'A';
+      } catch (voiceErr) {
+        const errMsg =
+          voiceErr instanceof Error ? voiceErr.message : 'Gagal memproses audio.';
+        throw new Error(errMsg);
+      }
+
+      if (!hasSpeech || !transcript) {
+        return res.json({empty: true});
+      }
+
+      const detectedLang = detectedSide === 'B' ? langB : langA;
+      const targetLang = detectedSide === 'B' ? langA : langB;
+
+      // If fallback path produced transcript without translation, or if official Google Translate API key is set,
+      // translate/refine using Google Translate pipeline.
+      const officialKey = process.env.GOOGLE_TRANSLATE_API_KEY?.trim();
+      if (!translatedText || officialKey) {
+        try {
+          const textResult = await detectPairAndTranslateText(transcript, langA, langB);
+          return res.json({
+            empty: false,
+            transcript,
+            detectedLang: textResult.detectedLang,
+            targetLang: textResult.targetLang,
+            translatedText: textResult.translatedText,
+            engine: textResult.engine,
+          });
+        } catch {
+          if (!translatedText) {
+            throw new Error('Gagal menerjemahkan ucapan.');
+          }
+        }
+      }
+
+      return res.json({
+        empty: false,
+        transcript,
+        detectedLang,
+        targetLang,
+        translatedText,
+        engine,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal memproses suara.';
+      return res.status(502).json({error: message});
+    }
+  });
+
+  // Real-time text translation endpoint (Google Translate API + ultra-fast Gemini fallback)
+  app.post('/api/translate', async (req, res) => {
+    try {
+      const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      const sourceLang =
+        typeof req.body?.sourceLang === 'string' ? req.body.sourceLang.trim() : 'auto';
+      const targetLang =
+        typeof req.body?.targetLang === 'string' ? req.body.targetLang.trim() : 'en';
+
+      if (!rawText) {
+        return res.status(400).json({error: 'Teks tidak boleh kosong.'});
+      }
+      if (rawText.length > 2500) {
+        return res.status(400).json({error: 'Teks terlalu panjang (maksimal 2500 karakter).'});
+      }
+      if (sourceLang !== 'auto' && !ALLOWED_LANGUAGES[sourceLang]) {
+        return res.status(400).json({error: 'Bahasa sumber tidak valid.'});
+      }
+      if (!ALLOWED_LANGUAGES[targetLang]) {
+        return res.status(400).json({error: 'Bahasa tujuan tidak valid.'});
+      }
+
+      if (sourceLang !== 'auto' && sourceLang === targetLang) {
+        return res.json({
+          translatedText: rawText,
+          engine: 'direct',
+        });
+      }
+
+      const cacheKey = `${sourceLang}:${targetLang}:${rawText}`;
+      const cached = translationCache.get(cacheKey);
+      if (cached) {
+        return res.json({
+          translatedText: cached.translatedText,
+          engine: cached.engine,
+          cached: true,
+        });
+      }
+
+      const officialKey = process.env.GOOGLE_TRANSLATE_API_KEY?.trim();
+      if (officialKey) {
+        try {
+          const result = await translateWithOfficialGoogleApi(
+            rawText,
+            sourceLang,
+            targetLang,
+            officialKey
+          );
+          setCache(cacheKey, {
+            translatedText: result.translatedText,
+            engine: 'google-translate',
+          });
+          return res.json({
+            translatedText: result.translatedText,
+            detectedSourceLang: result.detectedSourceLang,
+            engine: 'google-translate',
+          });
+        } catch {
+          // Fall through to next provider
+        }
+      }
+
+      if (Date.now() >= googlePublicBlockedUntil) {
+        try {
+          const result = await translateWithGooglePublic(
+            rawText,
+            sourceLang,
+            targetLang
+          );
+          setCache(cacheKey, {
+            translatedText: result.translatedText,
+            engine: 'google-translate',
+          });
+          return res.json({
+            translatedText: result.translatedText,
+            detectedSourceLang: result.detectedSourceLang,
+            engine: 'google-translate',
+          });
+        } catch {
+          // Fall through to fast neural Gemini translation
+        }
+      }
+
+      const translatedText = await translateWithGeminiFast(
+        rawText,
+        sourceLang,
+        targetLang
+      );
+      setCache(cacheKey, {translatedText, engine: 'google-neural'});
+      return res.json({
+        translatedText,
+        engine: 'google-neural',
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal menerjemahkan teks.';
+      return res.status(502).json({error: message});
+    }
+  });
+
+  // Google Translate TTS Audio Proxy (native high-clarity voice for mobile & desktop)
+  app.get('/api/tts', async (req, res) => {
+    try {
+      const tl = typeof req.query.tl === 'string' ? req.query.tl.trim() : '';
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+      const langConfig = ALLOWED_LANGUAGES[tl];
+      if (!langConfig) {
+        return res.status(400).json({error: 'Kode bahasa TTS tidak valid.'});
+      }
+      if (!q || q.length > 220) {
+        return res.status(400).json({error: 'Panjang teks TTS harus 1â€“220 karakter.'});
+      }
+
+      const ttsUrl = new URL('https://translate.google.com/translate_tts');
+      ttsUrl.searchParams.set('ie', 'UTF-8');
+      ttsUrl.searchParams.set('client', 'tw-ob');
+      ttsUrl.searchParams.set('tl', langConfig.ttsCode);
+      ttsUrl.searchParams.set('q', q);
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const upstream = await fetch(ttsUrl.toString(), {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+            Referer: 'https://translate.google.com/',
+          },
+          signal: controller.signal,
+        });
+
+        if (!upstream.ok) {
+          return res.status(502).json({error: 'Layanan suara sedang sibuk.'});
+        }
+
+        const audioBuffer = Buffer.from(await upstream.arrayBuffer());
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.send(audioBuffer);
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch {
+      return res.status(502).json({error: 'Gagal mengambil audio suara.'});
+    }
+  });
+
+  // Audio transcription fallback for browsers without Web Speech API
+  app.post('/api/transcribe', async (req, res) => {
+    try {
+      const audioBase64 =
+        typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+      const rawMime =
+        typeof req.body?.mimeType === 'string'
+          ? req.body.mimeType.trim().toLowerCase()
+          : 'audio/webm';
+      const sourceLang =
+        typeof req.body?.sourceLang === 'string' ? req.body.sourceLang.trim() : 'id';
+
+      if (!audioBase64 || audioBase64.length > 8 * 1024 * 1024) {
+        return res.status(400).json({error: 'Data audio tidak valid atau terlalu besar.'});
+      }
+
+      const normalizedMime = rawMime.split(';')[0];
+      if (
+        !ALLOWED_AUDIO_MIME_TYPES.has(rawMime) &&
+        !ALLOWED_AUDIO_MIME_TYPES.has(normalizedMime)
+      ) {
+        return res.status(400).json({error: 'Format audio tidak didukung.'});
+      }
+
+      const langName = ALLOWED_LANGUAGES[sourceLang]?.name ?? 'Indonesian';
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'Transkripsi server memerlukan GEMINI_API_KEY di panel Secrets.',
+        });
+      }
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: normalizedMime,
+                data: audioBase64,
+              },
+            },
+            {
+              text: `Transcribe this spoken audio accurately in ${langName}. Return ONLY the exact spoken words without timestamps, labels, or commentary. If silent or unintelligible, return an empty string.`,
+            },
+          ],
+        },
+      });
+
+      return res.json({text: (response.text ?? '').trim()});
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal mentranskripsi suara.';
+      return res.status(502).json({error: message});
+    }
+  });
+
+  const httpServer = http.createServer(app);
+
+  if (isProduction) {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  } else {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    const {createServer: createViteServer} = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : {server: httpServer},
+        ws: {server: httpServer},
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Aston Inn Mataram Translater running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
+
+
+=== FILE: tsconfig.json ===
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "experimentalDecorators": true,
+    "useDefineForClassFields": false,
+    "module": "ESNext",
+    "types": ["vite/client", "vite-plugin-pwa/client"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "allowJs": true,
+    "jsx": "react-jsx",
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    },
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  },
+  "exclude": ["dist"]
+}
+
+
+=== FILE: vite.config.ts ===
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import fs from 'fs';
+import path from 'path';
+import {defineConfig} from 'vite';
+import {VitePWA} from 'vite-plugin-pwa';
+
+export default defineConfig(() => {
+  return {
+    plugins: [
+      react(),
+      tailwindcss(),
+      VitePWA({
+        registerType: 'autoUpdate',
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
+        manifest: {
+          id: '/',
+          name: 'Aston Inn Mataram Translater',
+          short_name: 'Aston Trans',
+          description:
+            'Penerjemah suara real-time yang ringan, cepat, dan akurat untuk Aston Inn Mataram.',
+          theme_color: '#00215B',
+          background_color: '#F7F8FA',
+          display: 'standalone',
+          orientation: 'portrait',
+          start_url: '/',
+          scope: '/',
+          icons: [
+            {
+              src: '/pwa-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+        },
+        workbox: {
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//],
+          runtimeCaching: [
+            {
+              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'google-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'gstatic-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+          ],
+        },
+        devOptions: {
+          enabled: true,
+          type: 'module',
+        },
+      }),
+      // Copies src/assets into dist/ so root-relative URLs like
+      // "/src/assets/images/..." still resolve in production builds.
+      {
+        name: 'copy-unbundled-src-assets',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distAssets = path.resolve(distDir, 'src/assets');
+          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
+            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+        },
+      },
+    ],
+    resolve: {
+      alias: {
+        '@': path.resolve(__dirname, '.'),
+      },
+    },
+    server: {
+      // HMR is disabled in AI Studio via DISABLE_HMR env var.
+      ...(process.env.DISABLE_HMR === 'true' ? {hmr: false as const} : {}),
+      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    },
+  };
+});
+
+
+=== FILE: public/icon.svg ===
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="astonNavy" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#002B75"/>
+      <stop offset="100%" stop-color="#00163D"/>
+    </linearGradient>
+    <linearGradient id="astonGold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E8B46C"/>
+      <stop offset="50%" stop-color="#D6964A"/>
+      <stop offset="100%" stop-color="#B67830"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#astonNavy)"/>
+  <rect x="24" y="24" width="464" height="464" rx="88" fill="none" stroke="url(#astonGold)" stroke-width="4" stroke-opacity="0.35"/>
+  <!-- Geometric Aston A Crest + Voice Wave -->
+  <path d="M256 106 L152 346 L186 346 L210 288 L302 288 L326 346 L360 346 Z M222 258 L256 172 L290 258 Z" fill="url(#astonGold)"/>
+  <!-- Subtle soundwave arcs -->
+  <path d="M126 210 C106 234 106 278 126 302" fill="none" stroke="#E8B46C" stroke-width="14" stroke-linecap="round" opacity="0.85"/>
+  <path d="M386 210 C406 234 406 278 386 302" fill="none" stroke="#E8B46C" stroke-width="14" stroke-linecap="round" opacity="0.85"/>
+  <!-- Bottom wordmark bar -->
+  <text x="256" y="406" text-anchor="middle" font-family="Georgia, serif" font-size="44" font-weight="700" letter-spacing="10" fill="#FFFFFF">ASTON</text>
+  <text x="256" y="438" text-anchor="middle" font-family="Arial, sans-serif" font-size="18" font-weight="600" letter-spacing="6" fill="#E8B46C">MATARAM</text>
+</svg>
+
+
+=== FILE: src/App.tsx ===
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {
+  ArrowLeftRight,
+  Check,
+  Copy,
+  Keyboard,
+  Mic,
+  Send,
+  Square,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {AstonLogo} from './components/AstonLogo';
+import {LanguageDropdown} from './components/LanguageDropdown';
+import {OfflineIndicator} from './components/OfflineIndicator';
+import {PWAInstallButton} from './components/PWAInstallButton';
+import {getLanguageByCode} from './data/languages';
+import {
+  processVoiceTurn,
+  speakTranslatedText,
+  stopSpeaking,
+  translateAutoPairText,
+  unlockAudioPlayback,
+} from './services/translatorService';
+
+interface HistoryEntry {
+  id: string;
+  sourceLang: string;
+  targetLang: string;
+  sourceText: string;
+  translatedText: string;
+  timestamp: string;
+}
+
+type ListenMode = 'continuous' | 'single';
+
+interface SpeechRecognitionResultItem {
+  transcript: string;
+}
+
+interface SpeechRecognitionResult {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionResultItem;
+}
+
+interface SpeechRecognitionEvent extends Event {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: SpeechRecognitionResult;
+  };
+}
+
+interface SpeechRecognitionErrorEvent extends Event {
+  error: string;
+}
+
+interface BrowserSpeechRecognition extends EventTarget {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEvent) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+declare global {
+  interface Window {
+    SpeechRecognition?: new () => BrowserSpeechRecognition;
+    webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+  }
+}
+
+const SESSION_HISTORY_KEY = 'aston_inn_mataram_session_history_v1';
+
+function loadSessionHistory(): HistoryEntry[] {
+  try {
+    const raw = sessionStorage.getItem(SESSION_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as HistoryEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatNowTime(): string {
+  return new Date().toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function pickAudioMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return 'audio/webm';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
+  for (const type of candidates) {
+    if (MediaRecorder.isTypeSupported(type)) return type;
+  }
+  return '';
+}
+
+export default function App() {
+  const [langA, setLangA] = useState<string>('id');
+  const [langB, setLangB] = useState<string>('en');
+  const [activeListenLang, setActiveListenLang] = useState<string>('id');
+  const [listenMode, setListenMode] = useState<ListenMode>('continuous');
+  const [autoSpeak, setAutoSpeak] = useState<boolean>(true);
+  const [showTextInput, setShowTextInput] = useState<boolean>(false);
+  const [manualText, setManualText] = useState<string>('');
+
+  const [isListening, setIsListening] = useState<boolean>(false);
+  const [isTranslating, setIsTranslating] = useState<boolean>(false);
+  const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
+
+  const [activeDirection, setActiveDirection] = useState<{
+    from: string;
+    to: string;
+  }>({from: 'id', to: 'en'});
+  const [interimTranscript, setInterimTranscript] = useState<string>('');
+  const [sourceText, setSourceText] = useState<string>('');
+  const [translatedText, setTranslatedText] = useState<string>('');
+  const [errorMessage, setErrorMessage] = useState<string>('');
+  const [copied, setCopied] = useState<boolean>(false);
+
+  const [history, setHistory] = useState<HistoryEntry[]>(loadSessionHistory);
+
+  // Refs to prevent stale closures in async Web Speech / Audio callbacks
+  const langARef = useRef(langA);
+  const langBRef = useRef(langB);
+  const activeListenLangRef = useRef(activeListenLang);
+  const listenModeRef = useRef(listenMode);
+  const autoSpeakRef = useRef(autoSpeak);
+
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const keepListeningRef = useRef<boolean>(false);
+  const isSpeakingRef = useRef<boolean>(false);
+  const isTranslatingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    langARef.current = langA;
+  }, [langA]);
+
+  useEffect(() => {
+    langBRef.current = langB;
+  }, [langB]);
+
+  useEffect(() => {
+    activeListenLangRef.current = activeListenLang;
+  }, [activeListenLang]);
+
+  useEffect(() => {
+    listenModeRef.current = listenMode;
+  }, [listenMode]);
+
+  useEffect(() => {
+    autoSpeakRef.current = autoSpeak;
+  }, [autoSpeak]);
+
+  // Keep session-only history (automatically clears when app/tab closes)
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(SESSION_HISTORY_KEY, JSON.stringify(history));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [history]);
+
+  const hasWebSpeech =
+    typeof window !== 'undefined' &&
+    Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  const stopAllCapture = useCallback(() => {
+    keepListeningRef.current = false;
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.abort();
+      } catch {
+        // Ignore
+      }
+      recognitionRef.current = null;
+    }
+
+    if (
+      mediaRecorderRef.current &&
+      mediaRecorderRef.current.state !== 'inactive'
+    ) {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // Ignore
+      }
+    }
+    mediaRecorderRef.current = null;
+
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+
+    setIsListening(false);
+    setInterimTranscript('');
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopAllCapture();
+      stopSpeaking();
+      abortControllerRef.current?.abort();
+    };
+  }, [stopAllCapture]);
+
+  const startWebSpeechTurn = useCallback(
+    (listenCode: string) => {
+      const SpeechRec =
+        window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) return false;
+
+      if (restartTimerRef.current !== null) {
+        window.clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = null;
+      }
+
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.onend = null;
+          recognitionRef.current.onerror = null;
+          recognitionRef.current.onresult = null;
+          recognitionRef.current.abort();
+        } catch {
+          // Ignore
+        }
+        recognitionRef.current = null;
+      }
+
+      const rec = new SpeechRec();
+      const listenConfig = getLanguageByCode(listenCode);
+      rec.lang = listenConfig.speechCode;
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+
+      let committedTranscript = '';
+      let latestInterim = '';
+      let fatalError = false;
+
+      rec.onresult = (event: SpeechRecognitionEvent) => {
+        let interim = '';
+        let finals = '';
+
+        for (let i = 0; i < event.results.length; i++) {
+          const result = event.results[i];
+          const chunk = result[0]?.transcript ?? '';
+          if (result.isFinal) {
+            finals += chunk + ' ';
+          } else {
+            interim += chunk;
+          }
+        }
+
+        if (finals.trim()) {
+          committedTranscript = finals.trim();
+        }
+        latestInterim = interim.trim();
+        const combinedPreview = [committedTranscript, latestInterim]
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        setInterimTranscript(combinedPreview);
+      };
+
+      rec.onerror = (event: SpeechRecognitionErrorEvent) => {
+        if (event.error === 'no-speech' || event.error === 'aborted') {
+          return;
+        }
+        if (
+          event.error === 'not-allowed' ||
+          event.error === 'service-not-allowed'
+        ) {
+          fatalError = true;
+          keepListeningRef.current = false;
+          setIsListening(false);
+          setInterimTranscript('');
+          setErrorMessage(
+            'Izin mikrofon ditolak. Aktifkan akses mikrofon pada pengaturan browser.'
+          );
+          return;
+        }
+        if (event.error === 'network') {
+          fatalError = true;
+          keepListeningRef.current = false;
+          setIsListening(false);
+          setInterimTranscript('');
+          setErrorMessage(
+            'Koneksi pengenalan suara terputus. Periksa jaringan internet Anda.'
+          );
+        }
+      };
+
+      rec.onend = async () => {
+        recognitionRef.current = null;
+        if (fatalError) return;
+
+        const spoken = (committedTranscript || latestInterim).trim();
+        setInterimTranscript('');
+
+        if (!spoken) {
+          if (
+            keepListeningRef.current &&
+            listenModeRef.current === 'continuous' &&
+            !isSpeakingRef.current &&
+            !isTranslatingRef.current
+          ) {
+            restartTimerRef.current = window.setTimeout(() => {
+              if (
+                keepListeningRef.current &&
+                !isSpeakingRef.current &&
+                !isTranslatingRef.current
+              ) {
+                startWebSpeechTurn(activeListenLangRef.current);
+              }
+            }, 250);
+          } else if (!keepListeningRef.current) {
+            setIsListening(false);
+          }
+          return;
+        }
+
+        // Translate spoken text with auto-detection between langA and langB
+        isTranslatingRef.current = true;
+        setIsTranslating(true);
+        setSourceText(spoken);
+        setErrorMessage('');
+
+        abortControllerRef.current?.abort();
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+
+        try {
+          const result = await translateAutoPairText(
+            spoken,
+            langARef.current,
+            langBRef.current,
+            listenCode,
+            controller.signal
+          );
+
+          if (controller.signal.aborted) return;
+
+          isTranslatingRef.current = false;
+          setIsTranslating(false);
+
+          setActiveDirection({from: result.detectedLang, to: result.targetLang});
+          setTranslatedText(result.translatedText);
+
+          // Automatically flip listening language for the other speaker's reply!
+          const nextListenLang = result.targetLang;
+          activeListenLangRef.current = nextListenLang;
+          setActiveListenLang(nextListenLang);
+
+          const entry: HistoryEntry = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            sourceLang: result.detectedLang,
+            targetLang: result.targetLang,
+            sourceText: spoken,
+            translatedText: result.translatedText,
+            timestamp: formatNowTime(),
+          };
+          setHistory((prev) => [entry, ...prev].slice(0, 40));
+
+          if (autoSpeakRef.current) {
+            const targetConfig = getLanguageByCode(result.targetLang);
+            await speakTranslatedText(
+              result.translatedText,
+              targetConfig.ttsCode,
+              targetConfig.speechCode,
+              {
+                onStart: () => {
+                  isSpeakingRef.current = true;
+                  setIsSpeaking(true);
+                },
+                onEnd: () => {
+                  isSpeakingRef.current = false;
+                  setIsSpeaking(false);
+                  if (
+                    keepListeningRef.current &&
+                    listenModeRef.current === 'continuous'
+                  ) {
+                    restartTimerRef.current = window.setTimeout(() => {
+                      if (keepListeningRef.current) {
+                        startWebSpeechTurn(activeListenLangRef.current);
+                      }
+                    }, 180);
+                  } else {
+                    keepListeningRef.current = false;
+                    setIsListening(false);
+                  }
+                },
+              }
+            );
+          } else if (
+            keepListeningRef.current &&
+            listenModeRef.current === 'continuous'
+          ) {
+            restartTimerRef.current = window.setTimeout(() => {
+              if (keepListeningRef.current) {
+                startWebSpeechTurn(activeListenLangRef.current);
+              }
+            }, 180);
+          } else {
+            keepListeningRef.current = false;
+            setIsListening(false);
+          }
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          isTranslatingRef.current = false;
+          setIsTranslating(false);
+          setErrorMessage(
+            err instanceof Error
+              ? err.message
+              : 'Gagal menerjemahkan suara. Periksa koneksi internet.'
+          );
+          if (
+            keepListeningRef.current &&
+            listenModeRef.current === 'continuous'
+          ) {
+            restartTimerRef.current = window.setTimeout(() => {
+              if (keepListeningRef.current) {
+                startWebSpeechTurn(activeListenLangRef.current);
+              }
+            }, 600);
+          } else {
+            keepListeningRef.current = false;
+            setIsListening(false);
+          }
+        }
+      };
+
+      recognitionRef.current = rec;
+      try {
+        rec.start();
+        setIsListening(true);
+        setErrorMessage('');
+        return true;
+      } catch {
+        recognitionRef.current = null;
+        return false;
+      }
+    },
+    []
+  );
+
+  // Fallback for browsers without Web Speech API (e.g., Firefox)
+  const startMediaFallback = useCallback(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+      mediaStreamRef.current = stream;
+      const mimeType = pickAudioMimeType();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, {mimeType})
+        : new MediaRecorder(stream);
+
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+        setIsListening(false);
+
+        const blob = new Blob(chunks, {
+          type: recorder.mimeType || mimeType || 'audio/webm',
+        });
+        if (blob.size < 1200) return;
+
+        setIsTranslating(true);
+        setErrorMessage('');
+        try {
+          const result = await processVoiceTurn(
+            blob,
+            langARef.current,
+            langBRef.current
+          );
+          setIsTranslating(false);
+          if (result.empty || !result.transcript || !result.translatedText) {
+            setErrorMessage('Suara tidak terdengar jelas. Silakan coba lagi.');
+            return;
+          }
+
+          const fromLang = result.detectedLang || langARef.current;
+          const toLang = result.targetLang || langBRef.current;
+          setActiveDirection({from: fromLang, to: toLang});
+          setSourceText(result.transcript);
+          setTranslatedText(result.translatedText);
+
+          const entry: HistoryEntry = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            sourceLang: fromLang,
+            targetLang: toLang,
+            sourceText: result.transcript,
+            translatedText: result.translatedText,
+            timestamp: formatNowTime(),
+          };
+          setHistory((prev) => [entry, ...prev].slice(0, 40));
+
+          if (autoSpeakRef.current) {
+            const targetConfig = getLanguageByCode(toLang);
+            await speakTranslatedText(
+              result.translatedText,
+              targetConfig.ttsCode,
+              targetConfig.speechCode,
+              {
+                onStart: () => setIsSpeaking(true),
+                onEnd: () => setIsSpeaking(false),
+              }
+            );
+          }
+        } catch (err) {
+          setIsTranslating(false);
+          setErrorMessage(
+            err instanceof Error ? err.message : 'Gagal memproses rekaman audio.'
+          );
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsListening(true);
+      setErrorMessage('');
+    } catch {
+      setIsListening(false);
+      setErrorMessage(
+        'Izin mikrofon ditolak atau tidak tersedia pada perangkat ini.'
+      );
+    }
+  }, []);
+
+  const handleToggleMic = () => {
+    unlockAudioPlayback();
+
+    if (isListening) {
+      keepListeningRef.current = false;
+      if (recognitionRef.current) {
+        try {
+          // Use stop() so any spoken interim words still flush cleanly in onend
+          recognitionRef.current.stop();
+        } catch {
+          stopAllCapture();
+        }
+      } else if (
+        mediaRecorderRef.current &&
+        mediaRecorderRef.current.state === 'recording'
+      ) {
+        mediaRecorderRef.current.stop();
+      } else {
+        stopAllCapture();
+      }
+      return;
+    }
+
+    stopSpeaking();
+    isSpeakingRef.current = false;
+    setIsSpeaking(false);
+    setInterimTranscript('');
+
+    if (hasWebSpeech) {
+      keepListeningRef.current = listenMode === 'continuous';
+      startWebSpeechTurn(activeListenLang);
+    } else {
+      startMediaFallback();
+    }
+  };
+
+  const handleSwitchActiveListenLang = () => {
+    const next = activeListenLang === langA ? langB : langA;
+    activeListenLangRef.current = next;
+    setActiveListenLang(next);
+    if (isListening && hasWebSpeech) {
+      startWebSpeechTurn(next);
+    }
+  };
+
+  const handleSwapPair = () => {
+    const nextA = langB;
+    const nextB = langA;
+    setLangA(nextA);
+    setLangB(nextB);
+    activeListenLangRef.current = nextA;
+    setActiveListenLang(nextA);
+    setActiveDirection((prev) => ({from: prev.to, to: prev.from}));
+    if (isListening && hasWebSpeech) {
+      startWebSpeechTurn(nextA);
+    }
+  };
+
+  const handleReplayAudio = async (text: string, langCode: string) => {
+    unlockAudioPlayback();
+    const langConfig = getLanguageByCode(langCode);
+    await speakTranslatedText(text, langConfig.ttsCode, langConfig.speechCode, {
+      onStart: () => {
+        isSpeakingRef.current = true;
+        setIsSpeaking(true);
+      },
+      onEnd: () => {
+        isSpeakingRef.current = false;
+        setIsSpeaking(false);
+      },
+    });
+  };
+
+  const handleManualSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    unlockAudioPlayback();
+    const clean = manualText.trim();
+    if (!clean) return;
+
+    setManualText('');
+    setSourceText(clean);
+    setErrorMessage('');
+    setIsTranslating(true);
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      const result = await translateAutoPairText(
+        clean,
+        langA,
+        langB,
+        activeListenLang,
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+
+      setIsTranslating(false);
+      setActiveDirection({from: result.detectedLang, to: result.targetLang});
+      setTranslatedText(result.translatedText);
+
+      const entry: HistoryEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        sourceLang: result.detectedLang,
+        targetLang: result.targetLang,
+        sourceText: clean,
+        translatedText: result.translatedText,
+        timestamp: formatNowTime(),
+      };
+      setHistory((prev) => [entry, ...prev].slice(0, 40));
+
+      if (autoSpeakRef.current) {
+        const targetConfig = getLanguageByCode(result.targetLang);
+        await speakTranslatedText(
+          result.translatedText,
+          targetConfig.ttsCode,
+          targetConfig.speechCode,
+          {
+            onStart: () => {
+              isSpeakingRef.current = true;
+              setIsSpeaking(true);
+            },
+            onEnd: () => {
+              isSpeakingRef.current = false;
+              setIsSpeaking(false);
+            },
+          }
+        );
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setIsTranslating(false);
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Gagal menerjemahkan teks.'
+      );
+    }
+  };
+
+  const handleCopyTranslation = async () => {
+    if (!translatedText) return;
+    try {
+      await navigator.clipboard.writeText(translatedText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleClearHistory = () => {
+    setHistory([]);
+    try {
+      sessionStorage.removeItem(SESSION_HISTORY_KEY);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const langAConfig = getLanguageByCode(langA);
+  const langBConfig = getLanguageByCode(langB);
+  const listeningLangConfig = getLanguageByCode(activeListenLang);
+  const otherListenLangConfig = getLanguageByCode(
+    activeListenLang === langA ? langB : langA
+  );
+  const detectedSourceConfig = getLanguageByCode(activeDirection.from);
+  const detectedTargetConfig = getLanguageByCode(activeDirection.to);
+
+  return (
+    <div className="min-h-[100dvh] flex flex-col bg-[#F7F8FA] text-slate-900">
+      {/* Compact Sticky Top App Bar */}
+      <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200/80 pt-safe">
+        <div className="max-w-5xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+          <AstonLogo />
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+          </div>
+        </div>
+      </header>
+
+      <OfflineIndicator />
+
+      {/* Main Responsive Workspace */}
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 pt-4 pb-32 lg:pb-10">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left Column: Bilingual Auto Language Pair + Live Voice & Text Output */}
+          <section className="lg:col-span-7 space-y-4">
+            {/* Two-Way Language Pair Selector Card */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 p-3 sm:p-4 shadow-2xs">
+              <div className="flex items-end gap-2 sm:gap-3">
+                <LanguageDropdown
+                  id="language-a-select"
+                  label="Bahasa 1"
+                  value={langA}
+                  onChange={(code) => {
+                    const nextB = code === langB ? langA : langB;
+                    if (code === langB) setLangB(nextB);
+                    setLangA(code);
+                    activeListenLangRef.current = code;
+                    setActiveListenLang(code);
+                    setActiveDirection({from: code, to: nextB});
+                    if (isListening && hasWebSpeech) {
+                      startWebSpeechTurn(code);
+                    }
+                  }}
+                />
+
+                <button
+                  type="button"
+                  onClick={handleSwapPair}
+                  aria-label="Tukar posisi Bahasa 1 dan Bahasa 2"
+                  className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-[#00215B] hover:bg-[#00215B] hover:text-white hover:border-[#00215B] active:scale-[0.96] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D6964A]"
+                >
+                  <ArrowLeftRight className="w-4 h-4" />
+                </button>
+
+                <LanguageDropdown
+                  id="language-b-select"
+                  label="Bahasa 2"
+                  value={langB}
+                  onChange={(code) => {
+                    const nextA = code === langA ? langB : langA;
+                    if (code === langA) setLangA(nextA);
+                    setLangB(code);
+                    setActiveDirection({from: nextA, to: code});
+                    if (isListening && hasWebSpeech && activeListenLang === langB) {
+                      activeListenLangRef.current = code;
+                      setActiveListenLang(code);
+                      startWebSpeechTurn(code);
+                    }
+                  }}
+                />
+              </div>
+
+              {/* Clean unboxed description */}
+              <p className="mt-2.5 text-xs text-slate-500 leading-relaxed">
+                <span className="font-semibold text-[#00215B]">Otomatis 2 Arah</span>
+                <span className="mx-1.5" aria-hidden="true">
+                  Â·
+                </span>
+                <span>
+                  Pilih dua bahasa sekali saja. Setelah terjemahan dibacakan, mikrofon otomatis siap mendengar balasan lawan bicara.
+                </span>
+              </p>
+
+              {/* Listening Mode & Quick Controls Row */}
+              <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label="Mode percakapan"
+                  className="inline-flex items-center p-1 rounded-xl bg-slate-100"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setListenMode('continuous');
+                      if (isListening) keepListeningRef.current = true;
+                    }}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                      listenMode === 'continuous'
+                        ? 'bg-[#00215B] text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Otomatis 2 Arah
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setListenMode('single');
+                      keepListeningRef.current = false;
+                    }}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                      listenMode === 'single'
+                        ? 'bg-[#00215B] text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Sekali Bicara
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !autoSpeak;
+                      setAutoSpeak(next);
+                      if (!next) {
+                        stopSpeaking();
+                        isSpeakingRef.current = false;
+                        setIsSpeaking(false);
+                      }
+                    }}
+                    aria-pressed={autoSpeak}
+                    className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                      autoSpeak
+                        ? 'text-[#00215B] bg-[#D6964A]/15 hover:bg-[#D6964A]/25'
+                        : 'text-slate-500 bg-slate-100 hover:text-slate-800'
+                    }`}
+                  >
+                    {autoSpeak ? (
+                      <Volume2 className="w-3.5 h-3.5 text-[#B67830]" />
+                    ) : (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    )}
+                    <span>{autoSpeak ? 'Suara Aktif' : 'Suara Bisu'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowTextInput((prev) => !prev)}
+                    aria-pressed={showTextInput}
+                    className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                      showTextInput
+                        ? 'bg-[#00215B] text-white'
+                        : 'text-slate-600 bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <Keyboard className="w-3.5 h-3.5" />
+                    <span>Ketik</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Optional Quick Text Input */}
+              {showTextInput && (
+                <form
+                  onSubmit={handleManualSubmit}
+                  className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={manualText}
+                    onChange={(e) => setManualText(e.target.value)}
+                    placeholder={`Ketik ${langAConfig.labelId} atau ${langBConfig.labelId}...`}
+                    className="flex-1 min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#00215B] focus:outline-none focus:ring-2 focus:ring-[#D6964A]/30"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!manualText.trim() || isTranslating}
+                    aria-label="Terjemahkan teks"
+                    className="min-h-[44px] min-w-[44px] px-4 rounded-xl bg-[#00215B] text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#00163D] disabled:opacity-50 transition-colors shrink-0"
+                  >
+                    <Send className="w-4 h-4 text-[#E8B46C]" />
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* Error Alert */}
+            {errorMessage && (
+              <div
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs sm:text-sm font-medium text-red-800"
+              >
+                {errorMessage}
+              </div>
+            )}
+
+            {/* Primary Dual Translation Display Card */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-2xs">
+              {/* Source Speech Panel */}
+              <div className="p-4 sm:p-5 border-b border-slate-100">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0">
+                    <span className="font-semibold text-[#00215B] truncate">
+                      {isListening
+                        ? `Giliran dengar: ${listeningLangConfig.labelId}`
+                        : sourceText
+                          ? `Terdeteksi: ${detectedSourceConfig.labelId}`
+                          : `${langAConfig.labelId} / ${langBConfig.labelId}`}
+                    </span>
+                    {!isListening && sourceText && (
+                      <>
+                        <span aria-hidden="true">Â·</span>
+                        <span className="truncate">{detectedSourceConfig.nativeLabel}</span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isListening && !isSpeaking && (
+                      <div
+                        className="flex items-center gap-1.5 text-xs font-medium text-[#B67830]"
+                        aria-live="polite"
+                      >
+                        <span className="flex items-end gap-0.5 h-3.5">
+                          <span
+                            className="w-0.5 h-full bg-[#D6964A] rounded-full animate-wave-bar"
+                            style={{animationDelay: '0ms'}}
+                          />
+                          <span
+                            className="w-0.5 h-full bg-[#D6964A] rounded-full animate-wave-bar"
+                            style={{animationDelay: '180ms'}}
+                          />
+                          <span
+                            className="w-0.5 h-full bg-[#D6964A] rounded-full animate-wave-bar"
+                            style={{animationDelay: '340ms'}}
+                          />
+                        </span>
+                        <span>Mendengarkan...</span>
+                      </div>
+                    )}
+
+                    {hasWebSpeech && (
+                      <button
+                        type="button"
+                        onClick={handleSwitchActiveListenLang}
+                        className="min-h-[32px] px-2 rounded-lg text-[11px] font-semibold text-[#00215B] hover:bg-slate-100 transition-colors whitespace-nowrap"
+                      >
+                        Ganti ke {otherListenLangConfig.shortCode}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="min-h-[60px] flex items-center">
+                  {interimTranscript ? (
+                    <p className="text-base sm:text-lg text-slate-700 leading-relaxed">
+                      {interimTranscript}
+                    </p>
+                  ) : sourceText ? (
+                    <p className="text-base sm:text-lg text-slate-800 font-medium leading-relaxed">
+                      {sourceText}
+                    </p>
+                  ) : (
+                    <p className="text-sm sm:text-base text-slate-400">
+                      {isListening
+                        ? `Silakan berbicara dalam bahasa ${listeningLangConfig.labelId}...`
+                        : 'Ketuk tombol mikrofon sekali untuk memulai percakapan dua arah otomatis.'}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Translated Output Panel (High-Contrast Aston Navy Surface) */}
+              <div className="p-4 sm:p-5 bg-[#00215B] text-white">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <div className="flex items-center gap-2 text-xs text-slate-300">
+                    <span className="font-semibold text-[#E8B46C]">
+                      {translatedText
+                        ? `Ke: ${detectedTargetConfig.labelId}`
+                        : 'Hasil Terjemahan'}
+                    </span>
+                    {translatedText && (
+                      <>
+                        <span aria-hidden="true">Â·</span>
+                        <span>{detectedTargetConfig.nativeLabel}</span>
+                      </>
+                    )}
+                    {isSpeaking && (
+                      <>
+                        <span aria-hidden="true">Â·</span>
+                        <span className="text-[#E8B46C] font-medium">
+                          Memutar suara
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {translatedText && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={handleCopyTranslation}
+                        aria-label="Salin teks terjemahan"
+                        className="min-h-[40px] min-w-[40px] px-2.5 rounded-lg text-xs font-medium text-slate-200 hover:bg-white/10 inline-flex items-center justify-center gap-1 transition-colors"
+                      >
+                        {copied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#E8B46C]" />
+                            <span>Tersalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Salin</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isSpeaking) {
+                            stopSpeaking();
+                            isSpeakingRef.current = false;
+                            setIsSpeaking(false);
+                          } else {
+                            handleReplayAudio(translatedText, activeDirection.to);
+                          }
+                        }}
+                        aria-label={
+                          isSpeaking ? 'Hentikan suara' : 'Putar ulang suara terjemahan'
+                        }
+                        className="min-h-[40px] px-3 rounded-lg bg-[#D6964A] text-[#00163D] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#E8B46C] active:scale-[0.97] transition-all"
+                      >
+                        {isSpeaking ? (
+                          <>
+                            <Square className="w-3 h-3 fill-current" />
+                            <span>Berhenti</span>
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>Putar</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="min-h-[84px] flex items-center">
+                  {isTranslating ? (
+                    <p className="text-base sm:text-lg text-[#E8B46C] font-medium">
+                      Menerjemahkan...
+                    </p>
+                  ) : translatedText ? (
+                    <p className="text-xl sm:text-2xl font-semibold text-white leading-snug tracking-[0.01em] select-all">
+                      {translatedText}
+                    </p>
+                  ) : (
+                    <p className="text-sm sm:text-base text-slate-300/80">
+                      Hasil terjemahan tampil besar di sini dan langsung dibacakan otomatis untuk lawan bicara.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Desktop Embedded Voice Action Bar */}
+            <div className="hidden lg:flex items-center justify-between gap-4 bg-white rounded-2xl border border-slate-200/90 px-5 py-3.5 shadow-2xs">
+              <div className="text-xs text-slate-500">
+                <span className="font-semibold text-[#00215B]">
+                  {isListening
+                    ? isSpeaking
+                      ? 'Membacakan terjemahan...'
+                      : `Mendengarkan ${listeningLangConfig.labelId} â€” silakan berbicara`
+                    : 'Siap menerjemahkan dua arah otomatis'}
+                </span>
+                <span className="mx-1.5" aria-hidden="true">
+                  Â·
+                </span>
+                <span>
+                  {langAConfig.labelId} â‡„ {langBConfig.labelId}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleToggleMic}
+                className={`min-h-[48px] px-6 rounded-xl text-sm font-semibold inline-flex items-center gap-2.5 active:scale-[0.98] transition-all cursor-pointer ${
+                  isListening
+                    ? 'bg-red-600 text-white hover:bg-red-700'
+                    : 'bg-[#00215B] text-white hover:bg-[#00163D]'
+                }`}
+              >
+                {isListening ? (
+                  <>
+                    <Square className="w-4 h-4 fill-current" />
+                    <span>Selesai Bicara</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-4 h-4 text-[#E8B46C]" />
+                    <span>Mulai Bicara</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </section>
+
+          {/* Right Column: Ephemeral Session History */}
+          <aside className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-[#00215B]">
+                  Riwayat Sesi
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Tersimpan sementara Â· Terhapus otomatis saat aplikasi ditutup
+                </p>
+              </div>
+
+              {history.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearHistory}
+                  className="min-h-[40px] px-2.5 rounded-lg text-xs font-medium text-slate-500 hover:text-red-700 hover:bg-red-50 inline-flex items-center gap-1 transition-colors shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus</span>
+                </button>
+              )}
+            </div>
+
+            {history.length === 0 ? (
+              <div className="px-5 py-10 text-center">
+                <p className="text-sm font-medium text-slate-500">
+                  Belum ada percakapan di sesi ini
+                </p>
+                <p className="text-xs text-slate-400 mt-1">
+                  Percakapan bolak-balik akan muncul berurutan di sini dan dapat diputar ulang kapan saja selama aplikasi terbuka.
+                </p>
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100 max-h-[420px] lg:max-h-[520px] overflow-y-auto">
+                {history.map((item) => {
+                  const s = getLanguageByCode(item.sourceLang);
+                  const t = getLanguageByCode(item.targetLang);
+                  return (
+                    <li
+                      key={item.id}
+                      className="px-4 sm:px-5 py-3.5 hover:bg-slate-50/70 transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                            <span className="font-semibold text-[#00215B]">
+                              {s.shortCode} â†’ {t.shortCode}
+                            </span>
+                            <span aria-hidden="true">Â·</span>
+                            <span className="tabular-nums">{item.timestamp}</span>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-500 leading-snug">
+                            {item.sourceText}
+                          </p>
+                          <p className="mt-1 text-sm font-semibold text-slate-900 leading-snug">
+                            {item.translatedText}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleReplayAudio(item.translatedText, item.targetLang)
+                          }
+                          aria-label={`Putar suara: ${item.translatedText}`}
+                          className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl border border-slate-200 text-[#00215B] hover:border-[#D6964A] hover:bg-[#D6964A]/10 active:scale-[0.95] transition-all"
+                        >
+                          <Volume2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </aside>
+        </div>
+      </main>
+
+      {/* Mobile Ergonomic Thumb Zone Mic Dock */}
+      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-4 pt-2.5 pb-safe">
+        <div className="max-w-md mx-auto flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-[#00215B] truncate">
+              {isListening
+                ? isSpeaking
+                  ? 'Membacakan hasil...'
+                  : `Dengar: ${listeningLangConfig.labelId}`
+                : isTranslating
+                  ? 'Menerjemahkan...'
+                  : `Auto: ${langAConfig.shortCode} â‡„ ${langBConfig.shortCode}`}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {isListening
+                ? 'Otomatis berganti arah setelah terjemahan'
+                : 'Ketuk sekali untuk mulai percakapan'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleMic}
+            aria-label={isListening ? 'Selesai bicara' : 'Mulai bicara'}
+            className={`min-h-[52px] min-w-[52px] px-5 rounded-2xl font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-md active:scale-[0.97] transition-all shrink-0 ${
+              isListening
+                ? 'bg-red-600 text-white shadow-red-600/20'
+                : 'bg-[#00215B] text-white shadow-[#00215B]/25'
+            }`}
+          >
+            {isListening ? (
+              <>
+                <Square className="w-4 h-4 fill-current" />
+                <span>Stop</span>
+              </>
+            ) : (
+              <>
+                <Mic className="w-5 h-5 text-[#E8B46C]" />
+                <span>Bicara</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+=== FILE: src/index.css ===
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --color-aston-navy: #00215b;
+  --color-aston-navy-dark: #00163d;
+  --color-aston-gold: #d6964a;
+  --color-aston-gold-dark: #b67830;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #f7f8fa;
+    color: #0f172a;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-aston {
+  font-family: var(--font-display);
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+@keyframes waveBar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-wave-bar {
+  animation: waveBar 0.85s ease-in-out infinite;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-wave-bar {
+    animation: none;
+    transform: scaleY(0.7);
+  }
+}
+
+
+=== FILE: src/main.tsx ===
+import {createRoot} from 'react-dom/client';
+import App from './App.tsx';
+import './index.css';
+
+createRoot(document.getElementById('root')!).render(<App />);
+
+
+=== FILE: src/components/AstonLogo.tsx ===
+import React from 'react';
+
+export const AstonLogo: React.FC = () => {
+  return (
+    <div className="flex items-center gap-2.5 shrink-0 select-none">
+      {/* Aston Architectural Crest Emblem */}
+      <svg
+        width="34"
+        height="34"
+        viewBox="0 0 64 64"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
+        className="shrink-0"
+      >
+        <rect width="64" height="64" rx="14" fill="#00215B" />
+        <rect
+          x="3"
+          y="3"
+          width="58"
+          height="58"
+          rx="11"
+          stroke="#D6964A"
+          strokeOpacity="0.45"
+          strokeWidth="1.5"
+        />
+        <path
+          d="M32 14L17 48H23.2L26.8 39.2H37.2L40.8 48H47L32 14ZM28.5 34.4L32 25.4L35.5 34.4H28.5Z"
+          fill="#D6964A"
+        />
+      </svg>
+
+      {/* Aston Inn Mataram Wordmark */}
+      <div className="flex flex-col leading-none">
+        <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+          <span className="font-aston text-base sm:text-lg font-bold tracking-[0.14em] text-[#00215B]">
+            ASTON
+          </span>
+          <span className="text-[11px] sm:text-xs font-semibold tracking-[0.18em] text-[#B67830]">
+            INN MATARAM
+          </span>
+        </div>
+        <span className="text-[11px] font-medium text-slate-500 tracking-wide mt-0.5 whitespace-nowrap">
+          Translater
+        </span>
+      </div>
+    </div>
+  );
+};
+
+
+=== FILE: src/components/LanguageDropdown.tsx ===
+import React from 'react';
+import {ChevronDown} from 'lucide-react';
+import {LANGUAGES} from '../data/languages';
+
+interface LanguageDropdownProps {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (code: string) => void;
+  disabled?: boolean;
+}
+
+export const LanguageDropdown: React.FC<LanguageDropdownProps> = ({
+  id,
+  label,
+  value,
+  onChange,
+  disabled = false,
+}) => {
+  return (
+    <div className="flex-1 min-w-0">
+      <label
+        htmlFor={id}
+        className="block text-[11px] font-medium text-slate-500 mb-1 px-0.5 truncate"
+      >
+        {label}
+      </label>
+      <div className="relative">
+        <select
+          id={id}
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full min-h-[44px] appearance-none rounded-xl border border-slate-200 bg-white pl-3 pr-9 py-2 text-sm font-semibold text-[#00215B] shadow-2xs transition-colors hover:border-[#00215B]/40 focus:border-[#00215B] focus:outline-none focus:ring-2 focus:ring-[#D6964A]/35 disabled:opacity-60 truncate cursor-pointer"
+        >
+          {LANGUAGES.map((lang) => (
+            <option key={lang.code} value={lang.code}>
+              {lang.labelId} â€” {lang.nativeLabel}
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          aria-hidden="true"
+          className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#00215B]/70"
+        />
+      </div>
+    </div>
+  );
+};
+
+
+=== FILE: src/components/OfflineIndicator.tsx ===
+import React from 'react';
+import {WifiOff} from 'lucide-react';
+import {useOnlineStatus} from '../hooks/useOnlineStatus';
+
+export const OfflineIndicator: React.FC = () => {
+  const isOnline = useOnlineStatus();
+
+  if (isOnline) return null;
+
+  return (
+    <div
+      role="status"
+      className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs font-medium text-amber-900 flex items-center justify-center gap-2"
+    >
+      <WifiOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+      <span>Mode Offline â€” Koneksi internet diperlukan untuk menerjemahkan suara baru.</span>
+    </div>
+  );
+};
+
+
+=== FILE: src/components/PWAInstallButton.tsx ===
+import React, {useState} from 'react';
+import {Download, Share, X} from 'lucide-react';
+import {usePWAInstall} from '../hooks/usePWAInstall';
+
+export const PWAInstallButton: React.FC = () => {
+  const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
+  const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  if (isInstalled) {
+    return null;
+  }
+
+  if (isInstallable) {
+    return (
+      <button
+        type="button"
+        onClick={install}
+        className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#00215B] text-white text-xs font-semibold hover:bg-[#00163D] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D6964A]"
+      >
+        <Download className="w-3.5 h-3.5 text-[#E8B46C]" />
+        <span>Instal App</span>
+      </button>
+    );
+  }
+
+  if (isIOS) {
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setShowIOSGuide(true)}
+          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#00215B]/20 bg-white text-[#00215B] text-xs font-semibold hover:bg-slate-50 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D6964A]"
+        >
+          <Download className="w-3.5 h-3.5 text-[#D6964A]" />
+          <span>Instal di HP</span>
+        </button>
+
+        {showIOSGuide && (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ios-install-title"
+          >
+            <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl border border-slate-200">
+              <div className="flex items-start justify-between gap-4">
+                <h3
+                  id="ios-install-title"
+                  className="text-base font-bold text-[#00215B]"
+                >
+                  Instal di iPhone / iPad
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowIOSGuide(false)}
+                  aria-label="Tutup panduan instalasi"
+                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <ol className="mt-3 space-y-2.5 text-sm text-slate-600 leading-relaxed">
+                <li className="flex items-center gap-2">
+                  <span className="font-semibold text-[#00215B]">1.</span>
+                  <span>
+                    Ketuk tombol <strong className="text-slate-900">Bagikan</strong>{' '}
+                    <Share className="inline w-3.5 h-3.5 text-[#00215B] -mt-0.5" /> di bar Safari.
+                  </span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <span className="font-semibold text-[#00215B]">2.</span>
+                  <span>
+                    Gulir ke bawah lalu pilih{' '}
+                    <strong className="text-slate-900">Tambahkan ke Layar Utama</strong>.
+                  </span>
+                </li>
+              </ol>
+              <button
+                type="button"
+                onClick={() => setShowIOSGuide(false)}
+                className="mt-5 w-full min-h-[44px] rounded-xl bg-[#00215B] text-white text-sm font-semibold hover:bg-[#00163D] transition-colors"
+              >
+                Mengerti
+              </button>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return null;
+};
+
+
+=== FILE: src/data/languages.ts ===
+export interface LanguageOption {
+  code: string;
+  speechCode: string;
+  ttsCode: string;
+  labelId: string;
+  nativeLabel: string;
+  shortCode: string;
+}
+
+export const LANGUAGES: LanguageOption[] = [
+  {
+    code: 'id',
+    speechCode: 'id-ID',
+    ttsCode: 'id',
+    labelId: 'Indonesia',
+    nativeLabel: 'Bahasa Indonesia',
+    shortCode: 'ID',
+  },
+  {
+    code: 'en',
+    speechCode: 'en-US',
+    ttsCode: 'en',
+    labelId: 'Inggris',
+    nativeLabel: 'English',
+    shortCode: 'EN',
+  },
+  {
+    code: 'ja',
+    speechCode: 'ja-JP',
+    ttsCode: 'ja',
+    labelId: 'Jepang',
+    nativeLabel: 'æ—¥æœ¬èªž',
+    shortCode: 'JA',
+  },
+  {
+    code: 'ko',
+    speechCode: 'ko-KR',
+    ttsCode: 'ko',
+    labelId: 'Korea',
+    nativeLabel: 'í•œêµ­ì–´',
+    shortCode: 'KO',
+  },
+  {
+    code: 'zh-CN',
+    speechCode: 'zh-CN',
+    ttsCode: 'zh-CN',
+    labelId: 'Mandarin',
+    nativeLabel: 'ä¸­æ–‡ (ç®€ä½“)',
+    shortCode: 'ZH',
+  },
+  {
+    code: 'ar',
+    speechCode: 'ar-SA',
+    ttsCode: 'ar',
+    labelId: 'Arab',
+    nativeLabel: 'Ø§Ù„Ø¹Ø±Ø¨ÙŠØ©',
+    shortCode: 'AR',
+  },
+  {
+    code: 'nl',
+    speechCode: 'nl-NL',
+    ttsCode: 'nl',
+    labelId: 'Belanda',
+    nativeLabel: 'Nederlands',
+    shortCode: 'NL',
+  },
+  {
+    code: 'fr',
+    speechCode: 'fr-FR',
+    ttsCode: 'fr',
+    labelId: 'Prancis',
+    nativeLabel: 'FranÃ§ais',
+    shortCode: 'FR',
+  },
+  {
+    code: 'de',
+    speechCode: 'de-DE',
+    ttsCode: 'de',
+    labelId: 'Jerman',
+    nativeLabel: 'Deutsch',
+    shortCode: 'DE',
+  },
+  {
+    code: 'es',
+    speechCode: 'es-ES',
+    ttsCode: 'es',
+    labelId: 'Spanyol',
+    nativeLabel: 'EspaÃ±ol',
+    shortCode: 'ES',
+  },
+  {
+    code: 'ru',
+    speechCode: 'ru-RU',
+    ttsCode: 'ru',
+    labelId: 'Rusia',
+    nativeLabel: 'Ð ÑƒÑÑÐºÐ¸Ð¹',
+    shortCode: 'RU',
+  },
+  {
+    code: 'ms',
+    speechCode: 'ms-MY',
+    ttsCode: 'ms',
+    labelId: 'Melayu',
+    nativeLabel: 'Bahasa Melayu',
+    shortCode: 'MS',
+  },
+  {
+    code: 'th',
+    speechCode: 'th-TH',
+    ttsCode: 'th',
+    labelId: 'Thailand',
+    nativeLabel: 'à¹„à¸—à¸¢',
+    shortCode: 'TH',
+  },
+  {
+    code: 'vi',
+    speechCode: 'vi-VN',
+    ttsCode: 'vi',
+    labelId: 'Vietnam',
+    nativeLabel: 'Tiáº¿ng Viá»‡t',
+    shortCode: 'VI',
+  },
+  {
+    code: 'it',
+    speechCode: 'it-IT',
+    ttsCode: 'it',
+    labelId: 'Italia',
+    nativeLabel: 'Italiano',
+    shortCode: 'IT',
+  },
+  {
+    code: 'pt',
+    speechCode: 'pt-PT',
+    ttsCode: 'pt',
+    labelId: 'Portugis',
+    nativeLabel: 'PortuguÃªs',
+    shortCode: 'PT',
+  },
+  {
+    code: 'hi',
+    speechCode: 'hi-IN',
+    ttsCode: 'hi',
+    labelId: 'Hindi',
+    nativeLabel: 'à¤¹à¤¿à¤¨à¥à¤¦à¥€',
+    shortCode: 'HI',
+  },
+  {
+    code: 'tr',
+    speechCode: 'tr-TR',
+    ttsCode: 'tr',
+    labelId: 'Turki',
+    nativeLabel: 'TÃ¼rkÃ§e',
+    shortCode: 'TR',
+  },
+];
+
+export function getLanguageByCode(code: string): LanguageOption {
+  return LANGUAGES.find((lang) => lang.code === code) ?? LANGUAGES[0];
+}
+
+
+=== FILE: src/hooks/useOnlineStatus.ts ===
+import {useEffect, useState} from 'react';
+
+export function useOnlineStatus() {
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  return isOnline;
+}
+
+
+=== FILE: src/hooks/usePWAInstall.ts ===
+import {useEffect, useState} from 'react';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{outcome: 'accepted' | 'dismissed'; platform: string}>;
+}
+
+export function usePWAInstall() {
+  const [deferredPrompt, setDeferredPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalled, setIsInstalled] = useState(false);
+  const [isIOS, setIsIOS] = useState(false);
+
+  useEffect(() => {
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as {standalone?: boolean}).standalone === true;
+    setIsInstalled(isStandalone);
+
+    const userAgent = window.navigator.userAgent.toLowerCase();
+    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
+    setIsIOS(isIOSDevice);
+
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+
+    const handleAppInstalled = () => {
+      setIsInstalled(true);
+      setDeferredPrompt(null);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, []);
+
+  const install = async () => {
+    if (!deferredPrompt) return false;
+    await deferredPrompt.prompt();
+    const {outcome} = await deferredPrompt.userChoice;
+    if (outcome === 'accepted') {
+      setIsInstalled(true);
+      setDeferredPrompt(null);
+      return true;
+    }
+    return false;
+  };
+
+  return {
+    isInstallable: !!deferredPrompt,
+    isInstalled,
+    isIOS,
+    install,
+  };
+}
+
+
+=== FILE: src/services/translatorService.ts ===
+export interface TranslationResult {
+  translatedText: string;
+  engine: string;
+  detectedSourceLang?: string;
+}
+
+export interface AutoPairTranslationResult {
+  detectedLang: string;
+  targetLang: string;
+  translatedText: string;
+  engine: string;
+}
+
+export interface VoiceTurnResult {
+  empty: boolean;
+  transcript?: string;
+  detectedLang?: string;
+  targetLang?: string;
+  translatedText?: string;
+  engine?: string;
+}
+
+const clientTranslationCache = new Map<string, TranslationResult>();
+const clientAutoPairCache = new Map<string, AutoPairTranslationResult>();
+
+let sharedAudioEl: HTMLAudioElement | null = null;
+let currentSpeechAbort: {cancelled: boolean} | null = null;
+
+async function safeParseJson<T>(response: Response): Promise<T> {
+  const rawText = await response.text();
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new Error('Server mengembalikan respons kosong.');
+  }
+  if (trimmed.startsWith('<')) {
+    throw new Error('Koneksi ke server terputus sementara. Silakan coba lagi.');
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error('Format respons server tidak valid. Silakan coba lagi.');
+  }
+}
+
+function getSharedAudio(): HTMLAudioElement {
+  if (!sharedAudioEl) {
+    sharedAudioEl = new Audio();
+    sharedAudioEl.preload = 'auto';
+  }
+  return sharedAudioEl;
+}
+
+/**
+ * Unlocks HTMLAudioElement playback on iOS Safari / Android Chrome
+ * by playing a silent tiny WAV during a synchronous user tap gesture.
+ */
+export function unlockAudioPlayback(): void {
+  try {
+    const audio = getSharedAudio();
+    if (!audio.src || audio.paused) {
+      audio.src =
+        'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+      audio.volume = 0;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          // Ignore unlock rejections on browsers that do not require it
+        });
+      }
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // No-op
+  }
+}
+
+export function stopSpeaking(): void {
+  if (currentSpeechAbort) {
+    currentSpeechAbort.cancelled = true;
+    currentSpeechAbort = null;
+  }
+  if (sharedAudioEl) {
+    sharedAudioEl.pause();
+    sharedAudioEl.removeAttribute('src');
+    sharedAudioEl.load();
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+function splitTextForTTS(text: string, maxLen = 175): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+
+  const sentences = clean.split(/(?<=[.!?ã€‚ï¼ï¼ŸØŒ\n])\s+/);
+  const chunks: string[] = [];
+  let buffer = '';
+
+  for (const sentence of sentences) {
+    if (!sentence) continue;
+    if ((buffer + ' ' + sentence).trim().length <= maxLen) {
+      buffer = (buffer ? buffer + ' ' : '') + sentence;
+    } else {
+      if (buffer) {
+        chunks.push(buffer);
+        buffer = '';
+      }
+      if (sentence.length <= maxLen) {
+        buffer = sentence;
+      } else {
+        const words = sentence.split(/\s+/);
+        for (const word of words) {
+          if ((buffer + ' ' + word).trim().length <= maxLen) {
+            buffer = (buffer ? buffer + ' ' : '') + word;
+          } else {
+            if (buffer) chunks.push(buffer);
+            buffer = word.slice(0, maxLen);
+          }
+        }
+      }
+    }
+  }
+  if (buffer) chunks.push(buffer);
+  return chunks;
+}
+
+function speakWithBrowserFallback(
+  text: string,
+  speechCode: string
+): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      resolve();
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = speechCode;
+      utterance.rate = 1.0;
+
+      const voices = window.speechSynthesis.getVoices();
+      const prefix = speechCode.split('-')[0].toLowerCase();
+      const matchedVoice =
+        voices.find((v) => v.lang.toLowerCase() === speechCode.toLowerCase()) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
+      if (matchedVoice) {
+        utterance.voice = matchedVoice;
+      }
+
+      utterance.onend = () => resolve();
+      utterance.onerror = () => resolve();
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function playSingleAudioChunk(
+  chunk: string,
+  ttsCode: string,
+  token: {cancelled: boolean}
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (token.cancelled) {
+      resolve(false);
+      return;
+    }
+
+    const audio = getSharedAudio();
+    audio.volume = 1;
+    const url = `/api/tts?tl=${encodeURIComponent(ttsCode)}&q=${encodeURIComponent(chunk)}`;
+
+    const cleanup = () => {
+      audio.onended = null;
+      audio.onerror = null;
+    };
+
+    audio.onended = () => {
+      cleanup();
+      resolve(true);
+    };
+    audio.onerror = () => {
+      cleanup();
+      resolve(false);
+    };
+
+    audio.src = url;
+    audio.play().catch(() => {
+      cleanup();
+      resolve(false);
+    });
+  });
+}
+
+export async function speakTranslatedText(
+  text: string,
+  ttsCode: string,
+  speechCode: string,
+  callbacks?: {onStart?: () => void; onEnd?: () => void}
+): Promise<void> {
+  stopSpeaking();
+  const clean = text.trim();
+  if (!clean) return;
+
+  const token = {cancelled: false};
+  currentSpeechAbort = token;
+  callbacks?.onStart?.();
+
+  try {
+    const chunks = splitTextForTTS(clean);
+    for (const chunk of chunks) {
+      if (token.cancelled) break;
+      const played = await playSingleAudioChunk(chunk, ttsCode, token);
+      if (!played && !token.cancelled) {
+        await speakWithBrowserFallback(chunk, speechCode);
+      }
+    }
+  } finally {
+    if (currentSpeechAbort === token) {
+      currentSpeechAbort = null;
+    }
+    callbacks?.onEnd?.();
+  }
+}
+
+async function queryBrowserGoogleTranslate(
+  text: string,
+  sl: string,
+  tl: string,
+  signal?: AbortSignal
+): Promise<{translatedText: string; detectedSourceLang?: string}> {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+    sl
+  )}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+
+  const timeoutController = new AbortController();
+  const timer = window.setTimeout(() => timeoutController.abort(), 2800);
+  const onParentAbort = () => timeoutController.abort();
+  signal?.addEventListener('abort', onParentAbort);
+
+  try {
+    const response = await fetch(url, {signal: timeoutController.signal});
+    if (!response.ok) {
+      throw new Error(`Google Translate HTTP ${response.status}`);
+    }
+    const data = await safeParseJson<unknown[]>(response);
+    const segments = Array.isArray(data?.[0]) ? (data[0] as unknown[][]) : [];
+    const translatedText = segments
+      .map((seg) => (typeof seg?.[0] === 'string' ? seg[0] : ''))
+      .join('')
+      .trim();
+
+    if (!translatedText) {
+      throw new Error('Empty Google Translate response');
+    }
+
+    const detectedSourceLang =
+      typeof data?.[2] === 'string' ? data[2] : undefined;
+    return {translatedText, detectedSourceLang};
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+export async function translateText(
+  text: string,
+  sourceLang: string,
+  targetLang: string,
+  signal?: AbortSignal
+): Promise<TranslationResult> {
+  const clean = text.trim();
+  if (!clean) {
+    return {translatedText: '', engine: 'direct'};
+  }
+  if (sourceLang === targetLang) {
+    return {translatedText: clean, engine: 'direct'};
+  }
+
+  const cacheKey = `${sourceLang}:${targetLang}:${clean}`;
+  const cached = clientTranslationCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  try {
+    const direct = await queryBrowserGoogleTranslate(
+      clean,
+      sourceLang,
+      targetLang,
+      signal
+    );
+    const result: TranslationResult = {
+      translatedText: direct.translatedText,
+      engine: 'google-translate',
+      detectedSourceLang: direct.detectedSourceLang,
+    };
+    clientTranslationCache.set(cacheKey, result);
+    return result;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+  }
+
+  const response = await fetch('/api/translate', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({text: clean, sourceLang, targetLang}),
+    signal,
+  });
+
+  const payload = await safeParseJson<{
+    translatedText?: string;
+    engine?: string;
+    detectedSourceLang?: string;
+    error?: string;
+  }>(response);
+
+  if (!response.ok || !payload.translatedText) {
+    throw new Error(payload.error || 'Terjemahan gagal diproses.');
+  }
+
+  const result: TranslationResult = {
+    translatedText: payload.translatedText,
+    engine: payload.engine || 'google-translate',
+    detectedSourceLang: payload.detectedSourceLang,
+  };
+
+  if (clientTranslationCache.size >= 250) {
+    const oldest = clientTranslationCache.keys().next().value;
+    if (oldest) clientTranslationCache.delete(oldest);
+  }
+  clientTranslationCache.set(cacheKey, result);
+  return result;
+}
+
+export async function translateAutoPairText(
+  text: string,
+  langA: string,
+  langB: string,
+  preferredHintLang?: string,
+  signal?: AbortSignal
+): Promise<AutoPairTranslationResult> {
+  const clean = text.trim();
+  if (!clean) {
+    return {
+      detectedLang: langA,
+      targetLang: langB,
+      translatedText: '',
+      engine: 'direct',
+    };
+  }
+  if (langA === langB) {
+    return {
+      detectedLang: langA,
+      targetLang: langB,
+      translatedText: clean,
+      engine: 'direct',
+    };
+  }
+
+  const cacheKey = `pair:${langA}:${langB}:${clean}`;
+  const cached = clientAutoPairCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  // Ultra-fast primary path: Direct Google Translate API from user browser (~100ms)
+  try {
+    const firstTarget = preferredHintLang === langB ? langA : langB;
+    const otherTarget = firstTarget === langB ? langA : langB;
+
+    const probe = await queryBrowserGoogleTranslate(
+      clean,
+      'auto',
+      firstTarget,
+      signal
+    );
+
+    const detected = (probe.detectedSourceLang || '').toLowerCase();
+    const firstTargetBase = firstTarget.split('-')[0].toLowerCase();
+    const otherTargetBase = otherTarget.split('-')[0].toLowerCase();
+
+    if (
+      detected &&
+      (detected === firstTarget.toLowerCase() || detected === firstTargetBase)
+    ) {
+      // Speaker actually spoke `firstTarget`, so translate into `otherTarget`
+      const reverse = await queryBrowserGoogleTranslate(
+        clean,
+        firstTarget,
+        otherTarget,
+        signal
+      );
+      const res: AutoPairTranslationResult = {
+        detectedLang: firstTarget,
+        targetLang: otherTarget,
+        translatedText: reverse.translatedText,
+        engine: 'google-translate',
+      };
+      clientAutoPairCache.set(cacheKey, res);
+      return res;
+    }
+
+    if (
+      detected &&
+      (detected === otherTarget.toLowerCase() || detected === otherTargetBase)
+    ) {
+      const res: AutoPairTranslationResult = {
+        detectedLang: otherTarget,
+        targetLang: firstTarget,
+        translatedText: probe.translatedText,
+        engine: 'google-translate',
+      };
+      clientAutoPairCache.set(cacheKey, res);
+      return res;
+    }
+
+    // If detected code is ambiguous/mixed (e.g. proper noun), respect hint or default to langA -> langB
+    const fallbackDetected = otherTarget;
+    const res: AutoPairTranslationResult = {
+      detectedLang: fallbackDetected,
+      targetLang: firstTarget,
+      translatedText: probe.translatedText,
+      engine: 'google-translate',
+    };
+    clientAutoPairCache.set(cacheKey, res);
+    return res;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+  }
+
+  // Server fallback (/api/translate-auto)
+  const response = await fetch('/api/translate-auto', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({text: clean, langA, langB}),
+    signal,
+  });
+
+  const payload = await safeParseJson<{
+    detectedLang?: string;
+    targetLang?: string;
+    translatedText?: string;
+    engine?: string;
+    error?: string;
+  }>(response);
+
+  if (!response.ok || !payload.translatedText) {
+    throw new Error(payload.error || 'Terjemahan otomatis gagal diproses.');
+  }
+
+  const finalResult: AutoPairTranslationResult = {
+    detectedLang: payload.detectedLang || langA,
+    targetLang: payload.targetLang || langB,
+    translatedText: payload.translatedText,
+    engine: payload.engine || 'google-neural',
+  };
+
+  if (clientAutoPairCache.size >= 250) {
+    const oldest = clientAutoPairCache.keys().next().value;
+    if (oldest) clientAutoPairCache.delete(oldest);
+  }
+  clientAutoPairCache.set(cacheKey, finalResult);
+  return finalResult;
+}
+
+export async function processVoiceTurn(
+  blob: Blob,
+  langA: string,
+  langB: string,
+  signal?: AbortSignal
+): Promise<VoiceTurnResult> {
+  const arrayBuffer = await blob.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  const audioBase64 = btoa(binary);
+
+  const response = await fetch('/api/voice-turn', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      audioBase64,
+      mimeType: blob.type || 'audio/webm',
+      langA,
+      langB,
+    }),
+    signal,
+  });
+
+  const payload = await safeParseJson<VoiceTurnResult & {error?: string}>(
+    response
+  );
+  if (!response.ok) {
+    throw new Error(payload.error || 'Gagal menerjemahkan suara.');
+  }
+  return payload;
+}
+
+

@@ -2,9 +2,9 @@
 /**
  * DisplayGrid Hotel TV VLAN ADB Relay
  * Auto-syncs real TVs registered in DisplayGrid, or accepts manual flags:
- *   node hotel-adb-relay.mjs --server http://localhost:3000
- *   node hotel-adb-relay.mjs --server http://localhost:3000 --tv TV-309=172.131.0.249
- *   node hotel-adb-relay.mjs --server http://localhost:3000 --range 192.168.50.101-230
+ *   node hotel-adb-relay.mjs --server https://aston-inn-mataram-dashboard.mataramit.workers.dev
+ *   node hotel-adb-relay.mjs --server https://aston-inn-mataram-dashboard.mataramit.workers.dev --tv TV-309=172.131.0.249
+ *   node hotel-adb-relay.mjs --server https://aston-inn-mataram-dashboard.mataramit.workers.dev --range 192.168.50.101-230
  */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +13,12 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const args = process.argv.slice(2);
 const serverIdx = args.lastIndexOf('--server');
-const SERVER = (serverIdx !== -1 && args[serverIdx + 1] ? args[serverIdx + 1] : 'http://localhost:3000').replace(/\/+$/, '');
+const positionalServer = args.find((arg) => /^https?:\/\//i.test(arg));
+const rawServer =
+  serverIdx !== -1 && args[serverIdx + 1]
+    ? args[serverIdx + 1]
+    : positionalServer || 'https://aston-inn-mataram-dashboard.mataramit.workers.dev';
+const SERVER = rawServer.trim().replace(/\/+$/, '').replace(/\/ris$/i, '');
 
 const CLI_TV_MAP = args
   .filter((_, idx) => args[idx - 1] === '--tv')

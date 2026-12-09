@@ -8,7 +8,18 @@ workers_dev = true
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/ws", "/ws/*", "/uploads/*", "/auth/*"]
+run_worker_first = [
+  "/api/*",
+  "/ws",
+  "/ws/*",
+  "/uploads/*",
+  "/auth/*",
+  "/ris/api/*",
+  "/ris/ws",
+  "/ris/ws/*",
+  "/ris/uploads/*",
+  "/ris/auth/*"
+]
 
 [[durable_objects.bindings]]
 name = "ASTON_HUB"

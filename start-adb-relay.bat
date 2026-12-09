@@ -15,7 +15,7 @@ if exist "C:\platform-tools\adb.exe" (
 echo ==================================================
 echo   DisplayGrid Hotel LAN ADB Relay
 echo   Folder : %CD%
-echo   Server : http://localhost:3000
+echo   Server : https://aston-inn-mataram-dashboard.mataramit.workers.dev
 echo ==================================================
 echo.
 
@@ -39,9 +39,9 @@ if not exist "hotel-adb-relay.mjs" (
   exit /b 1
 )
 
-echo [INFO] Mode Auto-Sync aktif: membaca daftar TV dari http://localhost:3000
+echo [INFO] Mode Auto-Sync aktif: membaca daftar TV dari Cloudflare Dashboard
 echo [INFO] Tekan Ctrl+C untuk berhenti.
 echo.
-node hotel-adb-relay.mjs --server http://localhost:3000 %*
+node hotel-adb-relay.mjs --server https://aston-inn-mataram-dashboard.mataramit.workers.dev %*
 echo.
 pause

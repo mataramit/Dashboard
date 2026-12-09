@@ -31,5 +31,5 @@ Agar **Login dengan Google** & **Upload ke Google Drive** berfungsi di domain `.
 2. Klik **Add domain**, lalu masukkan domain Worker Anda (contoh: `aston-inn-mataram-dashboard.<subdomain>.workers.dev` atau domain custom hotel).
 
 ## 5. Catatan Armada TV & Remote PC
-- **Armada TV (APK)**: Karena TV Android berkomunikasi outbound via HTTPS ke `/api/agent/pair`, `/api/agent/heartbeat`, dan `/api/agent/ack`, arahkan URL server di pengaturan APK ke URL Cloudflare Worker Anda — tidak perlu PC server lokal lagi.
+- **Armada TV (APK)**: Default URL di project `android-tv-agent` sudah diarahkan ke `https://aston-inn-mataram-dashboard.mataramit.workers.dev` (serta otomatis mendukung akhiran `/ris`). Build ulang APK via `android-tv-agent/build-apk.bat` atau Android Studio lalu hubungkan menggunakan Pairing Code tanpa PC server lokal.
 - **Remote PC**: Signaling WebRTC (`/ws`) berjalan di Durable Object `AstonHubDO`, jadi cukup buka dashboard di PC manapun tanpa server lokal.

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DisplayGrid TV Agent</string>
+    <string name="device_admin_desc">Manages hotel Google TV settings lock, Wi-Fi config, and guest streaming app cleanup.</string>
+    <string name="default_server_url">https://aston-inn-mataram-dashboard.mataramit.workers.dev</string>
+</resources>

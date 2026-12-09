@@ -51,6 +51,7 @@ const DEFAULT_DEPARTMENTS = [
   'Finance',
   'Sales & Marketing',
   'HRD',
+  'Kantin',
   'Security',
   'IT',
 ];
@@ -135,6 +136,31 @@ const MENU_OPTIONS: Array<{
     key: 'workorder',
     label: 'Work Order',
     desc: 'Buat & update order antar departemen',
+  },
+  {
+    key: 'meal',
+    label: 'Meal · Karyawan',
+    desc: 'Scan QR absen makan & isi feedback',
+  },
+  {
+    key: 'meal-canteen',
+    label: 'Meal · Ibu Kantin',
+    desc: 'Lihat daftar absen makan hari ini',
+  },
+  {
+    key: 'meal-hr',
+    label: 'Meal · HR',
+    desc: 'QR, section, feedback, edit/hapus & laporan',
+  },
+  {
+    key: 'mod',
+    label: 'MOD',
+    desc: 'Checklist & inspeksi Manager on Duty',
+  },
+  {
+    key: 'mod-settings',
+    label: 'MOD · Pengaturan',
+    desc: 'Atur objek verifikasi, QR & Spreadsheet MOD',
   },
   {
     key: 'remote',

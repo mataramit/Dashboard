@@ -3,8 +3,10 @@ import {
   Languages,
   Monitor,
   ScreenShare,
+  ShieldCheck,
   Tv,
   Users,
+  Utensils,
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
@@ -16,6 +18,8 @@ export type ManualFeatureKey =
   | 'dashboard-tv'
   | 'fo'
   | 'workorder'
+  | 'meal'
+  | 'mod'
   | 'remote'
   | 'users';
 
@@ -122,13 +126,13 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
   fo: {
     key: 'fo',
     title: 'Manual Menu FO',
-    subtitle: 'Isi Bahan Bakar (GPS + Struk Google Drive), Car Log, Offer Handle tim FO, Cetak Laporan & Pengaturan.',
+    subtitle: 'Isi Bahan Bakar (GPS + Struk Google Drive), Car Log, Offer Handle tim FO, Cetak Laporan, Pengaturan & Spreadsheet.',
     icon: ClipboardList,
     steps: [
       {
-        heading: '1. Atur Kendaraan, BBM & Master Data (Pengaturan)',
+        heading: '1. Atur Kendaraan, BBM & Spreadsheet FO (Pengaturan)',
         detail:
-          'Buka Pengaturan di menu FO untuk mendaftarkan jenis & harga bahan bakar per liter, unit kendaraan beserta KM awal, kategori, departemen, prioritas, serta konfigurasi Gateway WhatsApp untuk Work Order.',
+          'Buka Pengaturan di menu FO untuk mendaftarkan jenis & harga BBM, kendaraan beserta KM awal, master data, Gateway WhatsApp, serta URL Google Apps Script Spreadsheet FO agar seluruh data FO otomatis tersimpan di Google Spreadsheet terpisah.',
       },
       {
         heading: '2. Isi Bahan Bakar + GPS & Struk Google Drive',
@@ -143,7 +147,7 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
       {
         heading: '4. Cetak Laporan Periode & History FO',
         detail:
-          'Buka tab Cetak Laporan di menu FO untuk memfilter BBM, Car Log, atau Offer Handle dari tanggal sekian ke tanggal sekian lalu mencetaknya. Seluruh aktivitas juga terekam di tab History.',
+          'Buka tab Cetak Laporan di menu FO untuk memfilter BBM, Car Log, atau Offer Handle dari tanggal sekian ke tanggal sekian lalu mencetaknya. Seluruh aktivitas juga terekam di tab History dan tersinkron ke Spreadsheet FO.',
       },
     ],
   },
@@ -173,6 +177,37 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
         detail:
           'Buka sub-tab Cetak Laporan untuk memilih rentang tanggal awal dan akhir lalu mencetak rekap Work Order.',
       },
+    ],
+  },
+  meal: {
+    key: 'meal',
+    title: 'Manual Menu Meal (Absensi Makan & Kantin)',
+    subtitle: 'Absensi QR otomatis (kamera depan/kode), monitor Ibu Kantin, feedback wajib, laporan & Spreadsheet Meal terpisah.',
+    icon: Utensils,
+    steps: [
+      {
+        heading: '1. Scan QR Code Absensi Makan (Otomatis Tercatat)',
+        detail:
+          'Karyawan wajib login terlebih dahulu sehingga Nama dan Departemen terisi otomatis. Arahkan kamera depan ke QR Code kantin (atau gunakan Input Kode) — begitu QR valid terbaca, absensi makan langsung tercatat sesuai jam & tanggal scan tanpa perlu konfirmasi ulang.',
+      },
+      {
+        heading: '2. Feedback Kantin Wajib Saat Deploy Aktif',
+        detail:
+          'Saat HR mendeploy survei Feedback Kantin, karyawan tidak dapat melakukan scan absensi makan sebelum mengisi feedback terlebih dahulu. Setiap karyawan hanya dapat mengisi 1 kali per periode deploy feedback.',
+      },
+      {
+        heading: '3. Monitor Ibu Kantin & Pengaturan HR + Spreadsheet Meal',
+        detail:
+          'Akun Ibu Kantin hanya melihat daftar staff yang sudah absen makan hari ini (urutan terbaru di atas lengkap dengan Jam Submit WITA). HR dapat mengatur section (Siang, Sore, Malam), memperbarui 1 QR Code aktif, edit/hapus data absensi dengan alasan wajib, serta menghubungkan Google Apps Script Spreadsheet Meal terpisah.',
+      },
+      {
+        heading: '4. Laporan Tanggal/Staff, Grafik Feedback & History',
+        detail:
+          'Cetak laporan absensi makan per rentang tanggal atau per staff. Di laporan Feedback tersedia grafik per pertanyaan & sebaran bintang beserta skor keputusan: >= 80 Kantin Dipertahankan, 60–79 Kualitas Makanan Harus Ditingkatkan, < 60 Sebaiknya Kantin Diganti. Semua aktivitas tercatat di menu History.',
+      },
+    ],
+    notes: [
+      'Memperbarui QR Code di menu HR langsung menonaktifkan semua QR Code lama sehingga hanya 1 QR terbaru yang valid.',
     ],
   },
   remote: {
@@ -207,6 +242,38 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
       'Agent lokal hanya mendengarkan koneksi loopback 127.0.0.1:47892 dan hanya meneruskan input setelah sesi WebRTC terotentikasi.',
     ],
   },
+  mod: {
+    key: 'mod',
+    title: 'Manual Manager on Duty (MOD)',
+    subtitle: 'Panduan lengkap inspeksi 18 section MOD, verifikasi 1x selfie per section + foto unik tiap sub-section, dan ekspor laporan.',
+    icon: ShieldCheck,
+    steps: [
+      {
+        heading: '1. Pilih Tanggal, Section (5 Baris Scroll) & Sub-Section',
+        detail:
+          'Login terlebih dahulu lalu buka menu MOD. Pilih tanggal laporan, pilih salah satu dari 18 Section pada daftar sebelah kiri (tampil 5 baris, gulir untuk section lain), lalu klik Sub-Section (No. 1–54) yang akan diperiksa. Section dan sub-section yang selesai otomatis bertanda Done.',
+      },
+      {
+        heading: '2. Verifikasi 2 Tahap (1x Selfie per Section + Wajib Unik per Sub)',
+        detail:
+          'Pada panel target, periksa contoh foto/target yang ditetapkan Admin lalu klik Mulai Verifikasi. Di sub-section pertama dalam satu Section, kamera depan mendeteksi wajah manusia secara lokal (1x selfie per section, foto selfie tidak disimpan). Setelah wajah terkonfirmasi—atau langsung pada sub-section berikutnya di section yang sama—kamera otomatis membuka kamera belakang untuk memindai objek unik, nomor/kode area, atau QR Code fisik khusus sub-section tersebut.',
+      },
+      {
+        heading: '3. Isi Checklist, Remark & Lampiran Foto (Google Drive)',
+        detail:
+          'Setelah verifikasi berhasil, daftar pertanyaan inspeksi terbuka. Pilih Yes/No, isi Remark atau teks temuan, dan unggah foto lampiran (maks. 10 MB otomatis tersimpan di Google Drive). Klik Submit untuk mencatat jam selesai (WITA) ke kolom Time pada MOD Report.',
+      },
+      {
+        heading: '4. Laporan Resmi, Ekspor & Pengaturan Admin MOD',
+        detail:
+          'Buka tab MOD Report & PDF untuk melihat format tabel resmi lengkap dengan nama staff login, jam submit, remark, dan lampiran, lalu pilih Download PDF, Download Excel, Export to GSheet, atau Print. Admin berizin Pengaturan MOD dapat menambah/mengubah Section, Sub-Section, serta semua Pertanyaan checklist, mengatur target foto/kode/QR acak, melihat History audit (khusus Admin), dan menghubungkan Google Spreadsheet khusus MOD.',
+      },
+    ],
+    notes: [
+      'Selfie kamera depan cukup 1 kali per Section per hari per petugas, namun kamera belakang tetap wajib memverifikasi objek/kode/QR unik di setiap Sub-Section.',
+      'Semua foto verifikasi kamera depan & belakang diproses sementara di memori dan langsung dihapus otomatis setelah verifikasi selesai.',
+    ],
+  },
   users: {
     key: 'users',
     title: 'Manual Pengguna & Akses',
@@ -224,9 +291,9 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
           'Klik Tambah Akun, pilih mode Karyawan atau Admin (Google), isi nama, departemen, nomor WhatsApp (wajib untuk semua user), serta centang apakah menjadi Admin Departemen dan menu yang diizinkan.',
       },
       {
-        heading: '3. Atur Admin Departemen & Akses Sub-Menu FO / Work Order',
+        heading: '3. Atur Admin Departemen & Akses Sub-Menu FO / Work Order / Meal',
         detail:
-          'Pilih akses per sub-menu FO (BBM, Car Log, Offer Handle, Pengaturan) dan menu Work Order. Aktifkan Admin Dept pada perwakilan tiap departemen agar nomor WhatsApp mereka menerima notifikasi saat Work Order dikirim ke departemen tersebut.',
+          'Pilih akses per sub-menu FO (BBM, Car Log, Offer Handle, Pengaturan), Work Order, dan Meal (Karyawan, Ibu Kantin, HR). Aktifkan Admin Dept pada perwakilan tiap departemen agar menerima notifikasi WhatsApp Work Order.',
       },
       {
         heading: '4. Nonaktifkan atau Hapus Akses',
@@ -320,13 +387,13 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
   fo: {
     key: 'fo',
     title: 'FO Operations Manual',
-    subtitle: 'Fuel refills (GPS + Drive receipt), Car Log, FO-team Offer Handle, Printable Reports & Settings.',
+    subtitle: 'Fuel refills (GPS + Drive receipt), Car Log, FO-team Offer Handle, Printable Reports & Spreadsheet Sync.',
     icon: ClipboardList,
     steps: [
       {
-        heading: '1. Configure Vehicles, Fuel Prices & WA Gateway',
+        heading: '1. Configure Vehicles, Fuel Prices & FO Spreadsheet',
         detail:
-          'Open FO Settings first to configure fuel types and IDR/liter prices, fleet vehicles with initial odometer KM, master lists, and optional WhatsApp Gateway credentials for Work Order alerts.',
+          'Open FO Settings first to configure fuel types and IDR/liter prices, fleet vehicles with initial odometer KM, master lists, WhatsApp Gateway, and a dedicated FO Google Apps Script Web App URL for separate Spreadsheet storage.',
       },
       {
         heading: '2. Fuel Refill with Geotagging & Google Drive',
@@ -341,7 +408,7 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
       {
         heading: '4. Printable Date-Range Reports & Audit History',
         detail:
-          'Open Print Report inside FO to filter Fuel, Car Log, or Offer Handle by start/end date and print cleanly. Every action is also logged in History.',
+          'Open Print Report inside FO to filter Fuel, Car Log, or Offer Handle by start/end date and print cleanly. Every action is logged in History and synced to the FO Spreadsheet.',
       },
     ],
   },
@@ -370,6 +437,34 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
         heading: '4. Print Date-Range Work Order Reports',
         detail:
           'Switch to the Print Report sub-tab to pick a start and end date and print the Work Order summary.',
+      },
+    ],
+  },
+  meal: {
+    key: 'meal',
+    title: 'Meal Attendance & Canteen Manual',
+    subtitle: 'Instant QR check-in (front camera/code), live Canteen monitor, mandatory feedback, reports & Meal Spreadsheet sync.',
+    icon: Utensils,
+    steps: [
+      {
+        heading: '1. Instant QR Code Check-In (No Extra Confirm)',
+        detail:
+          'Employees must sign in first so Name and Department fill automatically. Scan the canteen QR Code using the front camera (or enter the code manually)—as soon as a valid QR is recognized, meal attendance records immediately with server date & time.',
+      },
+      {
+        heading: '2. Mandatory Feedback Gate When Deployed',
+        detail:
+          'Whenever HR deploys a Canteen Feedback campaign, employees must submit their feedback before QR meal scanning is unlocked. Each user can submit once per deployed campaign.',
+      },
+      {
+        heading: '3. Canteen Monitor, HR Controls & Meal Spreadsheet',
+        detail:
+          'Ibu Kantin accounts see today’s check-ins sorted newest-first with exact submission time. HR manages meal sections, regenerates the single valid QR code, edits/deletes records with a mandatory reason, and connects a dedicated Meal Google Apps Script Spreadsheet.',
+      },
+      {
+        heading: '4. Date/Staff Reports, Feedback Charts & Decision Rubric',
+        detail:
+          'Print attendance reports by date range or by individual staff. Feedback reports include charts and a 0–100 decision score: >= 80 Retain Canteen, 60–79 Improve Food Quality, < 60 Replace Canteen. All events are logged in History.',
       },
     ],
   },
@@ -404,6 +499,38 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
       'Without the local OS Agent running on the target PC, the session stays in View-Only mode with a virtual laser pointer.',
     ],
   },
+  mod: {
+    key: 'mod',
+    title: 'Manager on Duty (MOD) Manual',
+    subtitle: 'Complete guide to 18 MOD sections, 1x-per-section selfie + unique sub-section verification, and multi-format reports.',
+    icon: ShieldCheck,
+    steps: [
+      {
+        heading: '1. Pick Date, Section (Scrollable List) & Sub-Section',
+        detail:
+          'Sign in and open MOD. Choose the report date, select any of the 18 Sections from the scrollable 5-row list on the left, then select a Sub-Section (No. 1–54). Completed sub-sections and sections are marked Done automatically.',
+      },
+      {
+        heading: '2. 2-Stage Verification (1x Selfie per Section + Unique Sub Photo/QR)',
+        detail:
+          'Review the target label and Admin sample photo, then tap Start Verification. On your first sub-section within a Section, the front camera verifies human presence locally once (not stored). For every sub-section, the rear camera automatically activates to verify its unique surrounding object, code, or physical QR.',
+      },
+      {
+        heading: '3. Fill Checklist, Remarks & Photo Attachments',
+        detail:
+          'Once verified, complete Yes/No questions, remarks, text inputs, and photo uploads (up to 10 MB saved to Google Drive), then submit to record the live WITA completion timestamp.',
+      },
+      {
+        heading: '4. Official MOD Report, Exports & Admin Settings',
+        detail:
+          'Open MOD Report & PDF to preview the official layout and export via Download PDF, Download Excel, Export to GSheet, or Print. Admins with MOD Settings permission can add or update Sections, Sub-Sections, and Checklist Questions, configure target objects/codes/random QRs, inspect the Admin-only audit History, and link a dedicated MOD Google Spreadsheet.',
+      },
+    ],
+    notes: [
+      'Only 1 front-camera selfie is required per Section per day, while every Sub-Section requires its own unique rear-camera object, code, or QR verification.',
+      'Verification frames are processed transiently in memory and immediately discarded.',
+    ],
+  },
   users: {
     key: 'users',
     title: 'Users & Access Manual',
@@ -423,7 +550,7 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
       {
         heading: '3. Assign Department Admins & Granular Menu Access',
         detail:
-          'Grant individual FO sub-menus (Fuel, Car Log, Offer Handle, Settings) plus Work Order access. Mark Department Admin on representatives per department so they receive Work Order WhatsApp alerts.',
+          'Grant individual FO sub-menus (Fuel, Car Log, Offer Handle, Settings), Work Order, and Meal roles (Employee, Ibu Kantin, HR). Mark Department Admin per department so they receive Work Order WhatsApp alerts.',
       },
       {
         heading: '4. Suspend or Remove Access',

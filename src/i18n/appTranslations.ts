@@ -10,6 +10,8 @@ export interface AppTranslation {
     dashboardTv: string;
     fo: string;
     workorder: string;
+    meal: string;
+    mod: string;
     remote: string;
     users: string;
     manual: string;
@@ -246,6 +248,8 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       dashboardTv: 'TV',
       fo: 'FO',
       workorder: 'Work Order',
+      meal: 'Meal',
+      mod: 'MOD',
       remote: 'Remote',
       users: 'Pengguna',
       manual: 'Manual',
@@ -486,6 +490,8 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       dashboardTv: 'TV',
       fo: 'FO',
       workorder: 'Work Orders',
+      meal: 'Meal',
+      mod: 'MOD',
       remote: 'Remote',
       users: 'Users',
       manual: 'Manual',
@@ -726,6 +732,8 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       dashboardTv: 'TV',
       fo: 'FO',
       workorder: '作業指示',
+      meal: '食事',
+      mod: 'MOD',
       remote: 'リモート',
       users: 'ユーザー',
       manual: 'マニュアル',
@@ -966,6 +974,8 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       dashboardTv: 'TV',
       fo: 'FO',
       workorder: 'Órdenes',
+      meal: 'Comidas',
+      mod: 'MOD',
       remote: 'Remoto',
       users: 'Usuarios',
       manual: 'Manual',
@@ -1206,6 +1216,8 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       dashboardTv: 'TV',
       fo: 'FO',
       workorder: 'Aufträge',
+      meal: 'Mahlzeit',
+      mod: 'MOD',
       remote: 'Remote',
       users: 'Benutzer',
       manual: 'Handbuch',

@@ -65,6 +65,34 @@ export interface FoOfferWaDispatch {
   dispatchedAt: string;
 }
 
+export interface SheetsSyncConfig {
+  enabled: boolean;
+  scriptUrl: string;
+  secretConfigured: boolean;
+  maskedSecret: string;
+  lastSyncedSpreadsheetName?: string;
+  lastSyncAt?: string;
+  lastSyncStatus?: 'ok' | 'error';
+  lastSyncMessage?: string;
+}
+
+export interface SheetsSyncUpdateInput {
+  enabled?: boolean;
+  scriptUrl?: string;
+  scriptSecret?: string;
+  clearSecret?: boolean;
+}
+
+export interface SheetsSyncActionResult {
+  ok: boolean;
+  message?: string;
+  spreadsheetName?: string;
+  syncedCounts?: Record<string, number>;
+  restoredCounts?: Record<string, number>;
+  sheetsSync?: SheetsSyncConfig;
+  state?: FoStateResponse;
+}
+
 export interface FoSettings {
   vehicles: FoVehicle[];
   fuelTypes: FoFuelType[];
@@ -72,6 +100,7 @@ export interface FoSettings {
   departments: string[];
   priorities: string[];
   whatsappGateway?: FoWaGatewayConfig;
+  sheetsSync?: SheetsSyncConfig;
   updatedAt: string;
 }
 
@@ -348,6 +377,7 @@ export async function saveFoSettings(payload: {
   departments?: string[];
   priorities?: string[];
   whatsappGateway?: FoWaGatewayUpdateInput;
+  sheetsSync?: SheetsSyncUpdateInput;
 }): Promise<FoStateResponse> {
   const res = await authFetch('/api/fo/settings', {
     method: 'PUT',
@@ -359,6 +389,39 @@ export async function saveFoSettings(payload: {
     throw new Error(data.error || 'Gagal menyimpan pengaturan FO.');
   }
   return data.state as FoStateResponse;
+}
+
+export async function testFoSheetsConnection(): Promise<SheetsSyncActionResult> {
+  const res = await authFetch('/api/fo/sheets/test', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menguji koneksi Spreadsheet FO.');
+  }
+  return data as SheetsSyncActionResult;
+}
+
+export async function syncFoSheetsNow(): Promise<SheetsSyncActionResult> {
+  const res = await authFetch('/api/fo/sheets/sync', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyinkronkan data FO ke Spreadsheet.');
+  }
+  return data as SheetsSyncActionResult;
+}
+
+export async function pullFoSheets(): Promise<SheetsSyncActionResult> {
+  const res = await authFetch('/api/fo/sheets/pull', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memulihkan data FO dari Spreadsheet.');
+  }
+  return data as SheetsSyncActionResult;
 }
 
 export async function createFuelLog(payload: {

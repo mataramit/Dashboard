@@ -40,6 +40,11 @@ const MENU_LABELS: Record<MenuPermissionKey, string> = {
   'fo-offer-handle': 'FO · Offer Handle',
   'fo-settings': 'FO · Pengaturan',
   workorder: 'Work Order',
+  meal: 'Meal · Karyawan',
+  'meal-canteen': 'Meal · Ibu Kantin',
+  'meal-hr': 'Meal · HR',
+  mod: 'MOD',
+  'mod-settings': 'MOD · Pengaturan',
   remote: 'Remote',
   users: 'Pengguna',
 };

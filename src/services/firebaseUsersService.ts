@@ -24,6 +24,11 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'fo-offer-handle',
   'fo-settings',
   'workorder',
+  'meal',
+  'meal-canteen',
+  'meal-hr',
+  'mod',
+  'mod-settings',
   'remote',
   'users',
 ];

@@ -3,6 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   Check,
   ChevronDown,
+  ClipboardCheck,
   ClipboardList,
   Globe,
   LayoutDashboard,
@@ -13,6 +14,7 @@ import {
   Tv,
   UserCheck,
   Users,
+  Utensils,
   Wrench,
 } from 'lucide-react';
 import AstonRemoteDesk from './aston-remote/AstonRemoteDesk';
@@ -23,6 +25,8 @@ import { TvKioskClient } from './components/displaygrid/TvKioskClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FoWorkspace } from './components/fo/FoWorkspace';
 import { LoginModal } from './components/LoginModal';
+import { MealWorkspace } from './components/meal/MealWorkspace';
+import { ModWorkspace } from './components/mod/ModWorkspace';
 import {
   OfflineIndicator,
   PWAInstallButton,
@@ -60,6 +64,8 @@ type TabKey =
   | 'dashboard-tv'
   | 'fo'
   | 'workorder'
+  | 'meal'
+  | 'mod'
   | 'remote'
   | 'users';
 
@@ -272,6 +278,12 @@ function AdminApp() {
     hasMenuAccess('fo-offer-handle') ||
     hasMenuAccess('fo-settings');
   const canWorkOrder = hasMenuAccess('workorder');
+  const canMeal =
+    hasMenuAccess('meal') ||
+    hasMenuAccess('meal-canteen') ||
+    hasMenuAccess('meal-hr');
+  const canMod =
+    hasMenuAccess('mod') || hasMenuAccess('mod-settings');
   const canRemote = hasMenuAccess('remote');
   const canUsers = hasMenuAccess('users');
 
@@ -306,6 +318,20 @@ function AdminApp() {
         icon: Wrench,
       });
     }
+    if (canMeal) {
+      tabs.push({
+        id: 'meal',
+        label: appT.nav.meal,
+        icon: Utensils,
+      });
+    }
+    if (canMod) {
+      tabs.push({
+        id: 'mod',
+        label: appT.nav.mod,
+        icon: ClipboardCheck,
+      });
+    }
     if (canRemote) {
       tabs.push({
         id: 'remote',
@@ -321,12 +347,16 @@ function AdminApp() {
     appT.nav.dashboard,
     appT.nav.dashboardTv,
     appT.nav.fo,
+    appT.nav.meal,
+    appT.nav.mod,
     appT.nav.remote,
     appT.nav.signage,
     appT.nav.users,
     appT.nav.workorder,
     canDashboardTv,
     canFo,
+    canMeal,
+    canMod,
     canRemote,
     canSignage,
     canUsers,
@@ -440,7 +470,7 @@ function AdminApp() {
 
           <nav
             aria-label={appT.nav.mainAria}
-            className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium shrink-0"
+            className="hidden md:flex items-center gap-3.5 lg:gap-4 text-xs lg:text-sm font-medium overflow-x-auto max-w-[54vw]"
           >
             {visibleNavTabs.map((item) => (
               <button
@@ -638,6 +668,20 @@ function AdminApp() {
           />
         )}
 
+        {activeTab === 'meal' && canMeal && (
+          <MealWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
+        {activeTab === 'mod' && canMod && (
+          <ModWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
         {activeTab === 'remote' && canRemote && (
           <AstonRemoteDesk
             onNavigateDashboard={() => setActiveTab('dashboard')}
@@ -660,7 +704,13 @@ function AdminApp() {
           aria-label={appT.nav.mobileAria}
           className="print:hidden md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0B1B36]/95 backdrop-blur-md border-t border-[#1E3A63] pb-safe"
         >
-          <div className={`grid ${mobileGridClass} h-14 items-center`}>
+          <div
+            className={
+              visibleNavTabs.length > 6
+                ? 'flex items-center overflow-x-auto h-14 px-1'
+                : `grid ${mobileGridClass} h-14 items-center`
+            }
+          >
             {visibleNavTabs.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -670,6 +720,8 @@ function AdminApp() {
                   type="button"
                   onClick={() => setActiveTab(item.id)}
                   className={`flex flex-col items-center justify-center h-full transition-colors ${
+                    visibleNavTabs.length > 6 ? 'min-w-[64px] flex-1 shrink-0 px-1' : ''
+                  } ${
                     isActive ? 'text-[#E7C675] font-semibold' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Calendar, FileSpreadsheet, Printer, Search } from 'lucide-react';
+import React, { useCallback, useMemo, useState } from 'react';
+import { Calendar, FileSpreadsheet, Search } from 'lucide-react';
 import {
   getWitaDateString,
   getWitaMonthStartDateString,
@@ -9,6 +9,8 @@ import {
   type FoOfferHandle,
   type FoWorkOrder,
 } from '../../services/foClient';
+import type { ReportExportPayload } from '../../utils/reportExporter';
+import { ReportExportActions } from './ReportExportActions';
 
 export type ReportModuleKey =
   | 'fuel'
@@ -224,10 +226,6 @@ export const OperationalReportPrintView: React.FC<
     setEndDate(today);
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
-
   const activeLabel =
     availableModules.find((m) => m.key === activeModule)?.label || 'Laporan';
 
@@ -271,6 +269,184 @@ export const OperationalReportPrintView: React.FC<
     filteredWorkOrders,
   ]);
 
+  const buildExportPayload = useCallback((): ReportExportPayload => {
+    const rangeText = formatDateRangeLabel(
+      normalizedRange.start,
+      normalizedRange.end
+    );
+    const metaLines = [
+      `Periode: ${rangeText} (WITA)`,
+      `Dicetak oleh: ${operatorName}`,
+      searchQuery.trim() ? `Filter Kata Kunci: ${searchQuery.trim()}` : '',
+    ].filter(Boolean);
+
+    if (activeModule === 'fuel') {
+      return {
+        title: `Laporan ${activeLabel}`,
+        subtitle: `Aston Inn Mataram (${rangeText})`,
+        fileBaseName: `Laporan_BBM_${normalizedRange.start}_to_${normalizedRange.end}`,
+        metaLines,
+        summaryMetrics: summaryCards,
+        sheets: [
+          {
+            name: 'Laporan BBM',
+            columns: [
+              'Tanggal',
+              'Kendaraan',
+              'Plat',
+              'Jenis BBM',
+              'KM Awal',
+              'KM Akhir',
+              'Liter',
+              'Nominal (IDR)',
+              'Lokasi GPS',
+              'Petugas',
+            ],
+            rows: filteredFuel.map((row) => [
+              formatDateTime(row.submittedAt),
+              row.vehicleName,
+              row.plateNumber || '-',
+              row.fuelTypeName,
+              row.previousKm,
+              row.currentKm,
+              Number(row.liters.toFixed(2)),
+              Math.round(row.totalAmountIdr),
+              row.locationLabel || '-',
+              row.operatorName,
+            ]),
+          },
+        ],
+      };
+    }
+
+    if (activeModule === 'car_log') {
+      return {
+        title: `Laporan ${activeLabel}`,
+        subtitle: `Aston Inn Mataram (${rangeText})`,
+        fileBaseName: `Laporan_Car_Log_${normalizedRange.start}_to_${normalizedRange.end}`,
+        metaLines,
+        summaryMetrics: summaryCards,
+        sheets: [
+          {
+            name: 'Car Log',
+            columns: [
+              'Tanggal',
+              'Kendaraan',
+              'Plat',
+              'Status',
+              'KM Awal',
+              'KM Kini',
+              'Pengguna',
+              'Departemen',
+              'Catatan',
+            ],
+            rows: filteredCarLogs.map((row) => [
+              formatDateTime(row.submittedAt),
+              row.vehicleName,
+              row.plateNumber || '-',
+              row.direction,
+              row.previousKm,
+              row.currentKm,
+              row.driverName,
+              row.department,
+              row.notes || '-',
+            ]),
+          },
+        ],
+      };
+    }
+
+    if (activeModule === 'offer_handle') {
+      return {
+        title: `Laporan ${activeLabel}`,
+        subtitle: `Aston Inn Mataram (${rangeText})`,
+        fileBaseName: `Laporan_Offer_Handle_${normalizedRange.start}_to_${normalizedRange.end}`,
+        metaLines,
+        summaryMetrics: summaryCards,
+        sheets: [
+          {
+            name: 'Offer Handle',
+            columns: [
+              'Tanggal',
+              'Kamar',
+              'Tamu',
+              'Kategori',
+              'Departemen',
+              'Prioritas',
+              'Detail Permintaan',
+              'Status',
+              'Pelapor',
+            ],
+            rows: filteredOffers.map((row) => [
+              formatDateTime(row.createdAt),
+              row.roomNumber || '-',
+              row.guestName || '-',
+              row.category,
+              row.department,
+              row.priority,
+              row.detail,
+              formatStatusLabel(row.status),
+              row.createdByName,
+            ]),
+          },
+        ],
+      };
+    }
+
+    return {
+      title: `Laporan ${activeLabel}`,
+      subtitle: `Aston Inn Mataram (${rangeText})`,
+      fileBaseName: `Laporan_Work_Order_${normalizedRange.start}_to_${normalizedRange.end}`,
+      metaLines,
+      summaryMetrics: summaryCards,
+      sheets: [
+        {
+          name: 'Work Order',
+          columns: [
+            'Tanggal',
+            'Kamar / Lokasi',
+            'Judul',
+            'Dept Tujuan',
+            'Kategori',
+            'Prioritas',
+            'Detail Pekerjaan',
+            'Status',
+            'Catatan Status',
+            'Diupdate Oleh',
+            'Pembuat Order',
+            'Dept Pembuat',
+          ],
+          rows: filteredWorkOrders.map((row) => [
+            formatDateTime(row.createdAt),
+            row.roomNumber || '-',
+            row.title || '-',
+            row.department,
+            row.category,
+            row.priority,
+            row.detail,
+            formatStatusLabel(row.status),
+            row.statusNote || '-',
+            row.updatedByName || '-',
+            row.createdByName,
+            row.createdByDepartment || '-',
+          ]),
+        },
+      ],
+    };
+  }, [
+    activeLabel,
+    activeModule,
+    filteredCarLogs,
+    filteredFuel,
+    filteredOffers,
+    filteredWorkOrders,
+    normalizedRange.end,
+    normalizedRange.start,
+    operatorName,
+    searchQuery,
+    summaryCards,
+  ]);
+
   if (availableModules.length === 0) {
     return (
       <div className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-6 text-center text-xs text-slate-300">
@@ -283,28 +459,15 @@ export const OperationalReportPrintView: React.FC<
     <div className="space-y-4">
       {/* Screen Filter Toolbar (Hidden on Print) */}
       <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="w-5 h-5 text-[#E7C675] shrink-0" />
-            <div>
-              <h2 className="font-display text-base sm:text-lg font-bold text-white">
-                Cetak Laporan Operasional
-              </h2>
-              <p className="text-xs text-slate-300">
-                Pilih rentang tanggal lalu tekan Cetak Laporan untuk mencetak atau
-                menyimpan PDF.
-              </p>
-            </div>
+            <h2 className="font-display text-base sm:text-lg font-bold text-white">
+              Laporan {activeLabel}
+            </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={handlePrint}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
-          >
-            <Printer className="w-4 h-4" />
-            <span>Cetak Laporan</span>
-          </button>
+          <ReportExportActions buildExportPayload={buildExportPayload} />
         </div>
 
         {!hideModuleSelector && availableModules.length > 1 && (

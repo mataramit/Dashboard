@@ -43,6 +43,9 @@ import {
   hasUserAckedCycle,
   isOfferOverdueOrNewCycle,
   saveFoSettings,
+  syncFoSheetsNow,
+  testFoSheetsConnection,
+  pullFoSheets,
   updateOfferHandleStatus,
   type CarLogDirection,
   type FoFuelType,
@@ -57,6 +60,7 @@ import { uploadFuelReceiptToGoogleDrive } from '../../services/googleDriveFoServ
 import { GoogleDriveAuthExpiredError } from '../../services/googleDriveSignageService';
 import type { SupportedLocale } from '../../types/fleet';
 import { FeatureManualButton } from '../FeatureManualButton';
+import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 import {
   OperationalReportPrintView,
   type ReportModuleOption,
@@ -224,6 +228,14 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
   const [waPhoneNumberId, setWaPhoneNumberId] = useState('');
   const [waTokenInput, setWaTokenInput] = useState('');
   const [waClearToken, setWaClearToken] = useState(false);
+  const [sheetsEnabled, setSheetsEnabled] = useState(false);
+  const [sheetsWebAppUrl, setSheetsWebAppUrl] = useState('');
+  const [sheetsSecretInput, setSheetsSecretInput] = useState('');
+  const [sheetsClearSecret, setSheetsClearSecret] = useState(false);
+  const [savingSheetsConfig, setSavingSheetsConfig] = useState(false);
+  const [testingSheets, setTestingSheets] = useState(false);
+  const [syncingSheets, setSyncingSheets] = useState(false);
+  const [pullingSheets, setPullingSheets] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
   const actorKey = useMemo(() => buildActorKeyFromSessionUser(user), [user]);
@@ -260,6 +272,11 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
       setWaPhoneNumberId(gw?.phoneNumberId ?? '');
       setWaTokenInput('');
       setWaClearToken(false);
+      const sh = next.settings.sheetsSync;
+      setSheetsEnabled(Boolean(sh?.enabled));
+      setSheetsWebAppUrl(sh?.scriptUrl ?? '');
+      setSheetsSecretInput('');
+      setSheetsClearSecret(false);
       setError(null);
 
       // Initialize default selects if empty
@@ -939,6 +956,14 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
           ...(waTokenInput.trim() ? { apiToken: waTokenInput.trim() } : {}),
           ...(waClearToken ? { clearToken: true } : {}),
         },
+        sheetsSync: {
+          enabled: sheetsEnabled,
+          scriptUrl: sheetsWebAppUrl.trim(),
+          ...(sheetsSecretInput.trim()
+            ? { scriptSecret: sheetsSecretInput.trim() }
+            : {}),
+          ...(sheetsClearSecret ? { clearSecret: true } : {}),
+        },
       });
       setState(nextState);
       setDraftSettings(structuredClone(nextState.settings));
@@ -949,6 +974,11 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
       setWaPhoneNumberId(gw?.phoneNumberId ?? '');
       setWaTokenInput('');
       setWaClearToken(false);
+      const sh = nextState.settings.sheetsSync;
+      setSheetsEnabled(Boolean(sh?.enabled));
+      setSheetsWebAppUrl(sh?.scriptUrl ?? '');
+      setSheetsSecretInput('');
+      setSheetsClearSecret(false);
       setSuccessMsg('Pengaturan FO berhasil disimpan.');
     } catch (err) {
       setError(
@@ -956,6 +986,118 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
       );
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleSaveSheetsOnly = async () => {
+    setSavingSheetsConfig(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const nextState = await saveFoSettings({
+        sheetsSync: {
+          enabled: sheetsEnabled,
+          scriptUrl: sheetsWebAppUrl.trim(),
+          ...(sheetsSecretInput.trim()
+            ? { scriptSecret: sheetsSecretInput.trim() }
+            : {}),
+          ...(sheetsClearSecret ? { clearSecret: true } : {}),
+        },
+      });
+      setState(nextState);
+      setDraftSettings(structuredClone(nextState.settings));
+      const sh = nextState.settings.sheetsSync;
+      setSheetsEnabled(Boolean(sh?.enabled));
+      setSheetsWebAppUrl(sh?.scriptUrl ?? '');
+      setSheetsSecretInput('');
+      setSheetsClearSecret(false);
+      setSuccessMsg('Konfigurasi Google Spreadsheet FO berhasil disimpan.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan konfigurasi Google Spreadsheet FO.'
+      );
+    } finally {
+      setSavingSheetsConfig(false);
+    }
+  };
+
+  const handleTestFoSheets = async () => {
+    setTestingSheets(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await testFoSheetsConnection();
+      if (res.state) {
+        setState(res.state);
+        setDraftSettings(structuredClone(res.state.settings));
+      }
+      setSuccessMsg(
+        res.message ||
+          `Terhubung ke Google Spreadsheet "${res.spreadsheetName || 'FO'}".`
+      );
+    } catch (err) {
+      await loadState();
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menguji koneksi Spreadsheet FO.'
+      );
+    } finally {
+      setTestingSheets(false);
+    }
+  };
+
+  const handleSyncFoSheetsNow = async () => {
+    setSyncingSheets(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await syncFoSheetsNow();
+      if (res.state) {
+        setState(res.state);
+        setDraftSettings(structuredClone(res.state.settings));
+      }
+      setSuccessMsg(
+        res.message ||
+          `Data FO & Work Order berhasil disinkronkan ke "${res.spreadsheetName || 'Spreadsheet FO'}".`
+      );
+    } catch (err) {
+      await loadState();
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyinkronkan data FO ke Spreadsheet.'
+      );
+    } finally {
+      setSyncingSheets(false);
+    }
+  };
+
+  const handlePullFoSheets = async () => {
+    setPullingSheets(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await pullFoSheets();
+      if (res.state) {
+        setState(res.state);
+        setDraftSettings(structuredClone(res.state.settings));
+      }
+      setSuccessMsg(
+        res.message ||
+          `Data FO berhasil dipulihkan dari "${res.spreadsheetName || 'Spreadsheet FO'}".`
+      );
+    } catch (err) {
+      await loadState();
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memulihkan data FO dari Spreadsheet.'
+      );
+    } finally {
+      setPullingSheets(false);
     }
   };
 
@@ -2718,6 +2860,29 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
               </label>
             )}
           </section>
+
+          {/* 7. Google Spreadsheet Sync Terpisah (FO & Work Order) */}
+          <SpreadsheetSyncPanel
+            mode="fo"
+            sectionNumber="7"
+            config={draftSettings.sheetsSync}
+            enabled={sheetsEnabled}
+            webAppUrl={sheetsWebAppUrl}
+            secretInput={sheetsSecretInput}
+            clearSecret={sheetsClearSecret}
+            onEnabledChange={setSheetsEnabled}
+            onWebAppUrlChange={setSheetsWebAppUrl}
+            onSecretInputChange={setSheetsSecretInput}
+            onClearSecretChange={setSheetsClearSecret}
+            onSaveConfig={handleSaveSheetsOnly}
+            onTestConnection={handleTestFoSheets}
+            onSyncNow={handleSyncFoSheetsNow}
+            onPullFromSheets={handlePullFoSheets}
+            savingConfig={savingSheetsConfig}
+            testingConnection={testingSheets}
+            syncingNow={syncingSheets}
+            pullingNow={pullingSheets}
+          />
 
           <div className="flex justify-end">
             <button

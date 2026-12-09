@@ -4,7 +4,7 @@
 1. Every document in `/userAccess/{userEmail}` is keyed by a normalized lowercase email (`^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$`, 5–200 chars) matching `data.email`.
 2. Unauthenticated or unverified-email callers (`email_verified != true`) cannot read or write any document.
 3. Regular signed-in users can ONLY read their own `/userAccess/{authEmail}` document and update only their own `avatarUrl`, `displayName`, `lastLoginAt`, and `updatedAt` without altering `permissions`, `department`, `whatsappNumber`, `isDepartmentAdmin`, `isActive`, or `isOwner`.
-4. Only active `'users'` admins (or primary owner `mataramit@astonhotelsinternational.com`) can list `/userAccess`, create/edit other users, set `department` (<= 80 chars), `whatsappNumber` (<= 24 chars), `isDepartmentAdmin` (boolean), or toggle menu permissions (`['signage', 'dashboard-tv', 'fo', 'fo-fuel', 'fo-car-log', 'fo-offer-handle', 'fo-settings', 'workorder', 'remote', 'users']`).
+4. Only active `'users'` admins (or primary owner `mataramit@astonhotelsinternational.com`) can list `/userAccess`, create/edit other users, set `department` (<= 80 chars), `whatsappNumber` (<= 24 chars), `isDepartmentAdmin` (boolean), or toggle menu permissions (`['signage', 'dashboard-tv', 'fo', 'fo-fuel', 'fo-car-log', 'fo-offer-handle', 'fo-settings', 'workorder', 'meal', 'meal-canteen', 'meal-hr', 'remote', 'users']`).
 5. Primary owner `mataramit@astonhotelsinternational.com` cannot be deleted, deactivated, or stripped of `'users'`.
 
 ## Dirty Dozen Attack Payloads (All Must Return `PERMISSION_DENIED`)

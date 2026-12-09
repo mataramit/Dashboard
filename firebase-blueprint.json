@@ -48,7 +48,7 @@
         },
         "permissions": {
           "type": "array",
-          "description": "List of permitted menu keys: signage, dashboard-tv, fo, fo-fuel, fo-car-log, fo-offer-handle, fo-settings, workorder, remote, users"
+          "description": "List of permitted menu keys: signage, dashboard-tv, fo, fo-fuel, fo-car-log, fo-offer-handle, fo-settings, workorder, meal, meal-canteen, meal-hr, remote, users"
         },
         "createdByUid": {
           "type": "string",

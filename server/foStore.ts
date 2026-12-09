@@ -7,6 +7,14 @@ import {
   type FoWaGatewayStoredConfig,
   type WaGatewayProvider,
 } from './waNotifier.ts';
+import {
+  callGoogleAppsScript,
+  sanitizeStoredSheetsSync,
+  toPublicSheetsSync,
+  validateGoogleAppsScriptUrl,
+  type SheetsSyncPublicConfig,
+  type SheetsSyncStoredConfig,
+} from './appsScriptSync.ts';
 
 export type OfferHandleStatus = 'pending' | 'in_progress' | 'done';
 export type WorkOrderStatus = 'pending' | 'in_progress' | 'done';
@@ -43,11 +51,14 @@ export interface FoSettings {
   departments: string[];
   priorities: string[];
   whatsappGateway?: FoWaGatewayStoredConfig;
+  sheetsSync?: SheetsSyncStoredConfig;
   updatedAt: string;
 }
 
-export interface FoPublicSettings extends Omit<FoSettings, 'whatsappGateway'> {
+export interface FoPublicSettings
+  extends Omit<FoSettings, 'whatsappGateway' | 'sheetsSync'> {
   whatsappGateway: FoWaGatewayPublicConfig;
+  sheetsSync: SheetsSyncPublicConfig;
 }
 
 export interface FoFuelLog {
@@ -276,6 +287,11 @@ export function createInitialFoState(): FoDatabaseState {
         apiToken: '',
         phoneNumberId: '',
       },
+      sheetsSync: {
+        enabled: false,
+        scriptUrl: '',
+        scriptSecret: '',
+      },
       updatedAt: now,
     },
     fuelLogs: [],
@@ -359,6 +375,7 @@ function hydrateState(raw?: Partial<FoDatabaseState>): FoDatabaseState {
       departments: cleanStringList(settingsRaw?.departments, DEFAULT_DEPARTMENTS),
       priorities: cleanStringList(settingsRaw?.priorities, DEFAULT_PRIORITIES),
       whatsappGateway: sanitizeStoredGateway(settingsRaw?.whatsappGateway),
+      sheetsSync: sanitizeStoredSheetsSync(settingsRaw?.sheetsSync),
       updatedAt:
         typeof settingsRaw?.updatedAt === 'string'
           ? settingsRaw.updatedAt
@@ -489,15 +506,20 @@ export class FoStore {
   }
 
   public getPublicSettings(): FoPublicSettings {
-    const { whatsappGateway, ...rest } = this.state.settings;
+    const { whatsappGateway, sheetsSync, ...rest } = this.state.settings;
     return {
       ...rest,
       whatsappGateway: toPublicGatewayConfig(whatsappGateway),
+      sheetsSync: toPublicSheetsSync(sheetsSync),
     };
   }
 
   public getWaGatewayConfig(): FoWaGatewayStoredConfig {
     return sanitizeStoredGateway(this.state.settings.whatsappGateway);
+  }
+
+  public getSheetsSyncConfig(): SheetsSyncStoredConfig {
+    return sanitizeStoredSheetsSync(this.state.settings.sheetsSync);
   }
 
   public getSnapshot() {
@@ -556,6 +578,12 @@ export class FoStore {
         phoneNumberId?: string;
         apiToken?: string;
         clearToken?: boolean;
+      };
+      sheetsSync?: {
+        enabled?: boolean;
+        scriptUrl?: string;
+        scriptSecret?: string;
+        clearSecret?: boolean;
       };
     },
     actor: FoActorInfo
@@ -642,6 +670,32 @@ export class FoStore {
       };
     }
 
+    let nextSheetsSync = sanitizeStoredSheetsSync(prev.sheetsSync);
+    if (input.sheetsSync && typeof input.sheetsSync === 'object') {
+      const ssIn = input.sheetsSync;
+      const nextUrl =
+        ssIn.scriptUrl !== undefined
+          ? String(ssIn.scriptUrl || '').trim().slice(0, 400)
+          : nextSheetsSync.scriptUrl;
+      if (nextUrl) {
+        validateGoogleAppsScriptUrl(nextUrl);
+      }
+      const nextSecret = ssIn.clearSecret
+        ? ''
+        : typeof ssIn.scriptSecret === 'string' && ssIn.scriptSecret.trim()
+          ? ssIn.scriptSecret.trim().slice(0, 200)
+          : nextSheetsSync.scriptSecret;
+      nextSheetsSync = {
+        ...nextSheetsSync,
+        enabled:
+          ssIn.enabled !== undefined
+            ? Boolean(ssIn.enabled) && Boolean(nextUrl)
+            : nextSheetsSync.enabled && Boolean(nextUrl),
+        scriptUrl: nextUrl,
+        scriptSecret: nextSecret,
+      };
+    }
+
     this.state.settings = {
       vehicles: nextVehicles,
       fuelTypes: nextFuelTypes,
@@ -658,6 +712,7 @@ export class FoStore {
           ? cleanStringList(input.priorities, DEFAULT_PRIORITIES)
           : prev.priorities,
       whatsappGateway: nextGateway,
+      sheetsSync: nextSheetsSync,
       updatedAt: now,
     };
 
@@ -673,6 +728,245 @@ export class FoStore {
 
     this.persist();
     return this.getPublicSettings();
+  }
+
+  private buildSheetsSyncPayload(): Record<string, unknown> {
+    const { whatsappGateway: _wg, sheetsSync: _ss, ...safeSettings } =
+      this.state.settings;
+    return {
+      settings: safeSettings,
+      fuelLogs: this.state.fuelLogs,
+      carLogs: this.state.carLogs,
+      offerHandles: this.state.offerHandles,
+      workOrders: this.state.workOrders,
+      history: this.state.history,
+    };
+  }
+
+  private recordSheetsSyncStatus(
+    status: 'ok' | 'error',
+    message: string,
+    spreadsheetName?: string
+  ): void {
+    const prevSync = sanitizeStoredSheetsSync(this.state.settings.sheetsSync);
+    this.state.settings = {
+      ...this.state.settings,
+      sheetsSync: {
+        ...prevSync,
+        lastSyncAt: new Date().toISOString(),
+        lastSyncStatus: status,
+        lastSyncMessage: message.slice(0, 300),
+        lastSyncedSpreadsheetName:
+          spreadsheetName || prevSync.lastSyncedSpreadsheetName,
+      },
+    };
+    this.persist();
+  }
+
+  public async testGoogleSheetsConnection(override?: {
+    scriptUrl?: string;
+    scriptSecret?: string;
+  }): Promise<{ spreadsheetName: string; sheetsSync: SheetsSyncPublicConfig }> {
+    const saved = this.getSheetsSyncConfig();
+    const scriptUrl = (override?.scriptUrl ?? saved.scriptUrl).trim();
+    const scriptSecret =
+      override?.scriptSecret && override.scriptSecret.trim()
+        ? override.scriptSecret.trim()
+        : saved.scriptSecret;
+
+    const result = await callGoogleAppsScript({
+      scriptUrl,
+      scriptSecret,
+      action: 'ping',
+    });
+    if (result.app && result.app !== 'FO') {
+      throw new Error(
+        `Script yang terpasang adalah untuk menu ${result.app}, bukan Google Script khusus FO.`
+      );
+    }
+    const ssName = result.spreadsheetName || 'Spreadsheet FO';
+    if (saved.scriptUrl === scriptUrl && scriptUrl) {
+      this.recordSheetsSyncStatus('ok', `Terhubung ke "${ssName}".`, ssName);
+    }
+    return {
+      spreadsheetName: ssName,
+      sheetsSync: this.getPublicSettings().sheetsSync,
+    };
+  }
+
+  public async syncToGoogleSheetsNow(actor?: FoActorInfo): Promise<{
+    spreadsheetName: string;
+    syncedCounts: Record<string, number>;
+    sheetsSync: SheetsSyncPublicConfig;
+  }> {
+    const cfg = this.getSheetsSyncConfig();
+    if (!cfg.scriptUrl) {
+      throw new Error(
+        'URL Web App Google Apps Script FO belum diisi di Pengaturan FO.'
+      );
+    }
+    try {
+      const result = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'sync_all',
+        payload: this.buildSheetsSyncPayload(),
+        timeoutMs: 20000,
+      });
+      if (result.app && result.app !== 'FO') {
+        throw new Error(
+          `Script tujuan adalah milik menu ${result.app}, bukan FO.`
+        );
+      }
+      const ssName = result.spreadsheetName || 'Spreadsheet FO';
+      if (actor) {
+        this.appendHistory({
+          category: 'settings',
+          action: 'SHEETS_SYNC',
+          summary: `Sinkronisasi data FO & Work Order ke Google Spreadsheet "${ssName}" berhasil.`,
+          actorKey: actor.key,
+          actorName: actor.name,
+          actorDepartment: actor.department,
+        });
+      }
+      this.recordSheetsSyncStatus(
+        'ok',
+        `Tersinkron ke "${ssName}".`,
+        ssName
+      );
+      return {
+        spreadsheetName: ssName,
+        syncedCounts: result.syncedCounts || {},
+        sheetsSync: this.getPublicSettings().sheetsSync,
+      };
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal sinkronisasi Spreadsheet FO.';
+      this.recordSheetsSyncStatus('error', msg);
+      throw err;
+    }
+  }
+
+  public async autoSyncToGoogleSheetsIfEnabled(): Promise<void> {
+    const cfg = this.getSheetsSyncConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return;
+    try {
+      await this.syncToGoogleSheetsNow();
+    } catch {
+      // Errors already captured in sheetsSync.lastSyncMessage
+    }
+  }
+
+  public async pullFromGoogleSheets(actor: FoActorInfo): Promise<{
+    spreadsheetName: string;
+    restoredCounts: Record<string, number>;
+  }> {
+    const cfg = this.getSheetsSyncConfig();
+    if (!cfg.scriptUrl) {
+      throw new Error(
+        'URL Web App Google Apps Script FO belum diisi di Pengaturan FO.'
+      );
+    }
+
+    const result = await callGoogleAppsScript({
+      scriptUrl: cfg.scriptUrl,
+      scriptSecret: cfg.scriptSecret,
+      action: 'fetch_all',
+      timeoutMs: 20000,
+    });
+    if (result.app && result.app !== 'FO') {
+      throw new Error(
+        `Script tujuan adalah milik menu ${result.app}, bukan FO.`
+      );
+    }
+
+    const payload = (result.payload || {}) as Partial<FoDatabaseState>;
+    const mergeById = <T extends { id: string }>(
+      existing: T[],
+      incoming: unknown,
+      sortFn: (a: T, b: T) => number,
+      limit: number
+    ): { merged: T[]; added: number } => {
+      const list = Array.isArray(incoming) ? (incoming as T[]) : [];
+      const map = new Map<string, T>();
+      for (const item of existing) {
+        if (item && item.id) map.set(item.id, item);
+      }
+      let added = 0;
+      for (const item of list) {
+        if (item && typeof item.id === 'string' && item.id) {
+          if (!map.has(item.id)) added += 1;
+          map.set(item.id, item);
+        }
+      }
+      return {
+        merged: Array.from(map.values()).sort(sortFn).slice(0, limit),
+        added,
+      };
+    };
+
+    const fuelRes = mergeById(
+      this.state.fuelLogs,
+      payload.fuelLogs,
+      (a, b) => b.submittedAt.localeCompare(a.submittedAt),
+      500
+    );
+    const carRes = mergeById(
+      this.state.carLogs,
+      payload.carLogs,
+      (a, b) => b.submittedAt.localeCompare(a.submittedAt),
+      500
+    );
+    const offerRes = mergeById(
+      this.state.offerHandles,
+      payload.offerHandles,
+      (a, b) => b.createdAt.localeCompare(a.createdAt),
+      500
+    );
+    const woRes = mergeById(
+      this.state.workOrders,
+      payload.workOrders,
+      (a, b) => b.createdAt.localeCompare(a.createdAt),
+      600
+    );
+    const histRes = mergeById(
+      this.state.history,
+      payload.history,
+      (a, b) => b.timestamp.localeCompare(a.timestamp),
+      800
+    );
+
+    this.state.fuelLogs = fuelRes.merged;
+    this.state.carLogs = carRes.merged;
+    this.state.offerHandles = offerRes.merged;
+    this.state.workOrders = woRes.merged;
+    this.state.history = histRes.merged;
+
+    const ssName = result.spreadsheetName || 'Spreadsheet FO';
+    this.appendHistory({
+      category: 'settings',
+      action: 'SHEETS_RESTORE',
+      summary: `Memulihkan data FO dari Google Spreadsheet "${ssName}" (+${fuelRes.added} BBM, +${carRes.added} Car Log, +${offerRes.added} Offer Handle, +${woRes.added} Work Order).`,
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorDepartment: actor.department,
+    });
+    this.recordSheetsSyncStatus(
+      'ok',
+      `Data dipulihkan dari "${ssName}".`,
+      ssName
+    );
+
+    return {
+      spreadsheetName: ssName,
+      restoredCounts: {
+        fuelLogs: fuelRes.merged.length,
+        carLogs: carRes.merged.length,
+        offerHandles: offerRes.merged.length,
+        workOrders: woRes.merged.length,
+        history: histRes.merged.length,
+      },
+    };
   }
 
   public createFuelLog(

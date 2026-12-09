@@ -11,6 +11,23 @@ import {
   type OfferHandleStatus,
   type WorkOrderStatus,
 } from '../server/foStore';
+import {
+  MealStore,
+  type MealActorInfo,
+  type MealDatabaseState,
+  type MealFeedbackQuestionType,
+} from '../server/mealStore';
+import {
+  ModStore,
+  type ModActorInfo,
+  type ModAnswerEntry,
+  type ModDatabaseState,
+} from '../server/modStore';
+import { verifyModCaptureWithGemini } from '../server/modVisionVerifier';
+import type {
+  ModQuestionType,
+  ModVerificationType,
+} from '../src/data/modTemplate';
 import { dispatchWorkOrderWhatsApp } from '../server/waNotifier';
 import {
   hashPasswordPbkdf2,
@@ -64,6 +81,11 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'fo-offer-handle',
   'fo-settings',
   'workorder',
+  'meal',
+  'meal-canteen',
+  'meal-hr',
+  'mod',
+  'mod-settings',
   'remote',
   'users',
 ];
@@ -367,6 +389,8 @@ export class AstonHubDO implements DurableObject {
   private signageDb: SignageDatabase = createSignageSeed();
   private fleetStore!: FleetStore;
   private foStore!: FoStore;
+  private mealStore!: MealStore;
+  private modStore!: ModStore;
   private persistedHosts = new Map<string, PersistedHostRecord>();
   private adminRemoteConfig: AdminRemoteConfig | null = null;
   private remoteSessions = new Map<string, ActiveRemoteSession>();
@@ -468,6 +492,26 @@ export class AstonHubDO implements DurableObject {
         initialState: storedFo ?? undefined,
         onChange: (state) => {
           void this.ctx.storage.put('foState', state);
+        },
+      });
+
+      const storedMeal =
+        await this.ctx.storage.get<MealDatabaseState>('mealState');
+      this.mealStore = new MealStore({
+        skipDisk: true,
+        initialState: storedMeal ?? undefined,
+        onChange: (state) => {
+          void this.ctx.storage.put('mealState', state);
+        },
+      });
+
+      const storedMod =
+        await this.ctx.storage.get<ModDatabaseState>('modState');
+      this.modStore = new ModStore({
+        skipDisk: true,
+        initialState: storedMod ?? undefined,
+        onChange: (state) => {
+          void this.ctx.storage.put('modState', state);
         },
       });
 
@@ -1095,6 +1139,25 @@ export class AstonHubDO implements DurableObject {
       department: user.department || '-',
       whatsappNumber: user.whatsappNumber,
       isOwner: user.isOwner,
+    };
+  }
+
+  private toMealActor(user: ResolvedSessionUser): MealActorInfo {
+    return {
+      userKey:
+        user.authType === 'staff' && user.username
+          ? `staff:${user.username}`
+          : `google:${user.email}`,
+      displayName: user.name,
+      department: user.department || '-',
+    };
+  }
+
+  private getMealRoles(user: ResolvedSessionUser) {
+    return {
+      isStaff: user.permissions.includes('meal'),
+      isCanteen: user.permissions.includes('meal-canteen'),
+      isHr: user.permissions.includes('meal-hr'),
     };
   }
 
@@ -2788,6 +2851,7 @@ export class AstonHubDO implements DurableObject {
         if (!updated) {
           return jsonResponse({ error: 'Offer Handle tidak ditemukan.' }, 404);
         }
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({
           ok: true,
           offer: updated,
@@ -2826,6 +2890,7 @@ export class AstonHubDO implements DurableObject {
         if (!updated) {
           return jsonResponse({ error: 'Offer Handle tidak ditemukan.' }, 404);
         }
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({
           ok: true,
           offer: updated,
@@ -2868,6 +2933,7 @@ export class AstonHubDO implements DurableObject {
           body,
           this.toFoActor(authUser)
         );
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({
           ok: true,
           settings,
@@ -2880,6 +2946,95 @@ export class AstonHubDO implements DurableObject {
               err instanceof Error
                 ? err.message
                 : 'Gagal menyimpan pengaturan FO.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/sheets/test' && method === 'POST') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'fo',
+        'fo-settings',
+      ]);
+      if (errorResponse) return errorResponse;
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          scriptUrl?: string;
+          scriptSecret?: string;
+        };
+        const result = await this.foStore.testGoogleSheetsConnection({
+          scriptUrl:
+            typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+          scriptSecret:
+            typeof body.scriptSecret === 'string'
+              ? body.scriptSecret
+              : undefined,
+        });
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.foStore.getSnapshot(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menguji koneksi Spreadsheet FO.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/sheets/sync' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const result = await this.foStore.syncToGoogleSheetsNow(
+          this.toFoActor(authUser)
+        );
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.foStore.getSnapshot(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal sinkronisasi Spreadsheet FO.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/sheets/pull' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const result = await this.foStore.pullFromGoogleSheets(
+          this.toFoActor(authUser)
+        );
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.foStore.getSnapshot(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memulihkan data dari Spreadsheet FO.',
           },
           400
         );
@@ -2899,6 +3054,7 @@ export class AstonHubDO implements DurableObject {
           body as Parameters<FoStore['createFuelLog']>[0],
           this.toFoActor(authUser)
         );
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse(
           { ok: true, log, state: this.foStore.getSnapshot() },
           201
@@ -2936,6 +3092,7 @@ export class AstonHubDO implements DurableObject {
           },
           this.toFoActor(authUser)
         );
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse(
           { ok: true, log, state: this.foStore.getSnapshot() },
           201
@@ -2965,6 +3122,7 @@ export class AstonHubDO implements DurableObject {
           body as Parameters<FoStore['createOfferHandle']>[0],
           actor
         );
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse(
           {
             ok: true,
@@ -3000,6 +3158,7 @@ export class AstonHubDO implements DurableObject {
       if (!removed) {
         return jsonResponse({ error: 'Offer Handle tidak ditemukan.' }, 404);
       }
+      this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, state: this.foStore.getSnapshot() });
     }
 
@@ -3052,6 +3211,7 @@ export class AstonHubDO implements DurableObject {
             waNotification,
             actor
           ) ?? created;
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse(
           {
             ok: true,
@@ -3097,6 +3257,7 @@ export class AstonHubDO implements DurableObject {
         if (!updated) {
           return jsonResponse({ error: 'Work Order tidak ditemukan.' }, 404);
         }
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({
           ok: true,
           workOrder: updated,
@@ -3129,6 +3290,7 @@ export class AstonHubDO implements DurableObject {
         if (!removed) {
           return jsonResponse({ error: 'Work Order tidak ditemukan.' }, 404);
         }
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({ ok: true, ...this.foStore.getWorkOrdersSnapshot() });
       } catch (err) {
         const msg =
@@ -3136,6 +3298,1484 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse(
           { error: msg },
           msg.startsWith('Akses terbatas:') ? 403 : 400
+        );
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Meal Attendance, QR Code, Ibu Kantin Board & Canteen Feedback API
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/meal/state' && method === 'GET') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, [
+          'meal',
+          'meal-canteen',
+          'meal-hr',
+        ]);
+      if (errorResponse || !authUser) return errorResponse!;
+      return jsonResponse(
+        this.mealStore.getSnapshotForActor(
+          this.toMealActor(authUser),
+          this.getMealRoles(authUser)
+        )
+      );
+    }
+
+    if (pathname === '/api/meal/scan' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['meal', 'meal-hr']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          qrCode?: string;
+          sectionId?: string;
+        };
+        const attendance = this.mealStore.recordQrScan(
+          {
+            qrCode: String(body.qrCode || ''),
+            sectionId:
+              typeof body.sectionId === 'string' ? body.sectionId : undefined,
+          },
+          actor
+        );
+        this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse(
+          {
+            ok: true,
+            attendance,
+            state: this.mealStore.getSnapshotForActor(
+              actor,
+              this.getMealRoles(authUser)
+            ),
+          },
+          201
+        );
+      } catch (err) {
+        const typedErr = err as Error & { code?: string; statusCode?: number };
+        return jsonResponse(
+          {
+            error: typedErr.message || 'Gagal mencatat absensi makan.',
+            code: typedErr.code,
+          },
+          typedErr.statusCode || 400
+        );
+      }
+    }
+
+    if (pathname === '/api/meal/feedback/submit' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['meal', 'meal-hr']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          campaignId?: string;
+          answers?: Array<{
+            questionId: string;
+            ratingValue?: number;
+            yesNoValue?: string;
+            textValue?: string;
+          }>;
+        };
+        const submission = this.mealStore.submitFeedback(
+          {
+            campaignId:
+              typeof body.campaignId === 'string' ? body.campaignId : undefined,
+            answers: Array.isArray(body.answers) ? body.answers : [],
+          },
+          actor
+        );
+        this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse(
+          {
+            ok: true,
+            submission,
+            state: this.mealStore.getSnapshotForActor(
+              actor,
+              this.getMealRoles(authUser)
+            ),
+          },
+          201
+        );
+      } catch (err) {
+        const typedErr = err as Error & { statusCode?: number };
+        return jsonResponse(
+          {
+            error: typedErr.message || 'Gagal mengirim feedback kantin.',
+          },
+          typedErr.statusCode || 400
+        );
+      }
+    }
+
+    if (pathname === '/api/meal/hr/qr/regenerate' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      const qrConfig = this.mealStore.regenerateQr(actor);
+      this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+      return jsonResponse({
+        ok: true,
+        qrConfig,
+        state: this.mealStore.getSnapshotForActor(
+          actor,
+          this.getMealRoles(authUser)
+        ),
+      });
+    }
+
+    if (pathname === '/api/meal/hr/sections' && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          sections?: Parameters<MealStore['saveSections']>[0];
+        };
+        const sections = this.mealStore.saveSections(
+          Array.isArray(body.sections) ? body.sections : [],
+          actor
+        );
+        this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          sections,
+          state: this.mealStore.getSnapshotForActor(
+            actor,
+            this.getMealRoles(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan pengaturan section makan.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/meal/hr/attendance/') &&
+      method === 'PATCH'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      const id = decodeURIComponent(
+        pathname.slice('/api/meal/hr/attendance/'.length)
+      ).trim();
+      try {
+        const body = (await request.json().catch(() => ({}))) as Parameters<
+          MealStore['updateAttendance']
+        >[1];
+        const attendance = this.mealStore.updateAttendance(id, body, actor);
+        if (!attendance) {
+          return jsonResponse(
+            { error: 'Data absensi makan tidak ditemukan.' },
+            404
+          );
+        }
+        this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          attendance,
+          state: this.mealStore.getSnapshotForActor(
+            actor,
+            this.getMealRoles(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memperbarui data absensi makan.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/meal/hr/attendance/') &&
+      method === 'DELETE'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      const id = decodeURIComponent(
+        pathname.slice('/api/meal/hr/attendance/'.length)
+      ).trim();
+      const body = (await request.json().catch(() => ({}))) as {
+        reason?: string;
+      };
+      const reason =
+        typeof body.reason === 'string'
+          ? body.reason
+          : url.searchParams.get('reason') || '';
+      try {
+        const removed = this.mealStore.deleteAttendance(id, reason, actor);
+        if (!removed) {
+          return jsonResponse(
+            { error: 'Data absensi makan tidak ditemukan.' },
+            404
+          );
+        }
+        this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          state: this.mealStore.getSnapshotForActor(
+            actor,
+            this.getMealRoles(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menghapus data absensi makan.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname === '/api/meal/hr/feedback/questions' &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          prompt?: string;
+          type?: MealFeedbackQuestionType;
+          required?: boolean;
+        };
+        const question = this.mealStore.createFeedbackQuestion(
+          {
+            prompt: String(body.prompt || ''),
+            type: body.type,
+            required: body.required !== false,
+          },
+          actor
+        );
+        this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse(
+          {
+            ok: true,
+            question,
+            state: this.mealStore.getSnapshotForActor(
+              actor,
+              this.getMealRoles(authUser)
+            ),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menambahkan pertanyaan feedback.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/meal/hr/feedback/questions/') &&
+      method === 'PUT'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      const id = decodeURIComponent(
+        pathname.slice('/api/meal/hr/feedback/questions/'.length)
+      ).trim();
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          prompt?: string;
+          type?: MealFeedbackQuestionType;
+          required?: boolean;
+        };
+        const question = this.mealStore.updateFeedbackQuestion(id, body, actor);
+        if (!question) {
+          return jsonResponse(
+            { error: 'Pertanyaan feedback tidak ditemukan.' },
+            404
+          );
+        }
+        this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          question,
+          state: this.mealStore.getSnapshotForActor(
+            actor,
+            this.getMealRoles(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal mengubah pertanyaan feedback.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/meal/hr/feedback/questions/') &&
+      method === 'DELETE'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      const id = decodeURIComponent(
+        pathname.slice('/api/meal/hr/feedback/questions/'.length)
+      ).trim();
+      const removed = this.mealStore.deleteFeedbackQuestion(id, actor);
+      if (!removed) {
+        return jsonResponse(
+          { error: 'Pertanyaan feedback tidak ditemukan.' },
+          404
+        );
+      }
+      this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+      return jsonResponse({
+        ok: true,
+        state: this.mealStore.getSnapshotForActor(
+          actor,
+          this.getMealRoles(authUser)
+        ),
+      });
+    }
+
+    if (pathname === '/api/meal/hr/feedback/deploy' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          title?: string;
+        };
+        const campaign = this.mealStore.deployFeedbackCampaign(
+          typeof body.title === 'string' ? body.title : undefined,
+          actor
+        );
+        this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse(
+          {
+            ok: true,
+            campaign,
+            state: this.mealStore.getSnapshotForActor(
+              actor,
+              this.getMealRoles(authUser)
+            ),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal men-deploy survei feedback kantin.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/meal/hr/feedback/campaigns/') &&
+      pathname.endsWith('/close') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      const id = decodeURIComponent(
+        pathname.slice(
+          '/api/meal/hr/feedback/campaigns/'.length,
+          -'/close'.length
+        )
+      ).trim();
+      const campaign = this.mealStore.closeFeedbackCampaign(id, actor);
+      if (!campaign) {
+        return jsonResponse(
+          { error: 'Periode feedback tidak ditemukan.' },
+          404
+        );
+      }
+      this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+      return jsonResponse({
+        ok: true,
+        campaign,
+        state: this.mealStore.getSnapshotForActor(
+          actor,
+          this.getMealRoles(authUser)
+        ),
+      });
+    }
+
+    if (pathname === '/api/meal/hr/sheets/config' && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          enabled?: boolean;
+          scriptUrl?: string;
+          scriptSecret?: string;
+          clearSecret?: boolean;
+        };
+        const sheetsSync = this.mealStore.updateSheetsSyncConfig(body, actor);
+        this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          sheetsSync,
+          state: this.mealStore.getSnapshotForActor(
+            actor,
+            this.getMealRoles(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan konfigurasi Spreadsheet Meal.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/meal/hr/sheets/test' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          scriptUrl?: string;
+          scriptSecret?: string;
+        };
+        const result = await this.mealStore.testGoogleSheetsConnection({
+          scriptUrl:
+            typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+          scriptSecret:
+            typeof body.scriptSecret === 'string'
+              ? body.scriptSecret
+              : undefined,
+        });
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.mealStore.getSnapshotForActor(
+            actor,
+            this.getMealRoles(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menguji koneksi Spreadsheet Meal.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/meal/hr/sheets/sync' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      try {
+        const result = await this.mealStore.syncToGoogleSheetsNow(actor);
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.mealStore.getSnapshotForActor(
+            actor,
+            this.getMealRoles(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal sinkronisasi ke Spreadsheet Meal.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/meal/hr/sheets/pull' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'meal-hr');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toMealActor(authUser);
+      try {
+        const result = await this.mealStore.pullFromGoogleSheets(actor);
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.mealStore.getSnapshotForActor(
+            actor,
+            this.getMealRoles(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memulihkan data dari Spreadsheet Meal.',
+          },
+          400
+        );
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // MOD (Manager on Duty) Checklist, Verification, Report & Sheets Sync
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/mod/state' && method === 'GET') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['mod', 'mod-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const dateParam = url.searchParams.get('date') ?? undefined;
+      return jsonResponse(
+        this.modStore.getSnapshot(
+          dateParam,
+          authUser.permissions.includes('mod-settings')
+        )
+      );
+    }
+
+    if (pathname === '/api/mod/verify-qr' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['mod', 'mod-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          subSectionId?: string;
+          qrCode?: string;
+        };
+        const result = this.modStore.verifyQrCode(
+          String(body.subSectionId || '').trim(),
+          String(body.qrCode || '').trim(),
+          actor
+        );
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memverifikasi QR Code area MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/mod/verify-capture' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['mod', 'mod-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          subSectionId?: string;
+          imageBase64?: string;
+          mimeType?: string;
+        };
+        const subSectionId = String(body.subSectionId || '').trim();
+        const target = this.modStore.getTarget(subSectionId);
+        const subTpl = this.modStore.getSubSection(subSectionId);
+        if (!target || !subTpl) {
+          return jsonResponse(
+            { error: 'Sub-section MOD tidak ditemukan.' },
+            404
+          );
+        }
+        if (target.verificationType === 'qr') {
+          return jsonResponse(
+            { error: 'Sub-section ini menggunakan verifikasi scan QR Code.' },
+            400
+          );
+        }
+
+        const check = await verifyModCaptureWithGemini({
+          apiKey: (this.env.GEMINI_API_KEY || '').trim(),
+          imageBase64:
+            typeof body.imageBase64 === 'string' ? body.imageBase64 : '',
+          mimeType:
+            typeof body.mimeType === 'string' ? body.mimeType : 'image/jpeg',
+          verificationType: target.verificationType,
+          subSectionTitle: `${subTpl.no}. ${subTpl.title}`,
+          targetLabel: target.targetLabel,
+          targetDescription: target.targetDescription,
+          expectedCode: target.expectedCode,
+          referenceImageUrl: target.referenceImageUrl,
+        });
+
+        if (!check.verified) {
+          return jsonResponse({
+            ok: false,
+            verified: false,
+            confidence: check.confidence,
+            detectedSummary: check.detectedSummary,
+            reason: check.reason,
+            model: check.model,
+          });
+        }
+
+        const receipt = this.modStore.issuePendingVerification(
+          actor,
+          subSectionId,
+          target.verificationType,
+          `${check.detectedSummary} (${check.confidence}%)`
+        );
+
+        return jsonResponse({
+          ok: true,
+          verified: true,
+          confidence: check.confidence,
+          detectedSummary: check.detectedSummary,
+          reason: check.reason,
+          model: check.model,
+          verificationToken: receipt.verificationToken,
+          verifiedAt: receipt.verifiedAt,
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Gagal memverifikasi foto objek sekitar MOD.';
+        return jsonResponse(
+          { error: msg },
+          msg.includes('GEMINI_API_KEY') ? 503 : 400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/mod/subsections/') &&
+      pathname.endsWith('/submit') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['mod', 'mod-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const subId = decodeURIComponent(
+          pathname.slice('/api/mod/subsections/'.length, -'/submit'.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          reportDate?: string;
+          verificationToken?: string;
+          answers?: Record<string, ModAnswerEntry>;
+        };
+        const submission = this.modStore.submitSubSection(
+          subId,
+          {
+            reportDate:
+              typeof body.reportDate === 'string' ? body.reportDate : undefined,
+            verificationToken:
+              typeof body.verificationToken === 'string'
+                ? body.verificationToken
+                : '',
+            answers: body.answers || {},
+          },
+          actor
+        );
+        this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse(
+          {
+            ok: true,
+            submission,
+            state: this.modStore.getSnapshot(
+              submission.reportDate,
+              authUser.permissions.includes('mod-settings')
+            ),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan inspeksi MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname.startsWith('/api/mod/submissions/') && method === 'DELETE') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'mod-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const id = decodeURIComponent(
+          pathname.slice('/api/mod/submissions/'.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          reason?: string;
+        };
+        const dateParam = url.searchParams.get('date') ?? undefined;
+        this.modStore.deleteSubmission(id, String(body.reason || ''), actor);
+        this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          state: this.modStore.getSnapshot(dateParam, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error ? err.message : 'Gagal menghapus data MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/mod/settings/targets/') &&
+      pathname.endsWith('/qr') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'mod-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const subId = decodeURIComponent(
+          pathname.slice('/api/mod/settings/targets/'.length, -'/qr'.length)
+        ).trim();
+        const target = this.modStore.regenerateTargetQr(subId, actor);
+        this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          target,
+          state: this.modStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal membuat QR Code acak MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname.startsWith('/api/mod/settings/targets/') && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'mod-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const subId = decodeURIComponent(
+          pathname.slice('/api/mod/settings/targets/'.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const target = this.modStore.updateTargetConfig(
+          subId,
+          {
+            verificationType: body.verificationType as
+              | ModVerificationType
+              | undefined,
+            targetLabel:
+              typeof body.targetLabel === 'string'
+                ? body.targetLabel
+                : undefined,
+            targetDescription:
+              typeof body.targetDescription === 'string'
+                ? body.targetDescription
+                : undefined,
+            expectedCode:
+              typeof body.expectedCode === 'string'
+                ? body.expectedCode
+                : undefined,
+            referenceImageUrl:
+              typeof body.referenceImageUrl === 'string'
+                ? body.referenceImageUrl
+                : undefined,
+            referenceImageFileId:
+              typeof body.referenceImageFileId === 'string'
+                ? body.referenceImageFileId
+                : undefined,
+            referenceImageFileName:
+              typeof body.referenceImageFileName === 'string'
+                ? body.referenceImageFileName
+                : undefined,
+            clearReferenceImage: Boolean(body.clearReferenceImage),
+          },
+          actor
+        );
+        this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          target,
+          state: this.modStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memperbarui target verifikasi MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    // Admin MOD Template CRUD: Sections, Sub-Sections, Questions
+    if (pathname === '/api/mod/settings/sections' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'mod-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const body = (await request.json().catch(() => ({}))) as { title?: string };
+        const section = this.modStore.createSection(
+          { title: typeof body.title === 'string' ? body.title : '' },
+          actor
+        );
+        this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse(
+          {
+            ok: true,
+            section,
+            state: this.modStore.getSnapshot(undefined, true),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menambahkan Section MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    {
+      const createSubMatch = pathname.match(
+        /^\/api\/mod\/settings\/sections\/([^/]+)\/subsections$/
+      );
+      if (createSubMatch && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'mod-settings');
+        if (errorResponse || !authUser) return errorResponse!;
+        const actor: ModActorInfo = {
+          userKey:
+            authUser.authType === 'staff' && authUser.username
+              ? `staff:${authUser.username}`
+              : `google:${authUser.email}`,
+          displayName: authUser.name,
+          department: authUser.department || '-',
+        };
+        try {
+          const sectionId = decodeURIComponent(createSubMatch[1]).trim();
+          const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+          const subSection = this.modStore.createSubSection(
+            sectionId,
+            {
+              no: body.no !== undefined ? Number(body.no) : undefined,
+              title: typeof body.title === 'string' ? body.title : '',
+              pdfTitle: typeof body.pdfTitle === 'string' ? body.pdfTitle : undefined,
+              instruction:
+                typeof body.instruction === 'string' ? body.instruction : undefined,
+              verificationType: body.verificationType as ModVerificationType | undefined,
+              targetLabel:
+                typeof body.targetLabel === 'string' ? body.targetLabel : undefined,
+              targetDescription:
+                typeof body.targetDescription === 'string'
+                  ? body.targetDescription
+                  : undefined,
+              expectedCode:
+                typeof body.expectedCode === 'string' ? body.expectedCode : undefined,
+              initialQuestionLabel:
+                typeof body.initialQuestionLabel === 'string'
+                  ? body.initialQuestionLabel
+                  : undefined,
+              initialQuestionType: body.initialQuestionType as ModQuestionType | undefined,
+              initialQuestionRequired:
+                typeof body.initialQuestionRequired === 'boolean'
+                  ? body.initialQuestionRequired
+                  : undefined,
+            },
+            actor
+          );
+          this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+          return jsonResponse(
+            {
+              ok: true,
+              subSection,
+              state: this.modStore.getSnapshot(undefined, true),
+            },
+            201
+          );
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menambahkan Sub-Section MOD.',
+            },
+            400
+          );
+        }
+      }
+
+      const secMatch = pathname.match(/^\/api\/mod\/settings\/sections\/([^/]+)$/);
+      if (secMatch && (method === 'PUT' || method === 'DELETE')) {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'mod-settings');
+        if (errorResponse || !authUser) return errorResponse!;
+        const actor: ModActorInfo = {
+          userKey:
+            authUser.authType === 'staff' && authUser.username
+              ? `staff:${authUser.username}`
+              : `google:${authUser.email}`,
+          displayName: authUser.name,
+          department: authUser.department || '-',
+        };
+        const sectionId = decodeURIComponent(secMatch[1]).trim();
+        try {
+          if (method === 'PUT') {
+            const body = (await request.json().catch(() => ({}))) as {
+              title?: string;
+              direction?: string;
+            };
+            const section = this.modStore.updateSection(
+              sectionId,
+              {
+                title: typeof body.title === 'string' ? body.title : undefined,
+                direction:
+                  body.direction === 'up' || body.direction === 'down'
+                    ? body.direction
+                    : undefined,
+              },
+              actor
+            );
+            this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+            return jsonResponse({
+              ok: true,
+              section,
+              state: this.modStore.getSnapshot(undefined, true),
+            });
+          } else {
+            const body = (await request.json().catch(() => ({}))) as { reason?: string };
+            this.modStore.deleteSection(
+              sectionId,
+              typeof body.reason === 'string' ? body.reason : '',
+              actor
+            );
+            this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+            return jsonResponse({
+              ok: true,
+              state: this.modStore.getSnapshot(undefined, true),
+            });
+          }
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal memproses perubahan Section MOD.',
+            },
+            400
+          );
+        }
+      }
+
+      const moveQMatch = pathname.match(
+        /^\/api\/mod\/settings\/subsections\/([^/]+)\/questions\/([^/]+)\/move$/
+      );
+      if (moveQMatch && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'mod-settings');
+        if (errorResponse || !authUser) return errorResponse!;
+        const actor: ModActorInfo = {
+          userKey:
+            authUser.authType === 'staff' && authUser.username
+              ? `staff:${authUser.username}`
+              : `google:${authUser.email}`,
+          displayName: authUser.name,
+          department: authUser.department || '-',
+        };
+        try {
+          const subId = decodeURIComponent(moveQMatch[1]).trim();
+          const questionId = decodeURIComponent(moveQMatch[2]).trim();
+          const body = (await request.json().catch(() => ({}))) as { direction?: string };
+          const direction = body.direction === 'down' ? 'down' : 'up';
+          const questions = this.modStore.moveQuestion(
+            subId,
+            questionId,
+            direction,
+            actor
+          );
+          this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+          return jsonResponse({
+            ok: true,
+            questions,
+            state: this.modStore.getSnapshot(undefined, true),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal memindahkan urutan pertanyaan MOD.',
+            },
+            400
+          );
+        }
+      }
+
+      const qItemMatch = pathname.match(
+        /^\/api\/mod\/settings\/subsections\/([^/]+)\/questions\/([^/]+)$/
+      );
+      if (qItemMatch && (method === 'PUT' || method === 'DELETE')) {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'mod-settings');
+        if (errorResponse || !authUser) return errorResponse!;
+        const actor: ModActorInfo = {
+          userKey:
+            authUser.authType === 'staff' && authUser.username
+              ? `staff:${authUser.username}`
+              : `google:${authUser.email}`,
+          displayName: authUser.name,
+          department: authUser.department || '-',
+        };
+        const subId = decodeURIComponent(qItemMatch[1]).trim();
+        const questionId = decodeURIComponent(qItemMatch[2]).trim();
+        try {
+          if (method === 'PUT') {
+            const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+            const question = this.modStore.updateQuestion(
+              subId,
+              questionId,
+              {
+                label: typeof body.label === 'string' ? body.label : undefined,
+                type: body.type as ModQuestionType | undefined,
+                maxSizeMb:
+                  body.maxSizeMb !== undefined ? Number(body.maxSizeMb) : undefined,
+                required:
+                  typeof body.required === 'boolean' ? body.required : undefined,
+              },
+              actor
+            );
+            this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+            return jsonResponse({
+              ok: true,
+              question,
+              state: this.modStore.getSnapshot(undefined, true),
+            });
+          } else {
+            const body = (await request.json().catch(() => ({}))) as { reason?: string };
+            this.modStore.deleteQuestion(
+              subId,
+              questionId,
+              typeof body.reason === 'string' ? body.reason : undefined,
+              actor
+            );
+            this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+            return jsonResponse({
+              ok: true,
+              state: this.modStore.getSnapshot(undefined, true),
+            });
+          }
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal memperbarui pertanyaan MOD.',
+            },
+            400
+          );
+        }
+      }
+
+      const qCreateMatch = pathname.match(
+        /^\/api\/mod\/settings\/subsections\/([^/]+)\/questions$/
+      );
+      if (qCreateMatch && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'mod-settings');
+        if (errorResponse || !authUser) return errorResponse!;
+        const actor: ModActorInfo = {
+          userKey:
+            authUser.authType === 'staff' && authUser.username
+              ? `staff:${authUser.username}`
+              : `google:${authUser.email}`,
+          displayName: authUser.name,
+          department: authUser.department || '-',
+        };
+        try {
+          const subId = decodeURIComponent(qCreateMatch[1]).trim();
+          const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+          const question = this.modStore.createQuestion(
+            subId,
+            {
+              label: typeof body.label === 'string' ? body.label : '',
+              type: body.type as ModQuestionType | undefined,
+              maxSizeMb:
+                body.maxSizeMb !== undefined ? Number(body.maxSizeMb) : undefined,
+              required:
+                typeof body.required === 'boolean' ? body.required : undefined,
+            },
+            actor
+          );
+          this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+          return jsonResponse(
+            {
+              ok: true,
+              question,
+              state: this.modStore.getSnapshot(undefined, true),
+            },
+            201
+          );
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menambahkan pertanyaan MOD.',
+            },
+            400
+          );
+        }
+      }
+
+      const subMatch = pathname.match(/^\/api\/mod\/settings\/subsections\/([^/]+)$/);
+      if (subMatch && (method === 'PUT' || method === 'DELETE')) {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'mod-settings');
+        if (errorResponse || !authUser) return errorResponse!;
+        const actor: ModActorInfo = {
+          userKey:
+            authUser.authType === 'staff' && authUser.username
+              ? `staff:${authUser.username}`
+              : `google:${authUser.email}`,
+          displayName: authUser.name,
+          department: authUser.department || '-',
+        };
+        const subId = decodeURIComponent(subMatch[1]).trim();
+        try {
+          if (method === 'PUT') {
+            const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+            const subSection = this.modStore.updateSubSection(
+              subId,
+              {
+                sectionId:
+                  typeof body.sectionId === 'string' ? body.sectionId : undefined,
+                no: body.no !== undefined ? Number(body.no) : undefined,
+                title: typeof body.title === 'string' ? body.title : undefined,
+                pdfTitle:
+                  typeof body.pdfTitle === 'string' ? body.pdfTitle : undefined,
+                instruction:
+                  typeof body.instruction === 'string' ? body.instruction : undefined,
+              },
+              actor
+            );
+            this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+            return jsonResponse({
+              ok: true,
+              subSection,
+              state: this.modStore.getSnapshot(undefined, true),
+            });
+          } else {
+            const body = (await request.json().catch(() => ({}))) as { reason?: string };
+            this.modStore.deleteSubSection(
+              subId,
+              typeof body.reason === 'string' ? body.reason : '',
+              actor
+            );
+            this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+            return jsonResponse({
+              ok: true,
+              state: this.modStore.getSnapshot(undefined, true),
+            });
+          }
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal memperbarui Sub-Section MOD.',
+            },
+            400
+          );
+        }
+      }
+    }
+
+    if (pathname === '/api/mod/settings/sheets/config' && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'mod-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          enabled?: boolean;
+          scriptUrl?: string;
+          scriptSecret?: string;
+          clearSecret?: boolean;
+        };
+        const sheetsSync = this.modStore.updateSheetsSyncConfig(
+          {
+            enabled:
+              typeof body.enabled === 'boolean' ? body.enabled : undefined,
+            scriptUrl:
+              typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+            scriptSecret:
+              typeof body.scriptSecret === 'string'
+                ? body.scriptSecret
+                : undefined,
+            clearSecret: Boolean(body.clearSecret),
+          },
+          actor
+        );
+        return jsonResponse({
+          ok: true,
+          sheetsSync,
+          state: this.modStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan konfigurasi Spreadsheet MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/mod/settings/sheets/test' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'mod-settings'
+      );
+      if (errorResponse) return errorResponse;
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          scriptUrl?: string;
+          scriptSecret?: string;
+        };
+        const result = await this.modStore.testGoogleSheetsConnection({
+          scriptUrl:
+            typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+          scriptSecret:
+            typeof body.scriptSecret === 'string'
+              ? body.scriptSecret
+              : undefined,
+        });
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.modStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menguji koneksi Spreadsheet MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/mod/settings/sheets/sync' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'mod-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const result = await this.modStore.syncToGoogleSheetsNow(actor);
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.modStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal sinkronisasi ke Spreadsheet MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/mod/settings/sheets/pull' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'mod-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const result = await this.modStore.pullFromGoogleSheets(actor);
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.modStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memulihkan data dari Spreadsheet MOD.',
+          },
+          400
         );
       }
     }

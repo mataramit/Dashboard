@@ -17,6 +17,9 @@ import {
   type SheetsSyncStoredConfig,
 } from './appsScriptSync.ts';
 
+export const DEFAULT_MOD_SHEETS_URL =
+  'https://script.google.com/macros/s/AKfycby2hfJVhPnNcDwIj2ic_FegI56hMHcYZQom_n-Hb7UyqghaaPbbs_bRTYvEW_RhvjKN/exec';
+
 export type ModHistoryCategory =
   | 'mod_submit'
   | 'mod_target_update'
@@ -196,7 +199,7 @@ function sanitizeDateString(raw: unknown, fallback: string): string {
 }
 
 function sanitizeVerificationType(raw: unknown, fallback: ModVerificationType): ModVerificationType {
-  if (raw === 'photo' || raw === 'code' || raw === 'qr') return raw;
+  if (raw === 'photo' || raw === 'code' || raw === 'qr' || raw === 'none') return raw;
   return fallback;
 }
 
@@ -210,20 +213,27 @@ function sanitizeShortText(raw: unknown, maxLen: number): string {
   return raw.trim().slice(0, maxLen);
 }
 
+const MAX_INLINE_IMAGE_URL_LEN = 180_000;
+const INLINE_IMAGE_PLACEHOLDER = '[Foto Tersimpan di Dashboard]';
+
 function sanitizeMediaUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim().slice(0, 600);
+  const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return trimmed.length <= MAX_INLINE_IMAGE_URL_LEN ? trimmed : '';
+  }
+  const bounded = trimmed.slice(0, 600);
   if (
-    trimmed.startsWith('/uploads/') ||
-    trimmed.startsWith('/api/signage/gdrive/')
+    bounded.startsWith('/uploads/') ||
+    bounded.startsWith('/api/signage/gdrive/')
   ) {
-    return trimmed;
+    return bounded;
   }
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(bounded);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return trimmed;
+      return bounded;
     }
   } catch {
     return '';
@@ -408,8 +418,8 @@ function createSeedState(): ModDatabaseState {
     history: [],
     pendingVerifications: [],
     sheetsSync: {
-      enabled: false,
-      scriptUrl: '',
+      enabled: true,
+      scriptUrl: DEFAULT_MOD_SHEETS_URL,
       scriptSecret: '',
     },
   };
@@ -510,7 +520,16 @@ export class ModStore {
         ? raw.history.slice(0, MAX_HISTORY_ENTRIES)
         : [],
       pendingVerifications: pending,
-      sheetsSync: sanitizeStoredSheetsSync(raw?.sheetsSync),
+      sheetsSync: (() => {
+        const cleaned = sanitizeStoredSheetsSync(raw?.sheetsSync);
+        return cleaned.scriptUrl
+          ? cleaned
+          : {
+              ...cleaned,
+              enabled: true,
+              scriptUrl: DEFAULT_MOD_SHEETS_URL,
+            };
+      })(),
     };
   }
 
@@ -753,27 +772,38 @@ export class ModStore {
     }
 
     this.prunePendingVerifications();
-    const token =
-      typeof payload.verificationToken === 'string'
-        ? payload.verificationToken.trim()
-        : '';
-    const verificationIndex = (this.state.pendingVerifications || []).findIndex(
-      (p) =>
-        p.token === token &&
-        p.actorKey === actor.userKey &&
-        p.subSectionId === subSectionId &&
-        Number(p.expiresAt) > Date.now()
-    );
-
-    if (verificationIndex === -1) {
-      throw new Error(
-        'Verifikasi kamera belum diselesaikan atau kedaluwarsa. Silakan ulangi verifikasi.'
-      );
-    }
-
-    const pending = this.state.pendingVerifications![verificationIndex];
     const nowInfo = getWitaDateAndTime();
     const reportDate = sanitizeDateString(payload.reportDate, nowInfo.modDate);
+
+    let verifiedAt = nowInfo.iso;
+    let verificationMethod: ModVerificationType = target.verificationType;
+    let verificationSummary = 'Tanpa Verifikasi (Dinonaktifkan Admin)';
+    let consumedVerificationIndex = -1;
+
+    if (target.verificationType !== 'none') {
+      const token =
+        typeof payload.verificationToken === 'string'
+          ? payload.verificationToken.trim()
+          : '';
+      consumedVerificationIndex = (this.state.pendingVerifications || []).findIndex(
+        (p) =>
+          p.token === token &&
+          p.actorKey === actor.userKey &&
+          p.subSectionId === subSectionId &&
+          Number(p.expiresAt) > Date.now()
+      );
+
+      if (consumedVerificationIndex === -1) {
+        throw new Error(
+          'Verifikasi kamera belum diselesaikan atau kedaluwarsa. Silakan ulangi verifikasi.'
+        );
+      }
+
+      const pending = this.state.pendingVerifications![consumedVerificationIndex];
+      verifiedAt = pending.verifiedAt;
+      verificationMethod = pending.method;
+      verificationSummary = pending.summary;
+    }
 
     const rawAnswers =
       payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
@@ -841,7 +871,9 @@ export class ModStore {
       );
     }
 
-    this.state.pendingVerifications!.splice(verificationIndex, 1);
+    if (consumedVerificationIndex >= 0) {
+      this.state.pendingVerifications!.splice(consumedVerificationIndex, 1);
+    }
 
     const submissionId = `${reportDate}__${subSectionId}`;
     const nextSubmission: ModSubSectionSubmission = {
@@ -856,9 +888,9 @@ export class ModStore {
       staffDepartment: actor.department,
       submittedAt: nowInfo.iso,
       submittedTimeWita: `${nowInfo.modTimeShort} WITA`,
-      verifiedAt: pending.verifiedAt,
-      verificationMethod: pending.method,
-      verificationSummary: pending.summary,
+      verifiedAt,
+      verificationMethod,
+      verificationSummary,
       answers: cleanAnswers,
     };
 
@@ -876,7 +908,7 @@ export class ModStore {
     this.pushHistory({
       category: 'mod_submit',
       action: `Submit MOD No ${subTpl.no} (${subTpl.title})`,
-      summary: `${actor.displayName} menyelesaikan "${subTpl.title}" tgl ${reportDate} pukul ${nowInfo.modTimeShort} WITA (${pending.method.toUpperCase()}).`,
+      summary: `${actor.displayName} menyelesaikan "${subTpl.title}" tgl ${reportDate} pukul ${nowInfo.modTimeShort} WITA (${verificationMethod.toUpperCase()}).`,
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department,
@@ -1545,7 +1577,10 @@ export class ModStore {
     this.pushHistory({
       category: 'mod_target_update',
       action: `Update Target Verifikasi No ${subTpl.no}`,
-      summary: `${actor.displayName} mengatur verifikasi "${subTpl.title}" menjadi mode ${nextType.toUpperCase()} (${nextLabel}).`,
+      summary:
+        nextType === 'none'
+          ? `${actor.displayName} menonaktifkan verifikasi untuk "${subTpl.title}" (Tanpa Verifikasi).`
+          : `${actor.displayName} mengatur verifikasi "${subTpl.title}" menjadi mode ${nextType.toUpperCase()} (${nextLabel}).`,
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department,
@@ -1691,30 +1726,63 @@ export class ModStore {
 
   private buildSyncPayload(): Record<string, unknown> {
     const sections = this.ensureSectionsList();
-    const targetsList = Object.values(this.state.targets).sort(
-      (a, b) => a.subNo - b.subNo
-    );
+    // Compact section representation for Sheets ModMeta so JSON never exceeds Google Sheets' 50,000-char cell limit
+    const compactSections = sections.map((sec) => ({
+      id: sec.id,
+      order: sec.order,
+      title: sec.title,
+      subSections: sec.subSections.map((sub) => ({
+        id: sub.id,
+        no: sub.no,
+        ...(sub.pdfHeaderNo ? { pdfHeaderNo: sub.pdfHeaderNo } : {}),
+        sectionId: sub.sectionId,
+        title: sub.title,
+        ...(sub.pdfTitle && sub.pdfTitle !== sub.title ? { pdfTitle: sub.pdfTitle } : {}),
+        ...(sub.instruction ? { instruction: sub.instruction } : {}),
+        defaultVerificationType: sub.defaultVerificationType,
+        questions: sub.questions,
+      })),
+    }));
+
+    const targetsList = Object.values(this.state.targets)
+      .sort((a, b) => a.subNo - b.subNo)
+      .map((t) => ({
+        ...t,
+        referenceImageUrl: t.referenceImageUrl?.startsWith('data:image/')
+          ? INLINE_IMAGE_PLACEHOLDER
+          : t.referenceImageUrl || '',
+      }));
+
+    const submissionsList = this.state.submissions.slice(0, 400).map((sub) => {
+      const tpl = this.getSubSection(sub.subSectionId);
+      const sec = this.getSection(sub.sectionId);
+      const safeAnswers: Record<string, ModAnswerEntry> = {};
+      for (const [qId, ans] of Object.entries(sub.answers || {})) {
+        safeAnswers[qId] = ans.photoUrl?.startsWith('data:image/')
+          ? { ...ans, photoUrl: INLINE_IMAGE_PLACEHOLDER }
+          : ans;
+      }
+      return {
+        ...sub,
+        answers: safeAnswers,
+        sectionTitle: sec?.title || sub.sectionId,
+        subTitle: tpl?.title || sub.subSectionId,
+      };
+    });
+
     return {
       app: 'MOD',
       exportedAt: new Date().toISOString(),
-      sections,
-      submissions: this.state.submissions.map((sub) => {
-        const tpl = this.getSubSection(sub.subSectionId);
-        const sec = this.getSection(sub.sectionId);
-        return {
-          ...sub,
-          sectionTitle: sec?.title || sub.sectionId,
-          subTitle: tpl?.title || sub.subSectionId,
-        };
-      }),
+      sections: compactSections,
+      submissions: submissionsList,
       targets: targetsList,
-      history: this.state.history.slice(0, 600),
+      history: this.state.history.slice(0, 120),
       meta: {
         id: 'mod-meta-active',
         updatedAt: new Date().toISOString(),
         totalSubmissions: this.state.submissions.length,
         totalTargets: targetsList.length,
-        sections,
+        sections: compactSections,
       },
     };
   }
@@ -1826,18 +1894,45 @@ export class ModStore {
       if (Array.isArray(remoteData.targets)) {
         for (const t of remoteData.targets) {
           if (t && typeof t.subSectionId === 'string' && validSubIds.has(t.subSectionId)) {
-            targetMap[t.subSectionId] = t;
+            const existingRef = targetMap[t.subSectionId]?.referenceImageUrl || '';
+            const incomingRef =
+              t.referenceImageUrl === INLINE_IMAGE_PLACEHOLDER
+                ? existingRef
+                : t.referenceImageUrl;
+            targetMap[t.subSectionId] = {
+              ...t,
+              referenceImageUrl: incomingRef,
+            };
           }
         }
       }
+
+      const existingSubMap = new Map(this.state.submissions.map((s) => [s.id, s]));
+      const mergedRemoteSubmissions = Array.isArray(remoteData.submissions)
+        ? remoteData.submissions.map((sub) => {
+            const localSub = existingSubMap.get(sub.id);
+            if (!localSub || !sub.answers) return sub;
+            const restoredAnswers: Record<string, ModAnswerEntry> = { ...sub.answers };
+            for (const [qId, ans] of Object.entries(restoredAnswers)) {
+              if (
+                ans?.photoUrl === INLINE_IMAGE_PLACEHOLDER &&
+                localSub.answers?.[qId]?.photoUrl
+              ) {
+                restoredAnswers[qId] = {
+                  ...ans,
+                  photoUrl: localSub.answers[qId].photoUrl,
+                };
+              }
+            }
+            return { ...sub, answers: restoredAnswers };
+          })
+        : this.state.submissions;
 
       const nextState = this.normalizeState({
         ...this.state,
         sections: nextSections,
         targets: targetMap,
-        submissions: Array.isArray(remoteData.submissions)
-          ? remoteData.submissions
-          : this.state.submissions,
+        submissions: mergedRemoteSubmissions,
         history: Array.isArray(remoteData.history)
           ? remoteData.history
           : this.state.history,

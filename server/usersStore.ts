@@ -67,6 +67,7 @@ export interface UserAccessRecord {
   whatsappNumber?: string;
   isDepartmentAdmin?: boolean;
   avatarUrl?: string;
+  profileUpdatedAt?: string;
   isActive: boolean;
   isOwner: boolean;
   permissions: MenuPermissionKey[];
@@ -103,10 +104,16 @@ export type PublicAccessRequestRecord = Omit<
   'passwordHash' | 'passwordSalt'
 >;
 
+export interface UserNotificationReadEntry {
+  readIds: string[];
+  readAllBefore?: string;
+}
+
 interface UsersDatabase {
   users: UserAccessRecord[];
   accessRequests: AccessRequestRecord[];
   sheetsSync?: SheetsSyncStoredConfig;
+  notificationReads?: Record<string, UserNotificationReadEntry>;
 }
 
 export interface DashboardSyncSnapshotProvider {
@@ -159,6 +166,28 @@ export function normalizeWhatsAppNumber(raw: unknown): string {
 
 export function isValidWhatsAppNumber(normalized: string): boolean {
   return /^[1-9][0-9]{7,16}$/.test(normalized);
+}
+
+export function sanitizeAvatarUrlInput(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    throw new Error('Format foto profil tidak valid.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    if (trimmed.length > 160_000) {
+      throw new Error('Ukuran foto profil terlalu besar. Pilih foto yang lebih kecil.');
+    }
+    return trimmed;
+  }
+  if (
+    (trimmed.startsWith('https://') || trimmed.startsWith('/uploads/')) &&
+    trimmed.length <= 600
+  ) {
+    return trimmed;
+  }
+  throw new Error('Format foto profil harus berupa gambar JPG, PNG, WEBP, atau GIF.');
 }
 
 export function sanitizePermissions(raw: unknown): MenuPermissionKey[] {
@@ -411,6 +440,10 @@ function loadDatabase(): UsersDatabase {
           ? cleaned
           : { ...cleaned, ...defaultDashboardSheetsConfig() };
       })(),
+      notificationReads:
+        parsed.notificationReads && typeof parsed.notificationReads === 'object'
+          ? parsed.notificationReads
+          : {},
     };
     return ensureOwnerInvariant(db);
   } catch {
@@ -1177,9 +1210,13 @@ export const usersStore = {
     const now = new Date().toISOString();
     const updated: UserAccessRecord = {
       ...existing,
-      avatarUrl: profile.picture || existing.avatarUrl,
+      avatarUrl: existing.profileUpdatedAt
+        ? existing.avatarUrl
+        : existing.avatarUrl || profile.picture,
       displayName:
-        existing.displayName === existing.email.split('@')[0] && profile.name
+        !existing.profileUpdatedAt &&
+        existing.displayName === existing.email.split('@')[0] &&
+        profile.name
           ? profile.name.slice(0, 100)
           : existing.displayName,
       lastLoginAt: now,
@@ -1188,6 +1225,200 @@ export const usersStore = {
     db.users[idx] = updated;
     saveDatabase(db);
     return toPublicUserRecord(updated);
+  },
+
+  updateSelfProfile(
+    identity: { authType?: UserAuthType; email?: string; username?: string },
+    input: {
+      displayName?: string;
+      department?: string;
+      whatsappNumber?: string;
+      contactEmail?: string;
+      avatarUrl?: string;
+    }
+  ): PublicUserAccessRecord {
+    const db = loadDatabase();
+    const isStaffMode = identity.authType === 'staff' || Boolean(identity.username);
+    const idx = db.users.findIndex((u) => {
+      if (isStaffMode && identity.username) {
+        return (
+          (u.authType === 'staff' || Boolean(u.username)) &&
+          normalizeUsername(u.username || '') === normalizeUsername(identity.username)
+        );
+      }
+      if (identity.email) {
+        return (
+          (u.authType ?? 'google') === 'google' &&
+          normalizeEmail(u.email) === normalizeEmail(identity.email)
+        );
+      }
+      return false;
+    });
+
+    if (idx === -1) {
+      throw new Error('Akun pengguna tidak ditemukan.');
+    }
+
+    const existing = db.users[idx];
+    const isStaff = existing.authType === 'staff' || Boolean(existing.username);
+
+    let nextDisplayName = existing.displayName;
+    if (input.displayName !== undefined) {
+      const cleanName = input.displayName.trim().slice(0, 100);
+      if (!cleanName) {
+        throw new Error('Nama tampilan tidak boleh kosong.');
+      }
+      nextDisplayName = cleanName;
+    }
+
+    let nextDepartment = existing.department;
+    if (input.department !== undefined) {
+      nextDepartment = sanitizeDepartment(input.department);
+    }
+
+    let nextWa = existing.whatsappNumber;
+    if (input.whatsappNumber !== undefined) {
+      const normalizedWa = normalizeWhatsAppNumber(input.whatsappNumber);
+      if (normalizedWa === '') {
+        nextWa = undefined;
+      } else if (!isValidWhatsAppNumber(normalizedWa)) {
+        throw new Error(
+          'Format nomor WhatsApp tidak valid (8–16 digit, contoh: 081234567890).'
+        );
+      } else {
+        nextWa = normalizedWa;
+      }
+    }
+
+    let nextContactEmail = existing.contactEmail;
+    if (input.contactEmail !== undefined && isStaff) {
+      const trimmedEmail = normalizeEmail(input.contactEmail);
+      if (!trimmedEmail) {
+        nextContactEmail = undefined;
+      } else if (!isValidEmailFormat(trimmedEmail)) {
+        throw new Error('Format alamat email tidak valid.');
+      } else {
+        nextContactEmail = trimmedEmail;
+      }
+    }
+
+    let nextAvatarUrl = existing.avatarUrl;
+    if (input.avatarUrl !== undefined) {
+      const sanitizedAvatar = sanitizeAvatarUrlInput(input.avatarUrl);
+      nextAvatarUrl = sanitizedAvatar ? sanitizedAvatar : undefined;
+    }
+
+    const now = new Date().toISOString();
+    const updated: UserAccessRecord = {
+      ...existing,
+      displayName: nextDisplayName,
+      department: nextDepartment,
+      whatsappNumber: nextWa,
+      contactEmail: nextContactEmail,
+      avatarUrl: nextAvatarUrl,
+      profileUpdatedAt: now,
+      updatedAt: now,
+    };
+
+    db.users[idx] = updated;
+    saveDatabase(db);
+    return toPublicUserRecord(updated);
+  },
+
+  async changeSelfPassword(
+    identity: { authType?: UserAuthType; email?: string; username?: string },
+    currentPassword: string,
+    newPassword: string
+  ): Promise<PublicUserAccessRecord> {
+    const db = loadDatabase();
+    const isStaffMode = identity.authType === 'staff' || Boolean(identity.username);
+    if (!isStaffMode || !identity.username) {
+      throw new Error(
+        'Akun Google menggunakan kata sandi Akun Google Anda dan tidak diubah dari sini.'
+      );
+    }
+
+    const idx = db.users.findIndex(
+      (u) =>
+        (u.authType === 'staff' || Boolean(u.username)) &&
+        normalizeUsername(u.username || '') === normalizeUsername(identity.username || '')
+    );
+    if (idx === -1) {
+      throw new Error('Akun karyawan tidak ditemukan.');
+    }
+
+    const existing = db.users[idx];
+    if (!existing.passwordHash || !existing.passwordSalt) {
+      throw new Error('Kredensial kata sandi akun belum diatur.');
+    }
+
+    const currentValid = await verifyPasswordPbkdf2(
+      currentPassword,
+      existing.passwordSalt,
+      existing.passwordHash
+    );
+    if (!currentValid) {
+      throw new Error('Kata sandi saat ini tidak sesuai.');
+    }
+
+    const trimmedNew = (newPassword || '').trim();
+    if (trimmedNew.length < 4 || trimmedNew.length > 128) {
+      throw new Error('Kata sandi baru harus 4–128 karakter.');
+    }
+
+    const hashed = await hashPasswordPbkdf2(trimmedNew);
+    const now = new Date().toISOString();
+    const updated: UserAccessRecord = {
+      ...existing,
+      passwordHash: hashed.hashHex,
+      passwordSalt: hashed.saltHex,
+      updatedAt: now,
+    };
+    db.users[idx] = updated;
+    saveDatabase(db);
+    return toPublicUserRecord(updated);
+  },
+
+  getNotificationReadState(actorKey: string): UserNotificationReadEntry {
+    const db = loadDatabase();
+    const entry = db.notificationReads?.[actorKey];
+    if (!entry) return { readIds: [] };
+    return {
+      readIds: Array.isArray(entry.readIds) ? entry.readIds : [],
+      readAllBefore:
+        typeof entry.readAllBefore === 'string' ? entry.readAllBefore : undefined,
+    };
+  },
+
+  markNotificationsRead(
+    actorKey: string,
+    opts: { id?: string; markAll?: boolean }
+  ): UserNotificationReadEntry {
+    const db = loadDatabase();
+    if (!db.notificationReads || typeof db.notificationReads !== 'object') {
+      db.notificationReads = {};
+    }
+    const prev = db.notificationReads[actorKey] ?? { readIds: [] };
+    const nextIds = Array.isArray(prev.readIds) ? [...prev.readIds] : [];
+    let readAllBefore = prev.readAllBefore;
+
+    if (opts.markAll) {
+      readAllBefore = new Date().toISOString();
+    }
+    if (typeof opts.id === 'string' && opts.id.trim()) {
+      const cleanId = opts.id.trim().slice(0, 180);
+      if (!nextIds.includes(cleanId)) {
+        nextIds.unshift(cleanId);
+      }
+    }
+
+    const nextEntry: UserNotificationReadEntry = {
+      readIds: nextIds.slice(0, 250),
+      ...(readAllBefore ? { readAllBefore } : {}),
+    };
+    db.notificationReads[actorKey] = nextEntry;
+    saveDatabase(db);
+    return nextEntry;
   },
 
   deleteUser(id: string): boolean {

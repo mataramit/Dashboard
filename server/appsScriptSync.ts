@@ -139,6 +139,51 @@ function validateRedirectTarget(locationHeader: string, baseUrl: string): URL {
   return target;
 }
 
+function extractHtmlDiagnosticMessage(rawText: string, status: number): string {
+  const trimmed = (rawText || '').trim();
+  const titleMatch = trimmed.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const cleanTitle = titleMatch
+    ? titleMatch[1].replace(/\s+/g, ' ').trim()
+    : '';
+  const stripped = trimmed
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const lower = `${cleanTitle} ${stripped}`.toLowerCase();
+  if (
+    lower.includes('sign in') ||
+    lower.includes('servicelogin') ||
+    lower.includes('accounts.google.com') ||
+    lower.includes('you need access') ||
+    lower.includes('minta akses') ||
+    lower.includes('masuk - akun google')
+  ) {
+    return 'Google Apps Script meminta login Google. Pastikan saat Deploy Web App memilih "Execute as: Me" dan "Who has access: Anyone" (serta cek kebijakan domain Google Workspace bila memakai email kantor).';
+  }
+  if (
+    lower.includes('script function not found') ||
+    lower.includes('fungsi skrip tidak ditemukan')
+  ) {
+    return 'Fungsi doPost/doGet belum ditemukan di Apps Script. Pastikan kode sudah ditempel & disimpan (Ctrl+S), lalu buat Deploy > New deployment > Web app.';
+  }
+  if (lower.includes('sorry, unable to open the file')) {
+    return 'Google Apps Script gagal dibuka sementara (kemungkinan batas kuota akun atau URL deployment salah/kedaluwarsa). Coba Deploy ulang Web App (/exec).';
+  }
+
+  const detail = cleanTitle || stripped.slice(0, 140);
+  if (detail) {
+    return `Respons Google Apps Script bukan JSON valid (HTTP ${status}: ${detail}). Pastikan URL berakhiran /exec dan akses "Anyone".`;
+  }
+  return 'Respons Google Apps Script bukan JSON valid. Pastikan deploy Web App (bukan editor URL /dev) dan akses "Anyone".';
+}
+
 export async function callGoogleAppsScript(options: {
   scriptUrl: string;
   scriptSecret: string;
@@ -147,7 +192,8 @@ export async function callGoogleAppsScript(options: {
   timeoutMs?: number;
 }): Promise<AppsScriptCallResult> {
   const safeUrl = validateGoogleAppsScriptUrl(options.scriptUrl);
-  const timeoutMs = options.timeoutMs ?? 15000;
+  const timeoutMs =
+    options.timeoutMs ?? (options.action === 'ping' ? 15000 : 25000);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -202,9 +248,7 @@ export async function callGoogleAppsScript(options: {
     try {
       parsed = JSON.parse(text) as AppsScriptCallResult;
     } catch {
-      throw new Error(
-        'Respons Google Apps Script bukan JSON valid. Pastikan deploy Web App (bukan editor URL /dev) dan akses "Anyone".'
-      );
+      throw new Error(extractHtmlDiagnosticMessage(text, response.status));
     }
 
     if (!parsed || !parsed.ok) {

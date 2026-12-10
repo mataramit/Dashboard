@@ -52,6 +52,18 @@ async function fetchSafeReferenceImagePart(
 ): Promise<{ mimeType: string; data: string } | null> {
   if (!referenceImageUrl) return null;
   const trimmed = referenceImageUrl.trim();
+  const dataMatch = trimmed.match(
+    /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i
+  );
+  if (dataMatch) {
+    const mime = dataMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMatch[1].toLowerCase();
+    const base64Data = dataMatch[2];
+    if (base64Data.length > 0 && base64Data.length <= 2_500_000) {
+      return { mimeType: mime, data: base64Data };
+    }
+    return null;
+  }
+
   const proxyMatch = trimmed.match(/^\/api\/signage\/gdrive\/([a-zA-Z0-9_-]{10,120})(?:\?.*)?$/);
   const resolvedUrl = proxyMatch
     ? `https://lh3.googleusercontent.com/d/${encodeURIComponent(proxyMatch[1])}=s1024`

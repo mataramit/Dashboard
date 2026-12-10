@@ -1,6 +1,6 @@
 export type ModQuestionType = 'yes_no' | 'text' | 'photo';
 
-export type ModVerificationType = 'photo' | 'code' | 'qr';
+export type ModVerificationType = 'photo' | 'code' | 'qr' | 'none';
 
 export interface ModQuestionTemplate {
   id: string;

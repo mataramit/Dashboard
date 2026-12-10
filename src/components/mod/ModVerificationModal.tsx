@@ -609,7 +609,7 @@ export const ModVerificationModal: React.FC<ModVerificationModalProps> = ({
     }
   };
 
-  if (!open || !subSection || !target) return null;
+  if (!open || !subSection || !target || target.verificationType === 'none') return null;
 
   const isQrMode = target.verificationType === 'qr';
   const modeLabel =

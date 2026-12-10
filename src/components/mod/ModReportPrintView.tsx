@@ -291,8 +291,11 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
                   },
                 ]);
               } else {
+                const displayRef = ans?.photoUrl?.startsWith('data:image/')
+                  ? 'Foto Terlampir'
+                  : ans?.photoUrl;
                 const photoText = ans?.photoUrl
-                  ? `${q.label}\n[${ans.photoFileName || 'Foto Drive'}] ${ans.photoUrl}`
+                  ? `${q.label}\n[${ans.photoFileName || 'Foto'}] ${displayRef}`
                   : q.label;
                 tableBody.push([
                   {

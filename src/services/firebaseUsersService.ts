@@ -180,7 +180,7 @@ export async function ensureOwnerOrRecordLogin(
       patch.permissions = [...ALL_MENU_PERMISSIONS];
       currentDto.permissions = [...ALL_MENU_PERMISSIONS];
     }
-    if (avatarUrl && avatarUrl !== existingData.avatarUrl) {
+    if (avatarUrl && !existingData.avatarUrl) {
       patch.avatarUrl = avatarUrl;
     }
     if (

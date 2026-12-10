@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   Check,
@@ -8,7 +8,6 @@ import {
   Globe,
   LayoutDashboard,
   LogIn,
-  RefreshCw,
   ShieldCheck,
   UserCheck,
   UserPlus,
@@ -19,11 +18,14 @@ import { RemoteDeskProvider } from './aston-remote/context/RemoteDeskContext';
 import { DashboardOverview } from './components/DashboardOverview';
 import { TvKioskClient } from './components/displaygrid/TvKioskClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { FoWorkspace } from './components/fo/FoWorkspace';
-import { ItWorkspace } from './components/it/ItWorkspace';
+import { FeatureManualButton } from './components/FeatureManualButton';
+import { FoWorkspace, type FoSubTab } from './components/fo/FoWorkspace';
+import { ItWorkspace, type ItSubTab } from './components/it/ItWorkspace';
 import { LoginModal } from './components/LoginModal';
 import { MealWorkspace } from './components/meal/MealWorkspace';
 import { ModWorkspace } from './components/mod/ModWorkspace';
+import { NotificationBell } from './components/NotificationBell';
+import { PmsStatusBar } from './components/PmsStatusBar';
 import {
   OfflineIndicator,
   PWAInstallButton,
@@ -33,7 +35,6 @@ import { TvSignagePlayer } from './components/TvSignagePlayer';
 import { WorkOrderWorkspace } from './components/workorder/WorkOrderWorkspace';
 import { auth } from './firebase';
 import { usePmsMonitor } from './hooks/usePmsMonitor';
-import { usePWAInstall } from './hooks/usePWAInstall';
 import { useSignageAdmin } from './hooks/useSignageAdmin';
 import { appTranslations } from './i18n/appTranslations';
 import { SUPPORTED_LOCALES } from './i18n/translations';
@@ -46,6 +47,8 @@ import {
   setInMemoryAuthToken,
   syncSessionWithBackend,
   type MenuPermissionKey,
+  type NotificationTargetSubTab,
+  type NotificationTargetTab,
   type SessionStatusResponse,
 } from './services/authClient';
 import {
@@ -103,6 +106,14 @@ function AdminApp() {
   const [wsAuthToken, setWsAuthToken] = useState<string | null>(() =>
     getInMemoryAuthToken()
   );
+  const [itRequestedSubTab, setItRequestedSubTab] = useState<{
+    tab: ItSubTab;
+    nonce: number;
+  } | null>(null);
+  const [foRequestedSubTab, setFoRequestedSubTab] = useState<{
+    tab: FoSubTab;
+    nonce: number;
+  } | null>(null);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
   const lastSyncedSigRef = useRef<string | null>(null);
 
@@ -202,18 +213,23 @@ function AdminApp() {
 
               setAuthSession((prev) => {
                 if (!prev?.user) return prev;
+                const keepLocalAvatar =
+                  prev.user.picture?.startsWith('data:image/') ||
+                  prev.user.picture === '';
                 return {
                   ...prev,
                   user: {
                     ...prev.user,
-                    name: record?.displayName || prev.user.name,
-                    picture: record?.avatarUrl || prev.user.picture,
+                    name: prev.user.name || record?.displayName || prev.user.email,
+                    picture: keepLocalAvatar
+                      ? prev.user.picture
+                      : record?.avatarUrl || prev.user.picture,
                     isRegistered: Boolean(record),
                     isActive: Boolean(record?.isActive),
                     isOwner: Boolean(record?.isOwner),
-                    department: record?.department ?? prev.user.department,
+                    department: prev.user.department || record?.department,
                     whatsappNumber:
-                      record?.whatsappNumber ?? prev.user.whatsappNumber,
+                      prev.user.whatsappNumber || record?.whatsappNumber,
                     isDepartmentAdmin: Boolean(record?.isDepartmentAdmin),
                     permissions: record?.isActive ? record.permissions : [],
                   },
@@ -367,6 +383,31 @@ function AdminApp() {
     }
   }, [activeTab, visibleNavTabs]);
 
+  const handleNotificationNavigate = useCallback(
+    (
+      targetTab: NotificationTargetTab,
+      targetSubTab?: NotificationTargetSubTab
+    ) => {
+      if (visibleNavTabs.some((t) => t.id === targetTab)) {
+        setActiveTab(targetTab);
+      }
+      if (
+        targetTab === 'it' &&
+        targetSubTab &&
+        (targetSubTab === 'signage' ||
+          targetSubTab === 'dashboard-tv' ||
+          targetSubTab === 'remote' ||
+          targetSubTab === 'users')
+      ) {
+        setItRequestedSubTab({ tab: targetSubTab, nonce: Date.now() });
+      }
+      if (targetTab === 'fo' && targetSubTab === 'offer-handle') {
+        setFoRequestedSubTab({ tab: 'offer-handle', nonce: Date.now() });
+      }
+    },
+    [visibleNavTabs]
+  );
+
   const {
     current: pmsCurrent,
     isChecking: pmsChecking,
@@ -374,7 +415,6 @@ function AdminApp() {
   } = usePmsMonitor(5000);
 
   const signage = useSignageAdmin(canSignage);
-  const { isInstalled } = usePWAInstall();
 
   useEffect(() => {
     try {
@@ -426,19 +466,24 @@ function AdminApp() {
         (signedInUser.permissions.includes('users') &&
           signedInUser.permissions.includes('remote')))
   );
-  const showMobileNav = visibleNavTabs.length > 1;
+  const showLoginInNav = !signedInUser && canRequestAccess;
+  const mobileNavCount = visibleNavTabs.length + (showLoginInNav ? 1 : 0);
+  const showMobileNav = mobileNavCount > 1;
   const mobileGridClass =
-    visibleNavTabs.length === 2
+    mobileNavCount === 2
       ? 'grid-cols-2'
-      : visibleNavTabs.length === 3
+      : mobileNavCount === 3
         ? 'grid-cols-3'
-        : visibleNavTabs.length === 4
+        : mobileNavCount === 4
           ? 'grid-cols-4'
-          : visibleNavTabs.length === 5
+          : mobileNavCount === 5
             ? 'grid-cols-5'
-            : visibleNavTabs.length === 6
+            : mobileNavCount === 6
               ? 'grid-cols-6'
               : 'grid-cols-7';
+
+  const showTopManual =
+    activeTab === 'dashboard' || activeTab === 'request-access';
 
   return (
     <RemoteDeskProvider
@@ -451,7 +496,7 @@ function AdminApp() {
           showMobileNav ? 'pb-24 md:pb-10' : 'pb-6 md:pb-10'
         }`}
       >
-        {/* Top Bar: Brand + Permission-Filtered Desktop Nav + Controls (Mobile-Safe Width) */}
+        {/* Top Bar: Aston Logo + Permission-Filtered Desktop Nav + Controls (Mobile-Safe Width) */}
         <header className="print:hidden sticky top-0 z-30 h-14 md:h-16 bg-[#0B1B36]/95 backdrop-blur-md border-b border-[#1E3A63] w-full">
           <div className="max-w-6xl mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
             <a
@@ -460,9 +505,14 @@ function AdminApp() {
                 e.preventDefault();
                 setActiveTab('dashboard');
               }}
-              className="font-display text-sm sm:text-lg font-bold tracking-tight text-white truncate min-w-0"
+              aria-label="Aston Inn Mataram - Dashboard"
+              className="h-8 sm:h-9 w-[86px] min-[400px]:w-[100px] sm:w-[126px] rounded-lg bg-white overflow-hidden flex items-center justify-center shrink-0 border border-white/15"
             >
-              Aston Inn Mataram - Dashboard
+              <img
+                src="/assets/aistudio/images_fb1ab1e8.jpeg"
+                alt="Aston Inn Mataram"
+                className="w-full h-full object-cover object-center scale-[1.16]"
+              />
             </a>
 
           <nav
@@ -470,23 +520,34 @@ function AdminApp() {
             className="hidden md:flex items-center gap-2.5 lg:gap-3.5 text-xs lg:text-sm font-medium overflow-x-auto max-w-[54vw] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
           >
             {visibleNavTabs.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 inline-flex items-center gap-1.5 ${
-                  activeTab === item.id
-                    ? 'border-[#D4A853] text-white'
-                    : 'border-transparent text-slate-300 hover:text-white'
-                }`}
-              >
-                <span>{item.label}</span>
-                {typeof item.badge === 'number' && item.badge > 0 && (
-                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
-                    {item.badge}
-                  </span>
+              <Fragment key={item.id}>
+                {showLoginInNav && item.id === 'request-access' && (
+                  <button
+                    type="button"
+                    onClick={() => setLoginModalOpen(true)}
+                    className="py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 border-transparent text-[#E7C675] hover:text-white inline-flex items-center gap-1.5"
+                  >
+                    <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{appT.nav.login}</span>
+                  </button>
                 )}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 inline-flex items-center gap-1.5 ${
+                    activeTab === item.id
+                      ? 'border-[#D4A853] text-white'
+                      : 'border-transparent text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              </Fragment>
             ))}
           </nav>
 
@@ -557,58 +618,60 @@ function AdminApp() {
               )}
             </div>
 
-            {isInstalled ? (
-              <button
-                type="button"
-                onClick={checkPmsNow}
-                disabled={pmsChecking}
-                aria-label={appT.nav.checkSignal}
-                className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-medium text-slate-100 hover:bg-[#193768] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 shrink-0 ${pmsChecking ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span className="hidden lg:inline">{appT.nav.checkSignal}</span>
-              </button>
-            ) : (
-              <PWAInstallButton labels={appT.pwa} />
+            <PWAInstallButton labels={appT.pwa} />
+
+            {/* Sentec PMS Signal Icon Only */}
+            <PmsStatusBar
+              iconOnly
+              current={pmsCurrent}
+              isChecking={pmsChecking}
+              onRefresh={checkPmsNow}
+              t={appT.pms}
+            />
+
+            {/* Manual Button in Top Header (Dashboard / Request Access view) */}
+            {showTopManual && (
+              <FeatureManualButton
+                feature="dashboard"
+                locale={locale}
+                className="!min-h-[36px] sm:!min-h-[40px] !px-2 sm:!px-3 !rounded-lg"
+              />
             )}
 
-            {/* Google Sign-In / Account Button */}
-            <button
-              type="button"
-              onClick={() => setLoginModalOpen(true)}
-              aria-label={signedInUser ? signedInUser.name : appT.nav.login}
-              className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                signedInUser
-                  ? 'border border-[#254578] bg-[#132B52] text-white hover:bg-[#193768]'
-                  : 'bg-[#D4A853] text-[#081428] hover:bg-[#E2BA6A]'
-              }`}
-            >
-              {signedInUser ? (
-                <>
-                  {signedInUser.picture ? (
-                    <img
-                      src={signedInUser.picture}
-                      alt={signedInUser.name}
-                      referrerPolicy="no-referrer"
-                      className="w-5 h-5 rounded-full object-cover shrink-0 border border-[#254578]"
-                    />
-                  ) : (
-                    <UserCheck className="w-3.5 h-3.5 text-[#E7C675] shrink-0" aria-hidden="true" />
-                  )}
-                  <span className="hidden min-[400px]:inline max-w-[84px] sm:max-w-[110px] truncate">
-                    {signedInUser.name.split(' ')[0]}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{appT.nav.login}</span>
-                </>
-              )}
-            </button>
+            {signedInUser?.isRegistered && signedInUser?.isActive && (
+              <NotificationBell
+                userKey={
+                  signedInUser.authType === 'staff' && signedInUser.username
+                    ? `staff:${signedInUser.username}`
+                    : `google:${signedInUser.email}`
+                }
+                onNavigate={handleNotificationNavigate}
+              />
+            )}
+
+            {/* Signed-In Profile Button (Logged-out Login moved to bottom bar between Dashboard & Request Access) */}
+            {signedInUser && (
+              <button
+                type="button"
+                onClick={() => setLoginModalOpen(true)}
+                aria-label={signedInUser.name}
+                className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-semibold text-white hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0"
+              >
+                {signedInUser.picture ? (
+                  <img
+                    src={signedInUser.picture}
+                    alt={signedInUser.name}
+                    referrerPolicy="no-referrer"
+                    className="w-5 h-5 rounded-full object-cover shrink-0 border border-[#254578]"
+                  />
+                ) : (
+                  <UserCheck className="w-3.5 h-3.5 text-[#E7C675] shrink-0" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline max-w-[110px] truncate">
+                  {signedInUser.name.split(' ')[0]}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -616,16 +679,7 @@ function AdminApp() {
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-7 space-y-5 sm:space-y-6">
         {activeTab === 'dashboard' && (
-          <DashboardOverview
-            pmsCurrent={pmsCurrent}
-            pmsChecking={pmsChecking}
-            onRefreshPms={checkPmsNow}
-            t={appT}
-            locale={locale}
-            canRequestAccess={canRequestAccess}
-            onOpenRequestAccess={() => setActiveTab('request-access')}
-            onOpenLogin={() => setLoginModalOpen(true)}
-          />
+          <DashboardOverview t={appT} locale={locale} />
         )}
 
         {activeTab === 'request-access' && canRequestAccess && (
@@ -644,6 +698,7 @@ function AdminApp() {
           <FoWorkspace
             user={signedInUser}
             locale={locale}
+            requestedSubTab={foRequestedSubTab}
           />
         )}
 
@@ -683,6 +738,7 @@ function AdminApp() {
             currentUserEmail={signedInUser?.email}
             onUsersChanged={() => void refreshAuthSession()}
             pendingAccessCount={pendingAccessCount}
+            requestedSubTab={itRequestedSubTab}
           />
         )}
       </main>
@@ -695,7 +751,7 @@ function AdminApp() {
         >
           <div
             className={
-              visibleNavTabs.length > 6
+              mobileNavCount > 6
                 ? 'flex items-center overflow-x-auto h-14 px-1'
                 : `grid ${mobileGridClass} h-14 items-center`
             }
@@ -704,28 +760,41 @@ function AdminApp() {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`relative flex flex-col items-center justify-center h-full transition-colors ${
-                    visibleNavTabs.length > 6 ? 'min-w-[64px] flex-1 shrink-0 px-1' : ''
-                  } ${
-                    isActive ? 'text-[#E7C675] font-semibold' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <div className="relative">
-                    <Icon className="w-5 h-5" aria-hidden="true" />
-                    {typeof item.badge === 'number' && item.badge > 0 && (
-                      <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
-                        {item.badge}
+                <Fragment key={item.id}>
+                  {showLoginInNav && item.id === 'request-access' && (
+                    <button
+                      type="button"
+                      onClick={() => setLoginModalOpen(true)}
+                      className="relative flex flex-col items-center justify-center h-full transition-colors text-[#E7C675] hover:text-white"
+                    >
+                      <LogIn className="w-5 h-5" aria-hidden="true" />
+                      <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1 font-semibold">
+                        {appT.nav.login}
                       </span>
-                    )}
-                  </div>
-                  <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
-                    {item.label}
-                  </span>
-                </button>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`relative flex flex-col items-center justify-center h-full transition-colors ${
+                      mobileNavCount > 6 ? 'min-w-[64px] flex-1 shrink-0 px-1' : ''
+                    } ${
+                      isActive ? 'text-[#E7C675] font-semibold' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <div className="relative">
+                      <Icon className="w-5 h-5" aria-hidden="true" />
+                      {typeof item.badge === 'number' && item.badge > 0 && (
+                        <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
+                          {item.badge}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
+                      {item.label}
+                    </span>
+                  </button>
+                </Fragment>
               );
             })}
           </div>

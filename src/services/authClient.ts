@@ -576,3 +576,111 @@ export async function pullDashboardSheetsNow(): Promise<{
     sheetsSync: data.sheetsSync as SheetsSyncConfig,
   };
 }
+
+export type NotificationCategory =
+  | 'access_request'
+  | 'work_order'
+  | 'fo_offer'
+  | 'meal_feedback'
+  | 'mod_report'
+  | 'tv_alert';
+
+export type NotificationSeverity = 'info' | 'warning' | 'urgent';
+
+export type NotificationTargetTab =
+  | 'dashboard'
+  | 'fo'
+  | 'workorder'
+  | 'meal'
+  | 'mod'
+  | 'it';
+
+export type NotificationTargetSubTab =
+  | 'signage'
+  | 'dashboard-tv'
+  | 'remote'
+  | 'users'
+  | 'offer-handle';
+
+export interface UserNotificationItem {
+  id: string;
+  category: NotificationCategory;
+  severity: NotificationSeverity;
+  title: string;
+  message: string;
+  timestamp: string;
+  isRead: boolean;
+  targetTab: NotificationTargetTab;
+  targetSubTab?: NotificationTargetSubTab;
+}
+
+export interface NotificationsListResponse {
+  notifications: UserNotificationItem[];
+  unreadCount: number;
+}
+
+export async function updateMyProfile(payload: {
+  displayName?: string;
+  department?: string;
+  whatsappNumber?: string;
+  contactEmail?: string;
+  avatarUrl?: string;
+}): Promise<AuthUserSession> {
+  const res = await authFetch('/api/auth/profile', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memperbarui profil.');
+  }
+  return data.user as AuthUserSession;
+}
+
+export async function changeMyPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const res = await authFetch('/api/auth/password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memperbarui kata sandi.');
+  }
+}
+
+export async function fetchUserNotifications(): Promise<NotificationsListResponse> {
+  const res = await authFetch('/api/notifications', { cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memuat notifikasi.');
+  }
+  return {
+    notifications: Array.isArray(data.notifications) ? data.notifications : [],
+    unreadCount: typeof data.unreadCount === 'number' ? data.unreadCount : 0,
+  };
+}
+
+export async function markUserNotificationsRead(opts: {
+  id?: string;
+  markAll?: boolean;
+}): Promise<NotificationsListResponse> {
+  const res = await authFetch('/api/notifications/read', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menandai notifikasi.');
+  }
+  return {
+    notifications: Array.isArray(data.notifications) ? data.notifications : [],
+    unreadCount: typeof data.unreadCount === 'number' ? data.unreadCount : 0,
+  };
+}
+

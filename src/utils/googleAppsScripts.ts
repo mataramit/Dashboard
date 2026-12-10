@@ -649,23 +649,30 @@ function mapMetaRow(meta) {
  * - ModHistory
  * - ModMeta
  */
-export function generateModAppsScriptCode(): string {
+export function generateModAppsScriptCode(secretHint = ''): string {
+  const cleanSecret = (secretHint || '').trim();
+  const secretLiteral = cleanSecret ? sanitizeJsStringLiteral(cleanSecret) : "''";
   return `/**
  * ASTON INN MATARAM - DEDICATED GOOGLE APPS SCRIPT (MOD REPORT)
  * ===============================================================
  * Pasang script ini di Google Spreadsheet BARU yang terpisah khusus untuk Menu MOD
  * agar tidak bercampur dan tidak memenuhi Spreadsheet FO atau Meal.
+ * Web App Deployment URL aktif:
+ * https://script.google.com/macros/s/AKfycby2hfJVhPnNcDwIj2ic_FegI56hMHcYZQom_n-Hb7UyqghaaPbbs_bRTYvEW_RhvjKN/exec
  *
  * Cara Pasang:
  * 1. Buat Google Spreadsheet baru (misal: "DB MOD Report - Aston Inn Mataram").
  * 2. Buka Extensions -> Apps Script.
  * 3. Hapus seluruh isi Code.gs dan tempel kode ini.
  * 4. Jika Anda memakai Secret Key di Pengaturan MOD, isi SCRIPT_SECRET di bawah.
- * 5. Klik Deploy -> New deployment -> Web app -> Execute as: Me, Who has access: Anyone.
+ * 5. Klik Deploy -> New deployment (atau Manage deployments -> Edit -> New version):
+ *    - Type: Web app
+ *    - Execute as: Me
+ *    - Who has access: Anyone
  * 6. Salin URL /exec lalu tempel di menu Pengaturan MOD -> Penyimpanan Spreadsheet.
  */
 
-const SCRIPT_SECRET = ''; // Opsional: samakan dengan Secret Key di Pengaturan MOD
+const SCRIPT_SECRET = ${secretLiteral}; // Opsional: samakan dengan Secret Key di Pengaturan MOD
 
 const SHEET_SCHEMAS = {
   ModSubmissions: [
@@ -685,6 +692,8 @@ const SHEET_SCHEMAS = {
 };
 
 function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
   try {
     const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
     const req = JSON.parse(raw);
@@ -745,22 +754,42 @@ function doPost(e) {
     return jsonOut({ ok: false, error: 'Action tidak dikenal: ' + action });
   } catch (err) {
     return jsonOut({ ok: false, error: err && err.message ? err.message : String(err) });
+  } finally {
+    lock.releaseLock();
   }
 }
 
 function doGet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  return jsonOut({
-    ok: true,
-    app: 'Aston Inn Mataram MOD Storage',
-    spreadsheetName: ss.getName()
-  });
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    return jsonOut({
+      ok: true,
+      app: 'Aston Inn Mataram MOD Storage',
+      spreadsheetName: ss.getName()
+    });
+  } catch (err) {
+    return jsonOut({ ok: false, error: err && err.message ? err.message : String(err) });
+  }
 }
 
 function jsonOut(obj) {
   return ContentService
     .createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+function safeCell_(val) {
+  if (typeof val === 'number' || typeof val === 'boolean') return val;
+  const s = val == null ? '' : String(val);
+  return s.length > 48000 ? s.slice(0, 48000) : s;
+}
+
+function safeRow_(row) {
+  const out = [];
+  for (let i = 0; i < row.length; i++) {
+    out.push(safeCell_(row[i]));
+  }
+  return out;
 }
 
 function ensureAllSheets(ss) {
@@ -786,27 +815,34 @@ function upsertRowsById(ss, sheetName, items, mapper) {
   const cols = SHEET_SCHEMAS[sheetName].length;
   const lastRow = sheet.getLastRow();
   const rowIndexById = {};
+  let existingValues = [];
 
   if (lastRow > 1) {
-    const existingIds = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
-    for (let i = 0; i < existingIds.length; i++) {
-      const id = String(existingIds[i][0] || '').trim();
-      if (id) rowIndexById[id] = i + 2;
+    existingValues = sheet.getRange(2, 1, lastRow - 1, cols).getValues();
+    for (let i = 0; i < existingValues.length; i++) {
+      const id = String(existingValues[i][0] || '').trim();
+      if (id) rowIndexById[id] = i;
     }
   }
 
+  let updatedExisting = false;
   const toAppend = [];
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!item) continue;
-    const row = mapper(item);
+    const row = safeRow_(mapper(item));
     const id = String(row[0] || '').trim();
     if (!id) continue;
-    if (rowIndexById[id]) {
-      sheet.getRange(rowIndexById[id], 1, 1, cols).setValues([row]);
+    if (Object.prototype.hasOwnProperty.call(rowIndexById, id)) {
+      existingValues[rowIndexById[id]] = row;
+      updatedExisting = true;
     } else {
       toAppend.push(row);
     }
+  }
+
+  if (updatedExisting && existingValues.length > 0) {
+    sheet.getRange(2, 1, existingValues.length, cols).setValues(existingValues);
   }
 
   if (toAppend.length > 0) {
@@ -903,12 +939,18 @@ function mapHistoryRow(item) {
 }
 
 function mapMetaRow(meta) {
+  let rawMeta = JSON.stringify(meta);
+  if (rawMeta.length > 48000) {
+    const compactMeta = Object.assign({}, meta);
+    delete compactMeta.sections;
+    rawMeta = JSON.stringify(compactMeta);
+  }
   return [
     meta.id || 'mod-meta-active',
     meta.updatedAt || new Date().toISOString(),
     Number(meta.totalSubmissions || 0),
     Number(meta.totalTargets || 0),
-    JSON.stringify(meta)
+    rawMeta
   ];
 }
 `;

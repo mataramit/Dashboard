@@ -79,6 +79,7 @@ interface FoWorkspaceProps {
   user: AuthUserSession | null;
   locale?: SupportedLocale;
   initialTab?: FoSubTab;
+  requestedSubTab?: { tab: FoSubTab; nonce: number } | null;
 }
 
 function formatRupiah(value: number): string {
@@ -145,6 +146,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
   user,
   locale = 'id',
   initialTab = 'fuel',
+  requestedSubTab = null,
 }) => {
   const [subTab, setSubTab] = useState<FoSubTab>(initialTab);
   const [state, setState] = useState<FoStateResponse | null>(null);
@@ -252,6 +254,12 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
   useEffect(() => {
     setSubTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (requestedSubTab?.tab) {
+      setSubTab(requestedSubTab.tab);
+    }
+  }, [requestedSubTab]);
 
   useEffect(() => {
     if (user?.department) {

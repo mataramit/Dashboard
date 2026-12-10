@@ -28,7 +28,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4A853] px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-[#081428] hover:bg-[#E2BA6A] transition-colors whitespace-nowrap shrink-0 min-h-[36px] sm:min-h-[40px]"
       >
         <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-        <span className="hidden min-[400px]:inline sm:hidden">{labels.installShort}</span>
         <span className="hidden sm:inline">{labels.installApp}</span>
       </button>
     );
@@ -154,7 +153,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         className="inline-flex items-center gap-1.5 rounded-lg border border-[#254578] bg-[#132B52] px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-medium text-slate-100 hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0 min-h-[36px] sm:min-h-[40px]"
       >
         <Smartphone className="w-4 h-4 text-[#E7C675] shrink-0" aria-hidden="true" />
-        <span className="hidden min-[400px]:inline sm:hidden">{labels.installShort}</span>
         <span className="hidden sm:inline">
           {isIOS ? labels.installIphone : labels.installPhone}
         </span>

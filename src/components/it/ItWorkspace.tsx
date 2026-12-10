@@ -8,7 +8,7 @@ import { DashboardTvWorkspace } from '../displaygrid/DashboardTvWorkspace';
 import { SignageManager } from '../SignageManager';
 import { UsersManager } from '../UsersManager';
 
-type ItSubTab = 'signage' | 'dashboard-tv' | 'remote' | 'users';
+export type ItSubTab = 'signage' | 'dashboard-tv' | 'remote' | 'users';
 
 interface ItWorkspaceProps {
   canSignage: boolean;
@@ -24,6 +24,7 @@ interface ItWorkspaceProps {
   currentUserEmail?: string;
   onUsersChanged: () => void;
   pendingAccessCount?: number;
+  requestedSubTab?: { tab: ItSubTab; nonce: number } | null;
 }
 
 export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
@@ -40,6 +41,7 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
   currentUserEmail,
   onUsersChanged,
   pendingAccessCount = 0,
+  requestedSubTab = null,
 }) => {
   const visibleSubTabs = useMemo(() => {
     const list: Array<{
@@ -97,6 +99,15 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
       setSubTab(visibleSubTabs[0].id);
     }
   }, [subTab, visibleSubTabs]);
+
+  useEffect(() => {
+    if (
+      requestedSubTab &&
+      visibleSubTabs.some((t) => t.id === requestedSubTab.tab)
+    ) {
+      setSubTab(requestedSubTab.tab);
+    }
+  }, [requestedSubTab, visibleSubTabs]);
 
   return (
     <div className="space-y-4 sm:space-y-5">

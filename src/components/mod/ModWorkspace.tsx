@@ -24,6 +24,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  ShieldOff,
   Trash2,
   Upload,
   X,
@@ -121,6 +122,56 @@ function formatDateTimeWita(iso: string): string {
   }
 }
 
+async function compressModImageToDataUrl(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('File gambar tidak dapat dibaca atau rusak.'));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 760;
+    const scale = Math.min(
+      1,
+      maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
+    );
+    const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Browser tidak mendukung pemrosesan gambar.');
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+
+    let dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+    if (dataUrl.length > 150_000) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+    }
+    if (dataUrl.length > 170_000) {
+      const smallerCanvas = document.createElement('canvas');
+      smallerCanvas.width = Math.max(1, Math.round(width * 0.72));
+      smallerCanvas.height = Math.max(1, Math.round(height * 0.72));
+      const smallCtx = smallerCanvas.getContext('2d');
+      if (smallCtx) {
+        smallCtx.drawImage(canvas, 0, 0, smallerCanvas.width, smallerCanvas.height);
+        dataUrl = smallerCanvas.toDataURL('image/jpeg', 0.62);
+      }
+    }
+    if (!dataUrl.startsWith('data:image/')) {
+      throw new Error('Gagal mengonversi foto ke format gambar.');
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   user,
   locale = 'id',
@@ -189,6 +240,8 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   const [clearRefImage, setClearRefImage] = useState(false);
   const [savingTarget, setSavingTarget] = useState(false);
   const [uploadingRefPhoto, setUploadingRefPhoto] = useState(false);
+  const [refPhotoError, setRefPhotoError] = useState<string | null>(null);
+  const [refPhotoNotice, setRefPhotoNotice] = useState<string | null>(null);
   const [qrPreviewDataUrl, setQrPreviewDataUrl] = useState<string | null>(null);
   const [regeneratingQr, setRegeneratingQr] = useState(false);
 
@@ -445,6 +498,8 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     setEditRefId(t.referenceImageFileId || '');
     setEditRefName(t.referenceImageFileName || '');
     setClearRefImage(false);
+    setRefPhotoError(null);
+    setRefPhotoNotice(null);
   }, [editingTargetSubId, snapshot]);
 
   // Render QR code preview for Admin when editing QR target
@@ -545,34 +600,39 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     setUploadingPhotoKey(busyKey);
     setErrorMsg(null);
     try {
-      let token = await getValidDriveToken();
-      let result;
-      try {
-        result = await uploadModPhotoToGoogleDrive(file, token, {
-          prefix: `MOD-No${sub.no}`,
-        });
-      } catch (err) {
-        if (err instanceof GoogleDriveAuthExpiredError) {
-          token = await connectGoogleDriveWithPopup();
-          result = await uploadModPhotoToGoogleDrive(file, token, {
+      const existingToken = getInMemoryDriveAccessToken();
+      if (existingToken) {
+        try {
+          const result = await uploadModPhotoToGoogleDrive(file, existingToken, {
             prefix: `MOD-No${sub.no}`,
           });
-        } else {
-          throw err;
+          updateAnswerField(sub.id, qId, {
+            photoUrl: result.previewUrl,
+            photoFileName: result.fileName,
+            photoDriveFileId: result.fileId,
+          });
+          setNoticeMsg(`Foto "${result.fileName}" berhasil diunggah ke Google Drive.`);
+          return;
+        } catch (err) {
+          if (!(err instanceof GoogleDriveAuthExpiredError)) {
+            // Fall through to compact inline photo storage below
+          }
         }
       }
 
+      const compactUrl = await compressModImageToDataUrl(file);
+      const safeFileName = (file.name || `MOD-No${sub.no}.jpg`).slice(0, 120);
       updateAnswerField(sub.id, qId, {
-        photoUrl: result.previewUrl,
-        photoFileName: result.fileName,
-        photoDriveFileId: result.fileId,
+        photoUrl: compactUrl,
+        photoFileName: safeFileName,
+        photoDriveFileId: '',
       });
-      setNoticeMsg(`Foto "${result.fileName}" berhasil diunggah ke Google Drive.`);
+      setNoticeMsg(`Foto "${safeFileName}" berhasil dilampirkan.`);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Gagal mengunggah foto MOD ke Google Drive.'
+          : 'Gagal memproses foto lampiran MOD.'
       );
     } finally {
       setUploadingPhotoKey(null);
@@ -580,44 +640,69 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   };
 
   const handleUploadTargetRefPhoto = async (file: File) => {
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg('Ukuran foto acuan maksimal 10 MB.');
+    if (file.size > 15 * 1024 * 1024) {
+      const msg = 'Ukuran foto acuan maksimal 15 MB.';
+      setRefPhotoError(msg);
+      setErrorMsg(msg);
       return;
     }
     setUploadingRefPhoto(true);
+    setRefPhotoError(null);
+    setRefPhotoNotice(null);
     setErrorMsg(null);
     try {
-      let token = await getValidDriveToken();
-      let result;
-      try {
-        result = await uploadModPhotoToGoogleDrive(file, token, {
-          prefix: `REF-${editingTargetSubId}`,
-        });
-      } catch (err) {
-        if (err instanceof GoogleDriveAuthExpiredError) {
-          token = await connectGoogleDriveWithPopup();
-          result = await uploadModPhotoToGoogleDrive(file, token, {
+      const existingToken = getInMemoryDriveAccessToken();
+      if (existingToken) {
+        try {
+          const result = await uploadModPhotoToGoogleDrive(file, existingToken, {
             prefix: `REF-${editingTargetSubId}`,
           });
-        } else {
-          throw err;
+          setEditRefUrl(result.previewUrl);
+          setEditRefId(result.fileId);
+          setEditRefName(result.fileName);
+          setClearRefImage(false);
+          const okMsg =
+            'Foto contoh terunggah ke Google Drive. Klik "Simpan Target Sub-Section" untuk menyimpan.';
+          setRefPhotoNotice(okMsg);
+          setNoticeMsg(okMsg);
+          return;
+        } catch {
+          // Fall back seamlessly to direct compressed server storage when Drive token/permission fails
         }
       }
-      setEditRefUrl(result.previewUrl);
-      setEditRefId(result.fileId);
-      setEditRefName(result.fileName);
+
+      const compactUrl = await compressModImageToDataUrl(file);
+      const safeFileName = (file.name || `ref-${editingTargetSubId}.jpg`).slice(0, 120);
+      setEditRefUrl(compactUrl);
+      setEditRefId('');
+      setEditRefName(safeFileName);
       setClearRefImage(false);
-      setNoticeMsg(
-        'Foto contoh target terunggah. Klik "Simpan Target Sub-Section" untuk menerapkan.'
-      );
+      const okMsg =
+        'Foto contoh berhasil diproses dan siap disimpan. Klik "Simpan Target Sub-Section" di bawah.';
+      setRefPhotoNotice(okMsg);
+      setNoticeMsg(okMsg);
     } catch (err) {
-      setErrorMsg(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Gagal mengunggah foto contoh acuan.'
-      );
+          : 'Gagal memproses foto contoh acuan.';
+      setRefPhotoError(msg);
+      setErrorMsg(msg);
     } finally {
       setUploadingRefPhoto(false);
+    }
+  };
+
+  const handleConnectDriveManual = async () => {
+    setRefPhotoError(null);
+    setRefPhotoNotice(null);
+    try {
+      await connectGoogleDriveWithPopup();
+      setRefPhotoNotice('Google Drive terhubung. Upload foto berikutnya dapat tersimpan ke Drive.');
+    } catch (err) {
+      setRefPhotoError(
+        err instanceof Error ? err.message : 'Gagal menghubungkan Google Drive.'
+      );
     }
   };
 
@@ -625,8 +710,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     e.preventDefault();
     if (!activeSubSection || !snapshot) return;
     const subId = activeSubSection.id;
+    const activeTargetCfg = snapshot.targets?.[subId];
+    const requiresVerification = activeTargetCfg?.verificationType !== 'none';
     const verification = verifiedSessions[subId];
-    if (!verification) {
+    if (requiresVerification && !verification) {
       setErrorMsg('Silakan selesaikan verifikasi kamera 2 tahap terlebih dahulu.');
       return;
     }
@@ -655,7 +742,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     try {
       const res = await submitModSubSection(subId, {
         reportDate: selectedDate || snapshot.selectedDate,
-        verificationToken: verification.verificationToken,
+        verificationToken: verification?.verificationToken || '',
         answers,
       });
       setSnapshot(res.state);
@@ -1152,6 +1239,8 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   const activeTarget = snapshot?.targets?.[activeSubSection.id] ?? null;
   const activeSubmission = submissionMap.get(activeSubSection.id) ?? null;
   const activeVerified = verifiedSessions[activeSubSection.id] ?? null;
+  const requiresActiveVerification = activeTarget?.verificationType !== 'none';
+  const showActiveForm = !requiresActiveVerification || Boolean(activeVerified);
   const currentSubDraft = draftAnswers[activeSubSection.id] || {};
   const editingSubTpl = subSectionMap.get(editingTargetSubId);
   const editingTarget = snapshot?.targets?.[editingTargetSubId] ?? null;
@@ -1495,7 +1584,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
             </div>
 
             {/* Verification Gate vs Question Form */}
-            {!activeVerified ? (
+            {!showActiveForm ? (
               <div className="space-y-4">
                 <div className="rounded-2xl border border-[#254578] bg-[#0B1B36] p-4 sm:p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1634,15 +1723,28 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                               ) : q.type === 'text' ? (
                                 <span>{ans?.textValue || '-'}</span>
                               ) : ans?.photoUrl ? (
-                                <a
-                                  href={ans.photoUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1.5 text-[#E7C675] hover:underline"
-                                >
-                                  <span>{ans.photoFileName || 'Lihat Foto'}</span>
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                </a>
+                                ans.photoUrl.startsWith('data:image/') ? (
+                                  <div className="space-y-1.5">
+                                    <img
+                                      src={ans.photoUrl}
+                                      alt={ans.photoFileName || q.label}
+                                      className="w-28 h-20 object-cover rounded-lg border border-[#254578]"
+                                    />
+                                    <span className="block text-[11px] text-[#E7C675] truncate max-w-[200px]">
+                                      {ans.photoFileName || 'Foto Terlampir'}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <a
+                                    href={ans.photoUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1.5 text-[#E7C675] hover:underline"
+                                  >
+                                    <span>{ans.photoFileName || 'Lihat Foto'}</span>
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                  </a>
+                                )
                               ) : (
                                 <span className="text-slate-400">Tidak ada foto</span>
                               )}
@@ -1655,20 +1757,76 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                 )}
               </div>
             ) : (
-              /* VERIFIED FORM: QUESTIONS + DRIVE PHOTO UPLOAD */
+              /* VERIFIED (OR NO-VERIFICATION) FORM: QUESTIONS + UPLOAD */
               <form onSubmit={handleSubmitSubSection} className="space-y-4">
-                <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2.5 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
-                    <span>
-                      <strong>Terverifikasi ({activeVerified.method.toUpperCase()}):</strong>{' '}
-                      {activeVerified.detectedSummary}
+                {requiresActiveVerification && activeVerified ? (
+                  <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2.5 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                      <span>
+                        <strong>Terverifikasi ({activeVerified.method.toUpperCase()}):</strong>{' '}
+                        {activeVerified.detectedSummary}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono text-emerald-200 tabular-nums">
+                      {formatDateTimeWita(activeVerified.verifiedAt)}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono text-emerald-200 tabular-nums">
-                    {formatDateTimeWita(activeVerified.verifiedAt)}
-                  </span>
-                </div>
+                ) : (
+                  <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-3.5 py-2.5 text-xs text-slate-200 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <ShieldOff className="w-4 h-4 text-[#E7C675] shrink-0" />
+                        <span>
+                          <strong>Tanpa Verifikasi:</strong> Langsung isi checklist di bawah lalu klik Submit MOD.
+                        </span>
+                      </div>
+                      {activeSubmission && canManageSettings && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteTargetSubId(
+                              deleteTargetSubId === activeSubSection.id
+                                ? null
+                                : activeSubSection.id
+                            )
+                          }
+                          className="min-h-[32px] px-2.5 py-1 rounded-lg border border-red-400/40 bg-red-500/15 text-red-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Hapus Data</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {deleteTargetSubId === activeSubSection.id &&
+                      activeSubmission &&
+                      canManageSettings && (
+                        <div className="rounded-xl border border-red-400/40 bg-red-500/10 p-3 space-y-2">
+                          <p className="text-xs font-semibold text-red-200">
+                            Masukkan alasan penghapusan data sub-section ini:
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="text"
+                              value={deleteReason}
+                              onChange={(e) => setDeleteReason(e.target.value)}
+                              placeholder="Alasan wajib diisi (mis. duplikat / salah tanggal)"
+                              className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl border border-red-400/40 bg-[#081428] text-xs text-white"
+                            />
+                            <button
+                              type="button"
+                              disabled={deletingSubmission || !deleteReason.trim()}
+                              onClick={() => void handleDeleteSubmission()}
+                              className="min-h-[38px] px-3.5 rounded-xl bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                            >
+                              {deletingSubmission ? 'Menghapus...' : 'Konfirmasi Hapus'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                  </div>
+                )}
 
                 <div className="space-y-3">
                   {activeSubSection.questions.map((q: ModQuestionTemplate, idx: number) => {
@@ -1841,15 +1999,17 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                                 <p className="text-xs font-semibold text-white truncate">
                                   {ans.photoFileName || 'Foto Terunggah'}
                                 </p>
-                                <a
-                                  href={ans.photoUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="text-[11px] text-[#E7C675] hover:underline inline-flex items-center gap-1"
-                                >
-                                  <span>Buka Foto</span>
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
+                                {!ans.photoUrl.startsWith('data:image/') && (
+                                  <a
+                                    href={ans.photoUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-[11px] text-[#E7C675] hover:underline inline-flex items-center gap-1"
+                                  >
+                                    <span>Buka Foto</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
                               </div>
                             </div>
                             <button
@@ -2749,7 +2909,9 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                                 : 'bg-[#132B52] text-[#E7C675]'
                             }`}
                           >
-                            {t?.verificationType || sub.defaultVerificationType}
+                            {(t?.verificationType || sub.defaultVerificationType) === 'none'
+                              ? 'OFF'
+                              : t?.verificationType || sub.defaultVerificationType}
                           </span>
                         </div>
                         <p
@@ -2757,7 +2919,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                             selected ? 'text-[#081428]/80' : 'text-slate-400'
                           }`}
                         >
-                          {secTitle} · {t?.targetLabel || sub.defaultTargetLabel}
+                          {secTitle} ·{' '}
+                          {(t?.verificationType || sub.defaultVerificationType) === 'none'
+                            ? 'Tanpa Verifikasi'
+                            : t?.targetLabel || sub.defaultTargetLabel}
                         </p>
                       </button>
                     );
@@ -2777,12 +2942,13 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                 </div>
 
                 {/* Method Selector */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                   {(
                     [
                       ['photo', 'Foto Objek Unik', ImageIcon],
                       ['code', 'Kode / Nomor Unik', Check],
                       ['qr', 'QR Code Acak', QrCode],
+                      ['none', 'Tidak Perlu Verifikasi', ShieldOff],
                     ] as const
                   ).map(([val, label, Icon]) => (
                     <button
@@ -2801,6 +2967,17 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                   ))}
                 </div>
 
+                {editVerifType === 'none' ? (
+                  <div className="rounded-xl border border-[#254578] bg-[#081428] p-4 space-y-1.5">
+                    <div className="flex items-center gap-2 text-[#E7C675] text-xs font-bold">
+                      <ShieldOff className="w-4 h-4 shrink-0" />
+                      <span>Verifikasi Dimatikan (Tidak Perlu Verifikasi)</span>
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Selfie, foto objek unik, kode area, dan scan QR Code dinonaktifkan untuk sub-section ini. Staff dapat langsung mengisi pertanyaan checklist dan menekan Submit MOD.
+                    </p>
+                  </div>
+                ) : (
                 <div className="space-y-3">
                   <div className="space-y-1">
                     <label className="block text-xs font-semibold text-slate-300">
@@ -2847,32 +3024,53 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                     <div className="space-y-2 pt-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="text-xs font-semibold text-slate-300">
-                          Foto Contoh Acuan untuk Staff (Opsional, Google Drive)
+                          Foto Contoh Acuan untuk Staff (Opsional)
                         </label>
-                        <label className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                          {uploadingRefPhoto ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E7C675]" />
-                          ) : (
-                            <Upload className="w-3.5 h-3.5 text-[#E7C675]" />
-                          )}
-                          <span>
-                            {uploadingRefPhoto
-                              ? 'Mengunggah...'
-                              : 'Upload Foto Contoh'}
-                          </span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            disabled={uploadingRefPhoto}
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = '';
-                              if (file) void handleUploadTargetRefPhoto(file);
-                            }}
-                            className="hidden"
-                          />
-                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleConnectDriveManual()}
+                            className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#081428] hover:bg-[#132B52] text-slate-300 text-[11px] font-medium cursor-pointer"
+                          >
+                            {getInMemoryDriveAccessToken() ? 'Drive Terhubung' : 'Hubungkan Drive (Opsional)'}
+                          </button>
+                          <label className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                            {uploadingRefPhoto ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E7C675]" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5 text-[#E7C675]" />
+                            )}
+                            <span>
+                              {uploadingRefPhoto
+                                ? 'Memproses...'
+                                : 'Upload Foto Contoh'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={uploadingRefPhoto}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) void handleUploadTargetRefPhoto(file);
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
                       </div>
+
+                      {refPhotoError && (
+                        <p className="text-xs text-red-300 bg-red-500/10 border border-red-400/30 rounded-lg px-3 py-2">
+                          {refPhotoError}
+                        </p>
+                      )}
+
+                      {refPhotoNotice && (
+                        <p className="text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-400/30 rounded-lg px-3 py-2">
+                          {refPhotoNotice}
+                        </p>
+                      )}
 
                       {!clearRefImage && editRefUrl && (
                         <div className="flex items-center justify-between gap-3 rounded-xl border border-[#1E3A63] bg-[#081428] p-2.5">
@@ -2893,6 +3091,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                               setEditRefUrl('');
                               setEditRefId('');
                               setEditRefName('');
+                              setRefPhotoNotice(null);
                             }}
                             className="text-xs text-red-300 hover:text-red-200 font-semibold cursor-pointer"
                           >
@@ -2955,6 +3154,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                     </div>
                   )}
                 </div>
+                )}
 
                 <div className="pt-2 border-t border-[#1E3A63] flex justify-end">
                   <button

@@ -904,8 +904,6 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
   };
 
   const activePair = getTurnPair(turnDirection);
-  const sourceConfig = getBilingualLanguageByCode(sourceLang);
-  const targetConfig = getBilingualLanguageByCode(targetLang);
   const activeFromConfig = getBilingualLanguageByCode(activePair.from);
   const activeToConfig = getBilingualLanguageByCode(activePair.to);
   const outputTargetConfig = getBilingualLanguageByCode(lastTranslatedPair.to);
@@ -1079,28 +1077,33 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
           </div>
         )}
 
-        {/* Primary Dual Translation Display Card */}
-        <div className="bg-[#0E2242] rounded-2xl border border-[#1E3A63] overflow-hidden">
-          {/* Source Speech Panel */}
-          <div className="p-4 sm:p-5 border-b border-[#1E3A63]">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        {/* Translation Output Card (Direct Output) */}
+        <div className="bg-[#071122] rounded-2xl border border-[#1E3A63] overflow-hidden text-white">
+          <div className="p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
               <div className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
-                <span className="font-semibold text-white truncate">
-                  {isListening
-                    ? `${t.listeningTurn} ${activeFromConfig.labelId} → ${activeToConfig.labelId}`
-                    : `${activeFromConfig.labelId} / ${activeToConfig.labelId === targetConfig.labelId ? sourceConfig.labelId : targetConfig.labelId}`}
+                <span className="font-semibold text-[#E7C675] truncate">
+                  {translatedText
+                    ? `${t.toPrefix} ${outputTargetConfig.labelId}`
+                    : t.resultHeading}
                 </span>
-                {!isListening && (
+                {translatedText && (
                   <>
-                    <span aria-hidden="true" className="text-slate-500">·</span>
-                    <span className="truncate font-mono text-[11px] text-[#E7C675] font-semibold">
-                      {activeFromConfig.shortCode} → {activeToConfig.shortCode}
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate">{outputTargetConfig.nativeLabel}</span>
+                  </>
+                )}
+                {isSpeaking && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#E7C675] font-medium whitespace-nowrap">
+                      {t.playingVoice}
                     </span>
                   </>
                 )}
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 {isListening && !isSpeaking && (
                   <div
                     className="flex items-center gap-1.5 text-xs font-medium text-[#E7C675]"
@@ -1128,7 +1131,7 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
                   </div>
                 )}
 
-                {isListening ? (
+                {isListening && (
                   <button
                     type="button"
                     onClick={handleFlushNow}
@@ -1136,113 +1139,65 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
                   >
                     {t.translateNowBtn}
                   </button>
-                ) : null}
+                )}
 
-                <button
-                  type="button"
-                  onClick={handleSwitchActiveTurn}
-                  disabled={isTranslating}
-                  className="min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold text-slate-200 bg-[#132B52] hover:bg-[#193768] border border-[#254578] transition-colors whitespace-nowrap disabled:opacity-50"
-                >
-                  {t.switchToPrefix} {activeToConfig.shortCode}
-                </button>
-              </div>
-            </div>
-
-            <div className="min-h-[60px] flex items-center">
-              {interimTranscript ? (
-                <p className="text-base sm:text-lg text-slate-200 leading-relaxed break-words">
-                  {interimTranscript}
-                </p>
-              ) : sourceText ? (
-                <p className="text-base sm:text-lg text-white font-medium leading-relaxed break-words">
-                  {sourceText}
-                </p>
-              ) : (
-                <p className="text-sm sm:text-base text-slate-400">
-                  {isListening
-                    ? `${t.speakPromptPrefix} ${activeFromConfig.labelId}...`
-                    : t.tapMicStartDesc}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Translated Output Panel (Deepest Royal Navy Contrast Zone) */}
-          <div className="p-4 sm:p-5 bg-[#071122] text-white">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-              <div className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
-                <span className="font-semibold text-[#E7C675] truncate">
-                  {translatedText
-                    ? `${t.toPrefix} ${outputTargetConfig.labelId}`
-                    : t.resultHeading}
-                </span>
                 {translatedText && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="truncate">{outputTargetConfig.nativeLabel}</span>
-                  </>
-                )}
-                {isSpeaking && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-[#E7C675] font-medium whitespace-nowrap">
-                      {t.playingVoice}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyTranslation}
+                      aria-label={t.copyAria}
+                      className="min-h-[38px] min-w-[38px] px-2.5 rounded-lg text-xs font-medium text-slate-200 hover:bg-[#132B52] inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
+                    >
+                      {copied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#E7C675]" />
+                          <span>{t.copied}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">{t.copyShort}</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isSpeaking) {
+                          stopSpeaking();
+                          isSpeakingRef.current = false;
+                          setIsSpeaking(false);
+                        } else {
+                          handleReplayAudio(translatedText, lastTranslatedPair.to);
+                        }
+                      }}
+                      aria-label={isSpeaking ? t.stopVoiceAria : t.playVoiceAria}
+                      className="min-h-[38px] px-3 rounded-lg bg-[#D4A853] text-[#081428] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#E2BA6A] active:scale-[0.97] transition-all whitespace-nowrap"
+                    >
+                      {isSpeaking ? (
+                        <>
+                          <Square className="w-3 h-3 fill-current" />
+                          <span>{t.stopShort}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-3.5 h-3.5" />
+                          <span>{t.playShort}</span>
+                        </>
+                      )}
+                    </button>
                   </>
                 )}
               </div>
-
-              {translatedText && (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleCopyTranslation}
-                    aria-label={t.copyAria}
-                    className="min-h-[40px] min-w-[40px] px-2.5 rounded-lg text-xs font-medium text-slate-200 hover:bg-[#132B52] inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
-                  >
-                    {copied ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-[#E7C675]" />
-                        <span>{t.copied}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">{t.copyShort}</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isSpeaking) {
-                        stopSpeaking();
-                        isSpeakingRef.current = false;
-                        setIsSpeaking(false);
-                      } else {
-                        handleReplayAudio(translatedText, lastTranslatedPair.to);
-                      }
-                    }}
-                    aria-label={isSpeaking ? t.stopVoiceAria : t.playVoiceAria}
-                    className="min-h-[40px] px-3 rounded-lg bg-[#D4A853] text-[#081428] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#E2BA6A] active:scale-[0.97] transition-all whitespace-nowrap"
-                  >
-                    {isSpeaking ? (
-                      <>
-                        <Square className="w-3 h-3 fill-current" />
-                        <span>{t.stopShort}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Volume2 className="w-3.5 h-3.5" />
-                        <span>{t.playShort}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
             </div>
+
+            {(interimTranscript || sourceText) && (
+              <p className="text-xs sm:text-sm text-slate-300/90 leading-relaxed break-words pb-2 mb-2 border-b border-[#1E3A63]/70">
+                {interimTranscript || sourceText}
+              </p>
+            )}
 
             <div className="min-h-[84px] flex items-center">
               {isTranslating ? (
@@ -1264,20 +1219,24 @@ export const TranslatorPanel: React.FC<TranslatorPanelProps> = ({ t }) => {
 
         {/* Embedded Voice Action Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#0E2242] rounded-2xl border border-[#1E3A63] px-4 sm:px-5 py-3.5">
-          <div className="text-xs text-slate-300 min-w-0">
-            <span className="font-semibold text-white">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-300 min-w-0">
+            <span className="font-semibold text-white truncate">
               {isListening
                 ? isSpeaking
                   ? t.readingResult
                   : `${t.listeningSpeakNow} (${activeFromConfig.shortCode})`
                 : t.readyTwoWay}
             </span>
-            <span className="mx-1.5 text-slate-500" aria-hidden="true">
-              ·
-            </span>
-            <span className="whitespace-nowrap text-slate-300">
-              {sourceConfig.labelId} ⇄ {targetConfig.labelId}
-            </span>
+            {isListening && (
+              <button
+                type="button"
+                onClick={handleSwitchActiveTurn}
+                disabled={isTranslating}
+                className="min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold text-slate-200 bg-[#132B52] hover:bg-[#193768] border border-[#254578] transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                {t.switchToPrefix} {activeToConfig.shortCode}
+              </button>
+            )}
           </div>
 
           <button

@@ -71,6 +71,10 @@ import {
   type SheetsSyncPublicConfig,
   type SheetsSyncStoredConfig,
 } from '../server/appsScriptSync';
+import {
+  buildUserNotifications,
+  type UserNotificationReadState,
+} from '../server/notificationsBuilder';
 import type {
   Env,
   MenuPermissionKey,
@@ -120,6 +124,7 @@ interface UserAccessRecord {
   whatsappNumber?: string;
   isDepartmentAdmin?: boolean;
   avatarUrl?: string;
+  profileUpdatedAt?: string;
   isActive: boolean;
   isOwner: boolean;
   permissions: MenuPermissionKey[];
@@ -160,6 +165,7 @@ interface UsersDatabase {
   users: UserAccessRecord[];
   accessRequests: AccessRequestRecord[];
   sheetsSync?: SheetsSyncStoredConfig;
+  notificationReads?: Record<string, UserNotificationReadState>;
 }
 
 interface SignageDatabase {
@@ -262,6 +268,28 @@ function normalizeWhatsAppNumber(raw: unknown): string {
 
 function isValidWhatsAppNumber(normalized: string): boolean {
   return /^[1-9][0-9]{7,16}$/.test(normalized);
+}
+
+function sanitizeAvatarUrlInput(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    throw new Error('Format foto profil tidak valid.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    if (trimmed.length > 160_000) {
+      throw new Error('Ukuran foto profil terlalu besar. Pilih foto yang lebih kecil.');
+    }
+    return trimmed;
+  }
+  if (
+    (trimmed.startsWith('https://') || trimmed.startsWith('/uploads/')) &&
+    trimmed.length <= 600
+  ) {
+    return trimmed;
+  }
+  throw new Error('Format foto profil harus berupa gambar JPG, PNG, WEBP, atau GIF.');
 }
 
 function getCanonicalUserIdentityKey(user: {
@@ -505,6 +533,11 @@ export class AstonHubDO implements DurableObject {
               ? cleaned
               : { ...cleaned, ...defaultDashboardSheetsConfig() };
           })(),
+          notificationReads:
+            storedUsers.notificationReads &&
+            typeof storedUsers.notificationReads === 'object'
+              ? storedUsers.notificationReads
+              : {},
         });
       } else {
         this.usersDb = createUsersSeed();
@@ -1675,6 +1708,10 @@ export class AstonHubDO implements DurableObject {
             typeof raw.avatarUrl === 'string'
               ? raw.avatarUrl
               : localMatch?.avatarUrl,
+          profileUpdatedAt:
+            typeof raw.profileUpdatedAt === 'string'
+              ? raw.profileUpdatedAt
+              : localMatch?.profileUpdatedAt,
           isActive:
             raw.isActive !== undefined
               ? Boolean(raw.isActive)
@@ -1830,9 +1867,13 @@ export class AstonHubDO implements DurableObject {
     const now = new Date().toISOString();
     const updated: UserAccessRecord = {
       ...existing,
-      avatarUrl: profile.picture || existing.avatarUrl,
+      avatarUrl: existing.profileUpdatedAt
+        ? existing.avatarUrl
+        : existing.avatarUrl || profile.picture,
       displayName:
-        existing.displayName === existing.email.split('@')[0] && profile.name
+        !existing.profileUpdatedAt &&
+        existing.displayName === existing.email.split('@')[0] &&
+        profile.name
           ? profile.name.slice(0, 100)
           : existing.displayName,
       lastLoginAt: now,
@@ -1841,6 +1882,248 @@ export class AstonHubDO implements DurableObject {
     this.usersDb.users[idx] = updated;
     this.saveUsersDb();
     return updated;
+  }
+
+  private updateSelfProfile(
+    identity: { authType?: UserAuthType; email?: string; username?: string },
+    input: {
+      displayName?: string;
+      department?: string;
+      whatsappNumber?: string;
+      contactEmail?: string;
+      avatarUrl?: string;
+    }
+  ): PublicUserAccessRecord {
+    const isStaffMode =
+      identity.authType === 'staff' || Boolean(identity.username);
+    const idx = this.usersDb.users.findIndex((u) => {
+      if (isStaffMode && identity.username) {
+        return (
+          (u.authType === 'staff' || Boolean(u.username)) &&
+          normalizeUsername(u.username || '') ===
+            normalizeUsername(identity.username)
+        );
+      }
+      if (identity.email) {
+        return (
+          (u.authType ?? 'google') === 'google' &&
+          normalizeEmail(u.email) === normalizeEmail(identity.email)
+        );
+      }
+      return false;
+    });
+
+    if (idx === -1) {
+      throw new Error('Akun pengguna tidak ditemukan.');
+    }
+
+    const existing = this.usersDb.users[idx];
+    const isStaff = existing.authType === 'staff' || Boolean(existing.username);
+
+    let nextDisplayName = existing.displayName;
+    if (input.displayName !== undefined) {
+      const cleanName = input.displayName.trim().slice(0, 100);
+      if (!cleanName) {
+        throw new Error('Nama tampilan tidak boleh kosong.');
+      }
+      nextDisplayName = cleanName;
+    }
+
+    let nextDepartment = existing.department;
+    if (input.department !== undefined) {
+      nextDepartment = sanitizeDepartment(input.department);
+    }
+
+    let nextWa = existing.whatsappNumber;
+    if (input.whatsappNumber !== undefined) {
+      const normalizedWa = normalizeWhatsAppNumber(input.whatsappNumber);
+      if (normalizedWa === '') {
+        nextWa = undefined;
+      } else if (!isValidWhatsAppNumber(normalizedWa)) {
+        throw new Error(
+          'Format nomor WhatsApp tidak valid (8–16 digit, contoh: 081234567890).'
+        );
+      } else {
+        nextWa = normalizedWa;
+      }
+    }
+
+    let nextContactEmail = existing.contactEmail;
+    if (input.contactEmail !== undefined && isStaff) {
+      const trimmedEmail = normalizeEmail(input.contactEmail);
+      if (!trimmedEmail) {
+        nextContactEmail = undefined;
+      } else if (!isValidEmailFormat(trimmedEmail)) {
+        throw new Error('Format alamat email tidak valid.');
+      } else {
+        nextContactEmail = trimmedEmail;
+      }
+    }
+
+    let nextAvatarUrl = existing.avatarUrl;
+    if (input.avatarUrl !== undefined) {
+      const sanitizedAvatar = sanitizeAvatarUrlInput(input.avatarUrl);
+      nextAvatarUrl = sanitizedAvatar ? sanitizedAvatar : undefined;
+    }
+
+    const now = new Date().toISOString();
+    const updated: UserAccessRecord = {
+      ...existing,
+      displayName: nextDisplayName,
+      department: nextDepartment,
+      whatsappNumber: nextWa,
+      contactEmail: nextContactEmail,
+      avatarUrl: nextAvatarUrl,
+      profileUpdatedAt: now,
+      updatedAt: now,
+    };
+
+    this.usersDb.users[idx] = updated;
+    this.saveUsersDb();
+    return toPublicUserRecord(updated);
+  }
+
+  private async changeSelfPassword(
+    identity: { authType?: UserAuthType; email?: string; username?: string },
+    currentPassword: string,
+    newPassword: string
+  ): Promise<PublicUserAccessRecord> {
+    const isStaffMode =
+      identity.authType === 'staff' || Boolean(identity.username);
+    if (!isStaffMode || !identity.username) {
+      throw new Error(
+        'Akun Google menggunakan kata sandi Akun Google Anda dan tidak diubah dari sini.'
+      );
+    }
+
+    const idx = this.usersDb.users.findIndex(
+      (u) =>
+        (u.authType === 'staff' || Boolean(u.username)) &&
+        normalizeUsername(u.username || '') ===
+          normalizeUsername(identity.username || '')
+    );
+    if (idx === -1) {
+      throw new Error('Akun karyawan tidak ditemukan.');
+    }
+
+    const existing = this.usersDb.users[idx];
+    if (!existing.passwordHash || !existing.passwordSalt) {
+      throw new Error('Kredensial kata sandi akun belum diatur.');
+    }
+
+    const currentValid = await verifyPasswordPbkdf2(
+      currentPassword,
+      existing.passwordSalt,
+      existing.passwordHash
+    );
+    if (!currentValid) {
+      throw new Error('Kata sandi saat ini tidak sesuai.');
+    }
+
+    const trimmedNew = (newPassword || '').trim();
+    if (trimmedNew.length < 4 || trimmedNew.length > 128) {
+      throw new Error('Kata sandi baru harus 4–128 karakter.');
+    }
+
+    const hashed = await hashPasswordPbkdf2(trimmedNew);
+    const now = new Date().toISOString();
+    const updated: UserAccessRecord = {
+      ...existing,
+      passwordHash: hashed.hashHex,
+      passwordSalt: hashed.saltHex,
+      updatedAt: now,
+    };
+    this.usersDb.users[idx] = updated;
+    this.saveUsersDb();
+    return toPublicUserRecord(updated);
+  }
+
+  private getNotificationReadState(actorKey: string): UserNotificationReadState {
+    const entry = this.usersDb.notificationReads?.[actorKey];
+    if (!entry) return { readIds: [] };
+    return {
+      readIds: Array.isArray(entry.readIds) ? entry.readIds : [],
+      readAllBefore:
+        typeof entry.readAllBefore === 'string' ? entry.readAllBefore : undefined,
+    };
+  }
+
+  private markNotificationsRead(
+    actorKey: string,
+    opts: { id?: string; markAll?: boolean }
+  ): UserNotificationReadState {
+    if (
+      !this.usersDb.notificationReads ||
+      typeof this.usersDb.notificationReads !== 'object'
+    ) {
+      this.usersDb.notificationReads = {};
+    }
+    const prev = this.usersDb.notificationReads[actorKey] ?? { readIds: [] };
+    const nextIds = Array.isArray(prev.readIds) ? [...prev.readIds] : [];
+    let readAllBefore = prev.readAllBefore;
+
+    if (opts.markAll) {
+      readAllBefore = new Date().toISOString();
+    }
+    if (typeof opts.id === 'string' && opts.id.trim()) {
+      const cleanId = opts.id.trim().slice(0, 180);
+      if (!nextIds.includes(cleanId)) {
+        nextIds.unshift(cleanId);
+      }
+    }
+
+    const nextEntry: UserNotificationReadState = {
+      readIds: nextIds.slice(0, 250),
+      ...(readAllBefore ? { readAllBefore } : {}),
+    };
+    this.usersDb.notificationReads[actorKey] = nextEntry;
+    this.saveUsersDb();
+    return nextEntry;
+  }
+
+  private buildNotificationsForUser(authUser: ResolvedSessionUser) {
+    const actorKey =
+      authUser.authType === 'staff' && authUser.username
+        ? `staff:${authUser.username}`
+        : `google:${authUser.email}`;
+    const canMeal =
+      authUser.permissions.includes('meal') ||
+      authUser.permissions.includes('meal-canteen') ||
+      authUser.permissions.includes('meal-hr');
+    const canMod =
+      authUser.isOwner ||
+      authUser.permissions.includes('mod') ||
+      authUser.permissions.includes('mod-settings');
+    const canTv =
+      authUser.isOwner ||
+      authUser.permissions.includes('dashboard-tv') ||
+      authUser.permissions.includes('users');
+
+    return buildUserNotifications({
+      actor: {
+        actorKey,
+        department: authUser.department,
+        isDepartmentAdmin: authUser.isDepartmentAdmin,
+        isOwner: authUser.isOwner,
+        permissions: authUser.permissions,
+      },
+      accessRequests: this.usersDb.accessRequests,
+      foState: this.foStore.getRawState(),
+      mealSnapshot: canMeal
+        ? this.mealStore.getSnapshotForActor(
+            this.toMealActor(authUser),
+            this.getMealRoles(authUser)
+          )
+        : null,
+      modSnapshot: canMod
+        ? this.modStore.getSnapshot(
+            undefined,
+            authUser.isOwner || authUser.permissions.includes('mod-settings')
+          )
+        : null,
+      fleetSnapshot: canTv ? this.fleetStore.getSnapshot() : null,
+      readState: this.getNotificationReadState(actorKey),
+    });
   }
 
   private deleteUser(id: string): boolean {
@@ -1926,29 +2209,41 @@ export class AstonHubDO implements DurableObject {
         >;
       };
       const fields = docJson.fields ?? {};
-      const displayName =
+      const existingLocal = this.findUserByEmail(cleanEmail);
+      const hasCustomProfile = Boolean(existingLocal?.profileUpdatedAt);
+
+      const firestoreDisplayName =
         typeof fields.displayName?.stringValue === 'string' &&
         fields.displayName.stringValue.trim()
           ? fields.displayName.stringValue.trim()
           : profile.name || cleanEmail.split('@')[0];
+      const displayName = hasCustomProfile
+        ? existingLocal?.displayName || firestoreDisplayName
+        : firestoreDisplayName;
       const isActive = Boolean(fields.isActive?.booleanValue);
       const rawPerms =
         fields.permissions?.arrayValue?.values
           ?.map((v) => v.stringValue)
           .filter((v): v is string => typeof v === 'string') ?? [];
       const permissions = sanitizePermissions(rawPerms);
-      const department =
+      const firestoreDept =
         typeof fields.department?.stringValue === 'string' &&
         fields.department.stringValue.trim()
           ? fields.department.stringValue.trim().slice(0, 80)
           : undefined;
+      const department = hasCustomProfile
+        ? existingLocal?.department
+        : firestoreDept;
       const whatsappRaw =
         typeof fields.whatsappNumber?.stringValue === 'string'
           ? normalizeWhatsAppNumber(fields.whatsappNumber.stringValue)
           : '';
-      const whatsappNumber = isValidWhatsAppNumber(whatsappRaw)
+      const firestoreWa = isValidWhatsAppNumber(whatsappRaw)
         ? whatsappRaw
         : undefined;
+      const whatsappNumber = hasCustomProfile
+        ? existingLocal?.whatsappNumber
+        : firestoreWa;
       const hasDeptAdminField = fields.isDepartmentAdmin?.booleanValue !== undefined;
       const isDepartmentAdmin = Boolean(fields.isDepartmentAdmin?.booleanValue);
 
@@ -1963,9 +2258,10 @@ export class AstonHubDO implements DurableObject {
       });
       this.recordUserLogin(cleanEmail, {
         name: profile.name || displayName,
-        picture:
-          typeof fields.avatarUrl?.stringValue === 'string' &&
-          fields.avatarUrl.stringValue
+        picture: hasCustomProfile
+          ? undefined
+          : typeof fields.avatarUrl?.stringValue === 'string' &&
+              fields.avatarUrl.stringValue
             ? fields.avatarUrl.stringValue
             : profile.picture,
       });
@@ -1995,8 +2291,11 @@ export class AstonHubDO implements DurableObject {
     }
     return {
       email: dbUser.email,
+      contactEmail: dbUser.contactEmail,
       name: dbUser.displayName || payload.name,
-      picture: dbUser.avatarUrl || payload.picture,
+      picture: dbUser.profileUpdatedAt
+        ? dbUser.avatarUrl
+        : dbUser.avatarUrl || payload.picture,
       authType: dbUser.authType ?? (dbUser.username ? 'staff' : 'google'),
       username: dbUser.username,
       department: dbUser.department,
@@ -3522,6 +3821,141 @@ export class AstonHubDO implements DurableObject {
       return jsonResponse({ ok: true }, 200, {
         'Set-Cookie': buildSessionClearCookieHeader(),
       });
+    }
+
+    if (pathname === '/api/auth/profile' && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const updatedRecord = this.updateSelfProfile(
+          {
+            authType: authUser.authType,
+            email: authUser.email,
+            username: authUser.username,
+          },
+          {
+            displayName:
+              typeof body.displayName === 'string'
+                ? body.displayName
+                : undefined,
+            department:
+              body.department !== undefined
+                ? typeof body.department === 'string'
+                  ? body.department
+                  : ''
+                : undefined,
+            whatsappNumber:
+              body.whatsappNumber !== undefined
+                ? typeof body.whatsappNumber === 'string'
+                  ? body.whatsappNumber
+                  : ''
+                : undefined,
+            contactEmail:
+              body.contactEmail !== undefined
+                ? typeof body.contactEmail === 'string'
+                  ? body.contactEmail
+                  : ''
+                : undefined,
+            avatarUrl:
+              body.avatarUrl !== undefined ? (body.avatarUrl as string) : undefined,
+          }
+        );
+        const resolvedUser = this.resolveSessionUser({
+          email: updatedRecord.email,
+          name: updatedRecord.displayName,
+          picture: updatedRecord.avatarUrl,
+          authType: updatedRecord.authType ?? authUser.authType,
+          username: updatedRecord.username,
+          exp: Date.now() + SESSION_TTL_MS,
+        });
+        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+        return jsonResponse({ ok: true, user: resolvedUser });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memperbarui profil pengguna.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/auth/password' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          currentPassword?: string;
+          newPassword?: string;
+        };
+        const currentPassword =
+          typeof body.currentPassword === 'string' ? body.currentPassword : '';
+        const newPassword =
+          typeof body.newPassword === 'string' ? body.newPassword : '';
+        if (!currentPassword || !newPassword) {
+          return jsonResponse(
+            { error: 'Kata sandi saat ini dan kata sandi baru wajib diisi.' },
+            400
+          );
+        }
+        await this.changeSelfPassword(
+          {
+            authType: authUser.authType,
+            email: authUser.email,
+            username: authUser.username,
+          },
+          currentPassword,
+          newPassword
+        );
+        return jsonResponse({ ok: true });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memperbarui kata sandi.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/notifications' && method === 'GET') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const result = this.buildNotificationsForUser(authUser);
+      return jsonResponse({ ok: true, ...result });
+    }
+
+    if (pathname === '/api/notifications/read' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const body = (await request.json().catch(() => ({}))) as {
+        id?: string;
+        markAll?: boolean;
+      };
+      const actorKey =
+        authUser.authType === 'staff' && authUser.username
+          ? `staff:${authUser.username}`
+          : `google:${authUser.email}`;
+      this.markNotificationsRead(actorKey, {
+        id: typeof body.id === 'string' ? body.id : undefined,
+        markAll: Boolean(body.markAll),
+      });
+      const result = this.buildNotificationsForUser(authUser);
+      return jsonResponse({ ok: true, ...result });
     }
 
     // Users CRUD
@@ -5135,6 +5569,12 @@ export class AstonHubDO implements DurableObject {
         if (target.verificationType === 'qr') {
           return jsonResponse(
             { error: 'Sub-section ini menggunakan verifikasi scan QR Code.' },
+            400
+          );
+        }
+        if (target.verificationType === 'none') {
+          return jsonResponse(
+            { error: 'Sub-section ini tidak memerlukan verifikasi kamera.' },
             400
           );
         }

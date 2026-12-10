@@ -32,6 +32,7 @@ export interface SessionTokenPayload {
 
 export interface ResolvedSessionUser {
   email: string;
+  contactEmail?: string;
   name: string;
   picture?: string;
   authType: UserAuthType;

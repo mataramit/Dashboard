@@ -70,6 +70,7 @@ import {
 import type { ModQuestionType, ModVerificationType } from './src/data/modTemplate.ts';
 import { verifyModCaptureWithGemini } from './server/modVisionVerifier.ts';
 import { dispatchWorkOrderWhatsApp } from './server/waNotifier.ts';
+import { buildUserNotifications } from './server/notificationsBuilder.ts';
 import { attachAstonRemote } from './server/astonRemoteServer.ts';
 import type { SignageMediaItem, SignageTransitionType } from './src/types';
 
@@ -736,29 +737,41 @@ async function syncUserAccessFromFirestore(
 
     const docJson = (await res.json()) as FirestoreRestDoc;
     const fields = docJson.fields ?? {};
-    const displayName =
+    const existingLocal = usersStore.findUserByEmail(cleanEmail);
+    const hasCustomProfile = Boolean(existingLocal?.profileUpdatedAt);
+
+    const firestoreDisplayName =
       typeof fields.displayName?.stringValue === 'string' &&
       fields.displayName.stringValue.trim()
         ? fields.displayName.stringValue.trim()
         : profile.name || cleanEmail.split('@')[0];
+    const displayName = hasCustomProfile
+      ? existingLocal?.displayName || firestoreDisplayName
+      : firestoreDisplayName;
     const isActive = Boolean(fields.isActive?.booleanValue);
     const rawPerms =
       fields.permissions?.arrayValue?.values
         ?.map((v) => v.stringValue)
         .filter((v): v is string => typeof v === 'string') ?? [];
     const permissions = sanitizePermissions(rawPerms);
-    const department =
+    const firestoreDept =
       typeof fields.department?.stringValue === 'string' &&
       fields.department.stringValue.trim()
         ? fields.department.stringValue.trim().slice(0, 80)
         : undefined;
+    const department = hasCustomProfile
+      ? existingLocal?.department
+      : firestoreDept;
     const whatsappRaw =
       typeof fields.whatsappNumber?.stringValue === 'string'
         ? normalizeWhatsAppNumber(fields.whatsappNumber.stringValue)
         : '';
-    const whatsappNumber = isValidWhatsAppNumber(whatsappRaw)
+    const firestoreWa = isValidWhatsAppNumber(whatsappRaw)
       ? whatsappRaw
       : undefined;
+    const whatsappNumber = hasCustomProfile
+      ? existingLocal?.whatsappNumber
+      : firestoreWa;
     const hasDeptAdminField = fields.isDepartmentAdmin?.booleanValue !== undefined;
     const isDepartmentAdmin = Boolean(fields.isDepartmentAdmin?.booleanValue);
 
@@ -773,9 +786,10 @@ async function syncUserAccessFromFirestore(
     });
     usersStore.recordUserLogin(cleanEmail, {
       name: profile.name || displayName,
-      picture:
-        typeof fields.avatarUrl?.stringValue === 'string' &&
-        fields.avatarUrl.stringValue
+      picture: hasCustomProfile
+        ? undefined
+        : typeof fields.avatarUrl?.stringValue === 'string' &&
+            fields.avatarUrl.stringValue
           ? fields.avatarUrl.stringValue
           : profile.picture,
     });
@@ -1105,6 +1119,7 @@ function passesCsrfCheck(req: express.Request): boolean {
 
 interface ResolvedSessionUser {
   email: string;
+  contactEmail?: string;
   name: string;
   picture?: string;
   authType: UserAuthType;
@@ -1140,8 +1155,11 @@ function resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
   const activePerms = dbUser.isActive ? dbUser.permissions : [];
   return {
     email: dbUser.email,
+    contactEmail: dbUser.contactEmail,
     name: dbUser.displayName || payload.name,
-    picture: dbUser.avatarUrl || payload.picture,
+    picture: dbUser.profileUpdatedAt
+      ? dbUser.avatarUrl
+      : dbUser.avatarUrl || payload.picture,
     authType: dbUser.authType ?? (dbUser.username ? 'staff' : 'google'),
     username: dbUser.username,
     department: dbUser.department,
@@ -1666,6 +1684,172 @@ async function startServer() {
   app.post('/api/auth/logout', (_req, res) => {
     clearSessionCookie(res);
     res.json({ ok: true });
+  });
+
+  app.put('/api/auth/profile', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    try {
+      const updatedRecord = usersStore.updateSelfProfile(
+        {
+          authType: authUser.authType,
+          email: authUser.email,
+          username: authUser.username,
+        },
+        {
+          displayName:
+            typeof req.body?.displayName === 'string'
+              ? req.body.displayName
+              : undefined,
+          department:
+            req.body?.department !== undefined
+              ? typeof req.body.department === 'string'
+                ? req.body.department
+                : ''
+              : undefined,
+          whatsappNumber:
+            req.body?.whatsappNumber !== undefined
+              ? typeof req.body.whatsappNumber === 'string'
+                ? req.body.whatsappNumber
+                : ''
+              : undefined,
+          contactEmail:
+            req.body?.contactEmail !== undefined
+              ? typeof req.body.contactEmail === 'string'
+                ? req.body.contactEmail
+                : ''
+              : undefined,
+          avatarUrl:
+            req.body?.avatarUrl !== undefined
+              ? (req.body.avatarUrl as string)
+              : undefined,
+        }
+      );
+      const resolvedUser = resolveSessionUser({
+        email: updatedRecord.email,
+        name: updatedRecord.displayName,
+        picture: updatedRecord.avatarUrl,
+        authType: updatedRecord.authType ?? authUser.authType,
+        username: updatedRecord.username,
+        exp: Date.now() + SESSION_TTL_MS,
+      });
+      autoSyncDashboardSheets();
+      res.json({ ok: true, user: resolvedUser });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memperbarui profil pengguna.',
+      });
+    }
+  });
+
+  app.post('/api/auth/password', requireRegisteredUser, async (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string'
+        ? req.body.currentPassword
+        : '';
+    const newPassword =
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({
+        error: 'Kata sandi saat ini dan kata sandi baru wajib diisi.',
+      });
+      return;
+    }
+    try {
+      await usersStore.changeSelfPassword(
+        {
+          authType: authUser.authType,
+          email: authUser.email,
+          username: authUser.username,
+        },
+        currentPassword,
+        newPassword
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : 'Gagal memperbarui kata sandi.',
+      });
+    }
+  });
+
+  const buildNotificationsResponseForUser = (authUser: ResolvedSessionUser) => {
+    const actorKey =
+      authUser.authType === 'staff' && authUser.username
+        ? `staff:${authUser.username}`
+        : `google:${authUser.email}`;
+    const canMeal =
+      authUser.permissions.includes('meal') ||
+      authUser.permissions.includes('meal-canteen') ||
+      authUser.permissions.includes('meal-hr');
+    const canMod =
+      authUser.isOwner ||
+      authUser.permissions.includes('mod') ||
+      authUser.permissions.includes('mod-settings');
+    const canTv =
+      authUser.isOwner ||
+      authUser.permissions.includes('dashboard-tv') ||
+      authUser.permissions.includes('users');
+
+    return buildUserNotifications({
+      actor: {
+        actorKey,
+        department: authUser.department,
+        isDepartmentAdmin: authUser.isDepartmentAdmin,
+        isOwner: authUser.isOwner,
+        permissions: authUser.permissions,
+      },
+      accessRequests: usersStore.listAccessRequests(),
+      foState: foStore.getRawState(),
+      mealSnapshot: canMeal
+        ? mealStore.getSnapshotForActor(
+            {
+              userKey: actorKey,
+              displayName: authUser.name,
+              department: authUser.department || '-',
+            },
+            {
+              isStaff: authUser.permissions.includes('meal'),
+              isCanteen: authUser.permissions.includes('meal-canteen'),
+              isHr: authUser.permissions.includes('meal-hr'),
+            }
+          )
+        : null,
+      modSnapshot: canMod
+        ? modStore.getSnapshot(
+            undefined,
+            authUser.isOwner || authUser.permissions.includes('mod-settings')
+          )
+        : null,
+      fleetSnapshot: canTv ? fleetStore.getSnapshot() : null,
+      readState: usersStore.getNotificationReadState(actorKey),
+    });
+  };
+
+  app.get('/api/notifications', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    res.json({ ok: true, ...buildNotificationsResponseForUser(authUser) });
+  });
+
+  app.post('/api/notifications/read', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const actorKey =
+      authUser.authType === 'staff' && authUser.username
+        ? `staff:${authUser.username}`
+        : `google:${authUser.email}`;
+    usersStore.markNotificationsRead(actorKey, {
+      id: typeof req.body?.id === 'string' ? req.body.id : undefined,
+      markAll: Boolean(req.body?.markAll),
+    });
+    res.json({ ok: true, ...buildNotificationsResponseForUser(authUser) });
   });
 
   // Users Management CRUD & Access Requests (protected by 'users' menu permission)
@@ -2866,6 +3050,12 @@ async function startServer() {
         if (target.verificationType === 'qr') {
           res.status(400).json({
             error: 'Sub-section ini menggunakan verifikasi scan QR Code.',
+          });
+          return;
+        }
+        if (target.verificationType === 'none') {
+          res.status(400).json({
+            error: 'Sub-section ini tidak memerlukan verifikasi kamera.',
           });
           return;
         }

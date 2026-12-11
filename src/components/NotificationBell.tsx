@@ -1,19 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  BellRing,
   CheckCheck,
   ClipboardCheck,
   ClipboardList,
   Loader2,
   Monitor,
   RefreshCw,
+  Smartphone,
   UserPlus,
   Utensils,
+  Volume2,
   Wrench,
 } from 'lucide-react';
 import {
   fetchUserNotifications,
+  fetchVapidPublicKey,
   markUserNotificationsRead,
+  registerPushSubscription,
+  sendTestPushNotification,
+  unregisterPushSubscription,
+  urlBase64ToUint8Array,
   type NotificationCategory,
   type NotificationSeverity,
   type NotificationTargetSubTab,
@@ -30,6 +38,75 @@ interface NotificationBellProps {
 }
 
 type FilterMode = 'all' | 'unread';
+
+function playNotificationChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as Window & { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+    const now = ctx.currentTime;
+    const notes = [880, 1174.66]; // A5 -> D6 chime
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.25);
+    });
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 900);
+  } catch {
+    // Browser autoplay or audio restriction
+  }
+}
+
+async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  const existing = await navigator.serviceWorker.getRegistration();
+  if (existing) return existing;
+
+  return new Promise<ServiceWorkerRegistration | null>((resolve) => {
+    const timer = window.setTimeout(() => resolve(null), 3500);
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        window.clearTimeout(timer);
+        resolve(reg);
+      })
+      .catch(() => {
+        window.clearTimeout(timer);
+        resolve(null);
+      });
+  });
+}
+
+function detectIosNonStandalone(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false;
+  }
+  const isIOS =
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!isIOS) return false;
+  const standalone =
+    window.matchMedia('(display-mode: standalone)').matches ||
+    Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+  return !standalone;
+}
 
 function formatNotificationTime(iso: string): string {
   const ms = Date.parse(iso);
@@ -117,6 +194,28 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const [busyMarkAll, setBusyMarkAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const hasLoadedOnceRef = useRef(false);
+  const prevUnreadRef = useRef(0);
+
+  // Mobile Push state
+  const isPushSupported =
+    typeof window !== 'undefined' &&
+    'Notification' in window &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window;
+  const iosNeedsInstall = useMemo(() => detectIosNonStandalone(), []);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission>(
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'default'
+  );
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushTesting, setPushTesting] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   const loadNotifications = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true);
@@ -124,6 +223,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       const data = await fetchUserNotifications();
       setItems(data.notifications);
       setUnreadCount(data.unreadCount);
+      if (hasLoadedOnceRef.current && data.unreadCount > prevUnreadRef.current) {
+        playNotificationChime();
+      }
+      prevUnreadRef.current = data.unreadCount;
+      hasLoadedOnceRef.current = true;
       setError(null);
     } catch (err) {
       if (showSpinner) {
@@ -136,11 +240,37 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     }
   }, []);
 
+  const syncPushStatus = useCallback(async () => {
+    if (!isPushSupported) return;
+    setPushPermission(Notification.permission);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) {
+        setPushSubscribed(false);
+        return;
+      }
+      const sub = await reg.pushManager.getSubscription();
+      if (sub && Notification.permission === 'granted') {
+        setPushSubscribed(true);
+        // Ensure active userKey stays linked on this browser endpoint
+        await registerPushSubscription(sub.toJSON()).catch(() => undefined);
+      } else {
+        setPushSubscribed(false);
+      }
+    } catch {
+      setPushSubscribed(false);
+    }
+  }, [isPushSupported]);
+
   useEffect(() => {
+    hasLoadedOnceRef.current = false;
+    prevUnreadRef.current = 0;
     setItems([]);
     setUnreadCount(0);
     setError(null);
+    setPushFeedback(null);
     void loadNotifications(false);
+    void syncPushStatus();
 
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -150,18 +280,35 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
     const handleFocus = () => {
       void loadNotifications(false);
+      if (isPushSupported) {
+        setPushPermission(Notification.permission);
+      }
     };
     window.addEventListener('focus', handleFocus);
+
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'ASTON_PUSH_RECEIVED') {
+        void loadNotifications(false);
+        playNotificationChime();
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
 
     return () => {
       window.clearInterval(interval);
       window.removeEventListener('focus', handleFocus);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
     };
-  }, [loadNotifications, userKey]);
+  }, [isPushSupported, loadNotifications, syncPushStatus, userKey]);
 
   useEffect(() => {
     if (!open) return;
     void loadNotifications(items.length === 0);
+    void syncPushStatus();
 
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
       if (
@@ -184,7 +331,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       document.removeEventListener('touchstart', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [items.length, loadNotifications, open]);
+  }, [items.length, loadNotifications, open, syncPushStatus]);
 
   const filteredItems = useMemo(() => {
     if (filterMode === 'unread') {
@@ -193,6 +340,113 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     return items;
   }, [filterMode, items]);
 
+  const handleEnableMobilePush = async () => {
+    if (!isPushSupported || pushBusy) return;
+    setPushBusy(true);
+    setPushFeedback(null);
+    try {
+      const perm = await Notification.requestPermission();
+      setPushPermission(perm);
+      if (perm !== 'granted') {
+        setPushSubscribed(false);
+        setPushFeedback({
+          type: 'err',
+          text:
+            perm === 'denied'
+              ? 'Izin notifikasi diblokir. Aktifkan di Pengaturan Situs browser HP.'
+              : 'Izin notifikasi belum disetujui.',
+        });
+        return;
+      }
+
+      const reg = await getActiveServiceWorkerRegistration();
+      if (!reg) {
+        throw new Error(
+          'Service worker belum aktif di halaman ini (pastikan akses via HTTPS produksi / muat ulang aplikasi).'
+        );
+      }
+
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        const vapidPublicKey = await fetchVapidPublicKey();
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+        });
+      }
+
+      await registerPushSubscription(sub.toJSON());
+      setPushSubscribed(true);
+      playNotificationChime();
+      setPushFeedback({
+        type: 'ok',
+        text: 'Notifikasi layar kunci & suara HP aktif di perangkat ini.',
+      });
+    } catch (err) {
+      setPushFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengaktifkan notifikasi HP.',
+      });
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisableMobilePush = async () => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setPushFeedback(null);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg ? await reg.pushManager.getSubscription() : null;
+      const endpoint = sub?.endpoint;
+      if (sub) {
+        await sub.unsubscribe().catch(() => undefined);
+      }
+      await unregisterPushSubscription(endpoint);
+      setPushSubscribed(false);
+      setPushFeedback({
+        type: 'ok',
+        text: 'Notifikasi HP untuk perangkat ini dimatikan.',
+      });
+    } catch (err) {
+      setPushFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mematikan notifikasi perangkat.',
+      });
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestMobilePush = async () => {
+    if (pushTesting || !pushSubscribed) return;
+    setPushTesting(true);
+    setPushFeedback(null);
+    try {
+      playNotificationChime();
+      await sendTestPushNotification();
+      setPushFeedback({
+        type: 'ok',
+        text: 'Tes notifikasi dikirim ke HP. Periksa panel notifikasi perangkat Anda.',
+      });
+    } catch (err) {
+      setPushFeedback({
+        type: 'err',
+        text:
+          err instanceof Error ? err.message : 'Gagal mengirim tes notifikasi.',
+      });
+    } finally {
+      setPushTesting(false);
+    }
+  };
+
   const handleMarkAllRead = async () => {
     if (unreadCount === 0 || busyMarkAll) return;
     setBusyMarkAll(true);
@@ -200,6 +454,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       const updated = await markUserNotificationsRead({ markAll: true });
       setItems(updated.notifications);
       setUnreadCount(updated.unreadCount);
+      prevUnreadRef.current = updated.unreadCount;
     } catch {
       // Keep UI responsive
     } finally {
@@ -218,6 +473,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         .then((res) => {
           setItems(res.notifications);
           setUnreadCount(res.unreadCount);
+          prevUnreadRef.current = res.unreadCount;
         })
         .catch(() => undefined);
     }
@@ -291,6 +547,95 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                 />
               </button>
             </div>
+          </div>
+
+          {/* Mobile Push Bar */}
+          <div className="px-4 py-2.5 border-b border-[#1E3A63] bg-[#0B1B36]/80 space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 flex items-center gap-2">
+                <span
+                  className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${
+                    pushSubscribed
+                      ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                      : 'bg-[#132B52] border-[#254578] text-[#E7C675]'
+                  }`}
+                >
+                  {pushSubscribed ? (
+                    <BellRing className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold text-white truncate">
+                    Notifikasi Layar Kunci HP
+                  </p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {iosNeedsInstall
+                      ? 'iPhone: buka di Safari → Add to Home Screen'
+                      : !isPushSupported
+                        ? 'Browser ini belum mendukung push'
+                        : pushSubscribed
+                          ? 'Aktif · Muncul & berbunyi saat terkunci'
+                          : pushPermission === 'denied'
+                            ? 'Diblokir di pengaturan browser HP'
+                            : 'Ketuk aktifkan agar masuk walau HP terkunci'}
+                  </p>
+                </div>
+              </div>
+
+              {isPushSupported && !iosNeedsInstall && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {pushSubscribed ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleTestMobilePush()}
+                        disabled={pushTesting || pushBusy}
+                        className="inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-lg border border-[#254578] bg-[#132B52] text-[11px] font-semibold text-[#E7C675] hover:bg-[#193768] disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        {pushTesting ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Volume2 className="w-3 h-3" />
+                        )}
+                        <span>Tes HP</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDisableMobilePush()}
+                        disabled={pushBusy || pushTesting}
+                        className="inline-flex items-center min-h-[28px] px-2 rounded-lg border border-red-400/30 bg-red-500/10 text-[11px] font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        Matikan
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleEnableMobilePush()}
+                      disabled={pushBusy}
+                      className="inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-lg bg-[#D4A853] text-[#081428] text-[11px] font-bold hover:bg-[#E7C675] disabled:opacity-50 transition-colors whitespace-nowrap"
+                    >
+                      {pushBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                      <span>Aktifkan</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {pushFeedback && (
+              <p
+                className={`text-[10px] leading-snug ${
+                  pushFeedback.type === 'ok'
+                    ? 'text-emerald-300'
+                    : 'text-amber-300'
+                }`}
+              >
+                {pushFeedback.text}
+              </p>
+            )}
           </div>
 
           {/* Filter Tabs */}

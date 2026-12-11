@@ -408,6 +408,55 @@ function AdminApp() {
     [visibleNavTabs]
   );
 
+  useEffect(() => {
+    const allowedTabs = new Set<NotificationTargetTab>([
+      'dashboard',
+      'fo',
+      'workorder',
+      'meal',
+      'mod',
+      'it',
+    ]);
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab') as NotificationTargetTab | null;
+    const subParam = params.get('sub') as NotificationTargetSubTab | null;
+    if (
+      tabParam &&
+      allowedTabs.has(tabParam) &&
+      visibleNavTabs.some((t) => t.id === tabParam)
+    ) {
+      handleNotificationNavigate(tabParam, subParam || undefined);
+      params.delete('tab');
+      params.delete('sub');
+      const nextSearch = params.toString();
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`
+      );
+    }
+  }, [handleNotificationNavigate, visibleNavTabs]);
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | {
+            type?: string;
+            targetTab?: NotificationTargetTab;
+            targetSubTab?: NotificationTargetSubTab;
+          }
+        | undefined;
+      if (data?.type === 'ASTON_OPEN_NOTIFICATION' && data.targetTab) {
+        handleNotificationNavigate(data.targetTab, data.targetSubTab);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [handleNotificationNavigate]);
+
   const {
     current: pmsCurrent,
     isChecking: pmsChecking,

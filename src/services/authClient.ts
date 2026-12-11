@@ -684,3 +684,71 @@ export async function markUserNotificationsRead(opts: {
   };
 }
 
+export function urlBase64ToUint8Array(
+  base64String: string
+): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export async function fetchVapidPublicKey(): Promise<string> {
+  const res = await authFetch('/api/push/public-key', { cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok || typeof data.publicKey !== 'string' || !data.publicKey) {
+    throw new Error(data.error || 'Gagal mengambil kunci push server.');
+  }
+  return data.publicKey;
+}
+
+export async function registerPushSubscription(
+  subscription: PushSubscriptionJSON
+): Promise<void> {
+  const res = await authFetch('/api/push/subscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ subscription }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mendaftarkan perangkat notifikasi HP.');
+  }
+}
+
+export async function unregisterPushSubscription(
+  endpoint?: string
+): Promise<void> {
+  const res = await authFetch('/api/push/unsubscribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ endpoint }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memutus notifikasi perangkat.');
+  }
+}
+
+export async function sendTestPushNotification(): Promise<{
+  sentCount: number;
+  failedCount: number;
+}> {
+  const res = await authFetch('/api/push/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mengirim tes notifikasi HP.');
+  }
+  return {
+    sentCount: typeof data.sentCount === 'number' ? data.sentCount : 0,
+    failedCount: typeof data.failedCount === 'number' ? data.failedCount : 0,
+  };
+}

@@ -25,6 +25,8 @@ export const MealQrScanner: React.FC<MealQrScannerProps> = ({
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const scanLockRef = useRef(false);
   const lastDecodedRef = useRef<{ text: string; at: number } | null>(null);
+  const mountedRef = useRef(true);
+  const startSeqRef = useRef(0);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraBusy, setCameraBusy] = useState(false);
@@ -51,7 +53,7 @@ export const MealQrScanner: React.FC<MealQrScannerProps> = ({
       try {
         await onDetected(clean);
       } finally {
-        setTimeout(() => {
+        window.setTimeout(() => {
           scanLockRef.current = false;
         }, 1800);
       }
@@ -61,41 +63,70 @@ export const MealQrScanner: React.FC<MealQrScannerProps> = ({
 
   const stopCamera = useCallback(async () => {
     const inst = scannerRef.current;
-    if (!inst) {
-      setCameraActive(false);
-      return;
-    }
-    try {
-      if (inst.isScanning) {
-        await inst.stop();
+    scannerRef.current = null;
+    if (inst) {
+      try {
+        if (inst.isScanning) {
+          await inst.stop();
+        }
+      } catch {
+        // Ignore stop errors on already-stopped scanner
       }
-      await inst.clear();
-    } catch {
-      // Ignore cleanup errors on already-stopped scanner
-    } finally {
-      scannerRef.current = null;
+      try {
+        if (document.getElementById(regionId)) {
+          inst.clear();
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    if (mountedRef.current) {
       setCameraActive(false);
     }
-  }, []);
+  }, [regionId]);
 
   const startCamera = useCallback(async () => {
     if (disabled || cameraBusy) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(
+        'Browser ini tidak mendukung akses kamera langsung. Gunakan Input Kode atau buka lewat HTTPS.'
+      );
+      return;
+    }
+
+    const seq = ++startSeqRef.current;
     setCameraError(null);
     setCameraBusy(true);
+
     try {
       await stopCamera();
+      if (!mountedRef.current || startSeqRef.current !== seq) return;
+      if (!document.getElementById(regionId)) {
+        throw new Error('Area kamera belum siap.');
+      }
+
       const inst = new Html5Qrcode(regionId, { verbose: false });
       scannerRef.current = inst;
       const scanConfig = {
         fps: 10,
-        qrbox: { width: 240, height: 240 },
-        aspectRatio: 1.0,
+        qrbox: { width: 220, height: 220 },
       };
       const onScanSuccess = (decodedText: string) => {
         void handleDecodedValue(decodedText);
       };
       const onScanFailure = () => {
         // Ignore per-frame decode misses
+      };
+
+      const isPermissionError = (err: unknown) => {
+        const name = err instanceof Error ? err.name.toLowerCase() : '';
+        const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+        return (
+          name.includes('notallowed') ||
+          msg.includes('permission') ||
+          msg.includes('notallowed') ||
+          msg.includes('denied')
+        );
       };
 
       try {
@@ -106,42 +137,80 @@ export const MealQrScanner: React.FC<MealQrScannerProps> = ({
           onScanFailure
         );
       } catch (frontErr) {
-        const frontMsg =
-          frontErr instanceof Error ? frontErr.message.toLowerCase() : '';
-        if (
-          frontMsg.includes('permission') ||
-          frontMsg.includes('notallowed')
-        ) {
+        if (isPermissionError(frontErr)) {
           throw frontErr;
         }
-        await inst.start(
-          { facingMode: 'environment' },
-          scanConfig,
-          onScanSuccess,
-          onScanFailure
-        );
+        try {
+          await inst.start(
+            { facingMode: 'environment' },
+            scanConfig,
+            onScanSuccess,
+            onScanFailure
+          );
+        } catch (rearErr) {
+          if (isPermissionError(rearErr)) {
+            throw rearErr;
+          }
+          const cameras = await Html5Qrcode.getCameras().catch(() => []);
+          if (!cameras || cameras.length === 0) {
+            throw rearErr;
+          }
+          const preferred =
+            cameras.find((cam) => /front|user|selfie|facetime/i.test(cam.label)) ||
+            cameras[0];
+          await inst.start(preferred.id, scanConfig, onScanSuccess, onScanFailure);
+        }
+      }
+
+      if (!mountedRef.current || startSeqRef.current !== seq) {
+        await stopCamera();
+        return;
       }
       setCameraActive(true);
     } catch (err) {
       await stopCamera();
-      const msg = err instanceof Error ? err.message : String(err);
-      setCameraError(
-        msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('notallowed')
-          ? 'Izin kamera ditolak. Izinkan akses kamera di browser atau gunakan Input Kode.'
-          : 'Kamera tidak tersedia pada perangkat ini. Silakan gunakan Input Kode.'
-      );
+      if (!mountedRef.current || startSeqRef.current !== seq) return;
+      const name = err instanceof Error ? err.name.toLowerCase() : '';
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      if (
+        name.includes('notallowed') ||
+        msg.includes('permission') ||
+        msg.includes('notallowed') ||
+        msg.includes('denied')
+      ) {
+        setCameraError(
+          'Izin kamera ditolak. Izinkan akses kamera di browser atau gunakan Input Kode.'
+        );
+      } else if (name.includes('notreadable') || msg.includes('in use')) {
+        setCameraError(
+          'Kamera sedang dipakai aplikasi atau tab lain. Tutup aplikasi lain lalu coba lagi.'
+        );
+      } else {
+        setCameraError(
+          'Kamera tidak dapat dibuka pada perangkat ini. Silakan gunakan Input Kode.'
+        );
+      }
     } finally {
-      setCameraBusy(false);
+      if (mountedRef.current && startSeqRef.current === seq) {
+        setCameraBusy(false);
+      }
     }
   }, [cameraBusy, disabled, handleDecodedValue, regionId, stopCamera]);
 
   useEffect(() => {
-    if (disabled) {
-      void stopCamera();
-    }
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      startSeqRef.current += 1;
       void stopCamera();
     };
+  }, [stopCamera]);
+
+  useEffect(() => {
+    if (disabled) {
+      startSeqRef.current += 1;
+      void stopCamera();
+    }
   }, [disabled, stopCamera]);
 
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -154,14 +223,10 @@ export const MealQrScanner: React.FC<MealQrScannerProps> = ({
   return (
     <div className="space-y-4">
       <div className="rounded-xl border border-[#254578] bg-[#071122] p-4 flex flex-col items-center justify-center gap-3">
-        <div
-          id={regionId}
-          className={`w-full max-w-[320px] min-h-[240px] rounded-xl overflow-hidden bg-[#0B1B36] border border-[#1E3A63] flex items-center justify-center ${
-            cameraActive ? '' : 'p-6'
-          }`}
-        >
+        <div className="relative w-full max-w-[320px] min-h-[240px] rounded-xl overflow-hidden bg-[#0B1B36] border border-[#1E3A63] flex items-center justify-center">
+          <div id={regionId} className="w-full min-h-[240px]" />
           {!cameraActive && (
-            <div className="text-center space-y-2.5">
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-2.5 bg-[#0B1B36]">
               <QrCode className="w-12 h-12 text-[#E7C675] mx-auto" aria-hidden="true" />
               <p className="text-xs sm:text-sm font-medium text-slate-200">
                 Aktifkan kamera depan lalu arahkan ke QR Code kantin

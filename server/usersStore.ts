@@ -10,6 +10,14 @@ import {
   type SheetsSyncStoredConfig,
 } from './appsScriptSync.ts';
 import { hashPasswordPbkdf2, verifyPasswordPbkdf2 } from './passwordHash.ts';
+import {
+  generateVapidKeyPair,
+  isValidStoredVapidKeys,
+  selectMatchingPushSubscriptions,
+  validatePushSubscriptionInput,
+  type PushSubscriptionRecord,
+  type VapidKeyPairStored,
+} from './webPush.ts';
 import type { SignageEvent, SignageScreen } from '../src/types';
 
 export type MenuPermissionKey =
@@ -114,6 +122,8 @@ interface UsersDatabase {
   accessRequests: AccessRequestRecord[];
   sheetsSync?: SheetsSyncStoredConfig;
   notificationReads?: Record<string, UserNotificationReadEntry>;
+  vapidKeys?: VapidKeyPairStored;
+  pushSubscriptions?: PushSubscriptionRecord[];
 }
 
 export interface DashboardSyncSnapshotProvider {
@@ -444,6 +454,22 @@ function loadDatabase(): UsersDatabase {
         parsed.notificationReads && typeof parsed.notificationReads === 'object'
           ? parsed.notificationReads
           : {},
+      vapidKeys: isValidStoredVapidKeys(parsed.vapidKeys)
+        ? parsed.vapidKeys
+        : undefined,
+      pushSubscriptions: Array.isArray(parsed.pushSubscriptions)
+        ? parsed.pushSubscriptions.filter(
+            (s): s is PushSubscriptionRecord =>
+              Boolean(
+                s &&
+                  typeof s.actorKey === 'string' &&
+                  typeof s.endpoint === 'string' &&
+                  s.keys &&
+                  typeof s.keys.p256dh === 'string' &&
+                  typeof s.keys.auth === 'string'
+              )
+          )
+        : [],
     };
     return ensureOwnerInvariant(db);
   } catch {
@@ -1419,6 +1445,117 @@ export const usersStore = {
     db.notificationReads[actorKey] = nextEntry;
     saveDatabase(db);
     return nextEntry;
+  },
+
+  async getOrCreateVapidKeys(): Promise<VapidKeyPairStored> {
+    const db = loadDatabase();
+    if (isValidStoredVapidKeys(db.vapidKeys)) {
+      return db.vapidKeys;
+    }
+    const keys = await generateVapidKeyPair();
+    const latestDb = loadDatabase();
+    if (isValidStoredVapidKeys(latestDb.vapidKeys)) {
+      return latestDb.vapidKeys;
+    }
+    latestDb.vapidKeys = keys;
+    saveDatabase(latestDb);
+    return keys;
+  },
+
+  upsertPushSubscription(
+    actorKey: string,
+    subInput: unknown,
+    userAgent?: string
+  ): PushSubscriptionRecord {
+    const check = validatePushSubscriptionInput(subInput);
+    if (!check.valid || !check.endpoint || !check.keys) {
+      throw new Error(check.error || 'Data langganan push tidak valid.');
+    }
+    const normalizedActorKey = actorKey.trim().toLowerCase();
+    const db = loadDatabase();
+    const existing = Array.isArray(db.pushSubscriptions)
+      ? [...db.pushSubscriptions]
+      : [];
+    const now = new Date().toISOString();
+    const matchIdx = existing.findIndex(
+      (s) => s.endpoint === check.endpoint && s.actorKey === normalizedActorKey
+    );
+    // Also remove stale bindings for the exact same browser endpoint from another user logged in earlier on this browser
+    const cleaned = existing.filter(
+      (s) =>
+        s.endpoint !== check.endpoint || s.actorKey === normalizedActorKey
+    );
+    const prev = matchIdx >= 0 ? existing[matchIdx] : null;
+    const record: PushSubscriptionRecord = {
+      id: prev?.id || `push-${crypto.randomUUID().slice(0, 12)}`,
+      actorKey: normalizedActorKey,
+      endpoint: check.endpoint,
+      keys: check.keys,
+      ...(userAgent ? { userAgent: userAgent.slice(0, 220) } : prev?.userAgent ? { userAgent: prev.userAgent } : {}),
+      createdAt: prev?.createdAt || now,
+      updatedAt: now,
+    };
+    const withoutSelf = cleaned.filter(
+      (s) => !(s.endpoint === check.endpoint && s.actorKey === normalizedActorKey)
+    );
+    const actorSubs = withoutSelf.filter((s) => s.actorKey === normalizedActorKey);
+    const otherSubs = withoutSelf.filter((s) => s.actorKey !== normalizedActorKey);
+    const cappedActorSubs = [record, ...actorSubs].slice(0, 8);
+    db.pushSubscriptions = [...cappedActorSubs, ...otherSubs].slice(0, 400);
+    saveDatabase(db);
+    return record;
+  },
+
+  removePushSubscription(actorKey: string, endpoint?: string): number {
+    const normalizedActorKey = actorKey.trim().toLowerCase();
+    const db = loadDatabase();
+    const existing = Array.isArray(db.pushSubscriptions) ? db.pushSubscriptions : [];
+    const next = existing.filter((s) => {
+      if (s.actorKey !== normalizedActorKey) return true;
+      if (!endpoint) return false;
+      return s.endpoint !== endpoint.trim();
+    });
+    const removed = existing.length - next.length;
+    if (removed > 0) {
+      db.pushSubscriptions = next;
+      saveDatabase(db);
+    }
+    return removed;
+  },
+
+  listPushSubscriptionsForActor(actorKey: string): PushSubscriptionRecord[] {
+    const normalizedActorKey = actorKey.trim().toLowerCase();
+    const db = loadDatabase();
+    return (db.pushSubscriptions ?? []).filter(
+      (s) => s.actorKey === normalizedActorKey
+    );
+  },
+
+  listPushSubscriptionsForUsers(
+    predicate: (user: UserAccessRecord, actorKey: string) => boolean,
+    excludeActorKey?: string
+  ): PushSubscriptionRecord[] {
+    const db = loadDatabase();
+    return selectMatchingPushSubscriptions(
+      db.users,
+      db.pushSubscriptions ?? [],
+      predicate,
+      excludeActorKey
+    );
+  },
+
+  prunePushSubscriptionsByEndpoints(endpoints: string[]): number {
+    if (!endpoints.length) return 0;
+    const staleSet = new Set(endpoints.map((e) => e.trim()));
+    const db = loadDatabase();
+    const existing = Array.isArray(db.pushSubscriptions) ? db.pushSubscriptions : [];
+    const next = existing.filter((s) => !staleSet.has(s.endpoint));
+    const removed = existing.length - next.length;
+    if (removed > 0) {
+      db.pushSubscriptions = next;
+      saveDatabase(db);
+    }
+    return removed;
   },
 
   deleteUser(id: string): boolean {

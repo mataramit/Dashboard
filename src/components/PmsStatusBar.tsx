@@ -55,7 +55,7 @@ export const PmsStatusBar: React.FC<PmsStatusBarProps> = ({
         disabled={isChecking}
         aria-label={t.ariaLabel}
         title={`${t.ariaLabel} (${current?.host || 'apse1.pms.sentec.io'})`}
-        className="inline-flex items-center justify-center min-h-[36px] sm:min-h-[40px] min-w-[36px] sm:min-w-[40px] px-2 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-70 transition-colors shrink-0 cursor-pointer"
+        className="inline-flex items-center justify-center min-h-[34px] sm:min-h-[40px] min-w-[34px] sm:min-w-[40px] px-1.5 sm:px-2 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-70 transition-colors shrink-0 cursor-pointer"
       >
         <SignalBars
           status={current ? current.status : 'checking'}

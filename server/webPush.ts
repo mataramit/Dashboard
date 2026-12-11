@@ -504,7 +504,16 @@ export async function sendWebPushNotification(params: {
     }
 
     const errText = await res.text().catch(() => '');
-    const expired = res.status === 404 || res.status === 410;
+    const lowerErr = errText.toLowerCase();
+    const expired =
+      res.status === 404 ||
+      res.status === 410 ||
+      ((res.status === 400 || res.status === 401 || res.status === 403) &&
+        (lowerErr.includes('vapid') ||
+          lowerErr.includes('notregistered') ||
+          lowerErr.includes('invalidsubscription') ||
+          lowerErr.includes('baddevicetoken') ||
+          lowerErr.includes('unregistered')));
     return {
       endpoint: subscription.endpoint,
       ok: false,
@@ -578,6 +587,81 @@ export interface PushTargetUserLike {
   isActive: boolean;
   isOwner: boolean;
   permissions: string[];
+}
+
+export function normalizeDepartmentAlias(raw?: string): string {
+  const clean = (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  if (clean === 'fo' || clean === 'front office' || clean === 'frontoffice') {
+    return 'front office';
+  }
+  if (clean === 'hk' || clean === 'housekeeping' || clean === 'house keeping') {
+    return 'housekeeping';
+  }
+  if (clean === 'eng' || clean === 'engineering' || clean === 'maintenance') {
+    return 'engineering';
+  }
+  if (
+    clean === 'it' ||
+    clean === 'information technology' ||
+    clean === 'edp'
+  ) {
+    return 'it';
+  }
+  if (
+    clean === 'hr' ||
+    clean === 'hrd' ||
+    clean === 'human resources' ||
+    clean === 'human resource'
+  ) {
+    return 'hr';
+  }
+  if (
+    clean === 'fbs' ||
+    clean === 'f and b service' ||
+    clean === 'fb service' ||
+    clean === 'food and beverage service'
+  ) {
+    return 'f and b service';
+  }
+  if (
+    clean === 'fbp' ||
+    clean === 'f and b product' ||
+    clean === 'fb product' ||
+    clean === 'kitchen' ||
+    clean === 'culinary'
+  ) {
+    return 'f and b product';
+  }
+  if (clean === 'f and b' || clean === 'fb') {
+    return 'f and b';
+  }
+  if (clean === 'sales' || clean === 'sales and marketing' || clean === 'marketing') {
+    return 'sales and marketing';
+  }
+  if (clean === 'acc' || clean === 'accounting' || clean === 'finance') {
+    return 'accounting';
+  }
+  if (clean === 'sec' || clean === 'security') {
+    return 'security';
+  }
+  return clean;
+}
+
+export function doesDepartmentMatch(a?: string, b?: string): boolean {
+  const na = normalizeDepartmentAlias(a);
+  const nb = normalizeDepartmentAlias(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if ((na === 'f and b' && nb.startsWith('f and b')) || (nb === 'f and b' && na.startsWith('f and b'))) {
+    return true;
+  }
+  return false;
 }
 
 export function getPushActorKey(user: {

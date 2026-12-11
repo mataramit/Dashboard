@@ -698,6 +698,18 @@ export function urlBase64ToUint8Array(
   return outputArray;
 }
 
+export function uint8ArrayToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window
+    .btoa(binary)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
 export async function fetchVapidPublicKey(): Promise<string> {
   const res = await authFetch('/api/push/public-key', { cache: 'no-store' });
   const data = await res.json();
@@ -705,6 +717,26 @@ export async function fetchVapidPublicKey(): Promise<string> {
     throw new Error(data.error || 'Gagal mengambil kunci push server.');
   }
   return data.publicKey;
+}
+
+export async function verifyPushEndpoint(endpoint: string): Promise<{
+  registered: boolean;
+  vapidPublicKey: string;
+}> {
+  const res = await authFetch('/api/push/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ endpoint }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memverifikasi status notifikasi HP.');
+  }
+  return {
+    registered: Boolean(data.registered),
+    vapidPublicKey:
+      typeof data.vapidPublicKey === 'string' ? data.vapidPublicKey : '',
+  };
 }
 
 export async function registerPushSubscription(

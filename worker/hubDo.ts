@@ -76,6 +76,7 @@ import {
   type UserNotificationReadState,
 } from '../server/notificationsBuilder';
 import {
+  doesDepartmentMatch,
   generateVapidKeyPair,
   getPushActorKey,
   isValidStoredVapidKeys,
@@ -85,6 +86,7 @@ import {
   type PushSubscriptionRecord,
   type VapidKeyPairStored,
   type WebPushMessagePayload,
+  type WebPushSendResult,
 } from '../server/webPush';
 import type {
   Env,
@@ -659,10 +661,7 @@ export class AstonHubDO implements DurableObject {
             }
             this.ctx.waitUntil(
               this.dispatchPushToUsers(
-                (u) =>
-                  u.isOwner ||
-                  u.permissions.includes('dashboard-tv') ||
-                  u.permissions.includes('users'),
+                (u) => u.isOwner || u.permissions.includes('dashboard-tv'),
                 {
                   id: `tv-alert:${alt.id}`,
                   category: 'tv_alert',
@@ -2174,9 +2173,7 @@ export class AstonHubDO implements DurableObject {
       authUser.permissions.includes('mod') ||
       authUser.permissions.includes('mod-settings');
     const canTv =
-      authUser.isOwner ||
-      authUser.permissions.includes('dashboard-tv') ||
-      authUser.permissions.includes('users');
+      authUser.isOwner || authUser.permissions.includes('dashboard-tv');
 
     return buildUserNotifications({
       actor: {
@@ -2296,8 +2293,14 @@ export class AstonHubDO implements DurableObject {
   private async dispatchPushToSubscriptions(
     subscriptions: PushSubscriptionRecord[],
     payload: WebPushMessagePayload
-  ): Promise<{ sentCount: number; failedCount: number }> {
-    if (!subscriptions.length) return { sentCount: 0, failedCount: 0 };
+  ): Promise<{
+    sentCount: number;
+    failedCount: number;
+    results: WebPushSendResult[];
+  }> {
+    if (!subscriptions.length) {
+      return { sentCount: 0, failedCount: 0, results: [] };
+    }
     const vapidKeys = await this.getOrCreateVapidKeys();
     const result = await sendWebPushBroadcast({
       vapidKeys,
@@ -2307,7 +2310,11 @@ export class AstonHubDO implements DurableObject {
     if (result.expiredEndpoints.length > 0) {
       this.prunePushSubscriptionsByEndpoints(result.expiredEndpoints);
     }
-    return { sentCount: result.sentCount, failedCount: result.failedCount };
+    return {
+      sentCount: result.sentCount,
+      failedCount: result.failedCount,
+      results: result.results,
+    };
   }
 
   private async dispatchPushToUsers(
@@ -4214,6 +4221,30 @@ export class AstonHubDO implements DurableObject {
       return jsonResponse({ ok: true, removed });
     }
 
+    if (pathname === '/api/push/verify' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actorKey = getPushActorKey(authUser);
+      const body = (await request.json().catch(() => ({}))) as {
+        endpoint?: string;
+      };
+      const endpoint =
+        typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+      const keys = await this.getOrCreateVapidKeys();
+      const registered = Boolean(
+        endpoint &&
+          (this.usersDb.pushSubscriptions ?? []).some(
+            (s) => s.actorKey === actorKey && s.endpoint === endpoint
+          )
+      );
+      return jsonResponse({
+        ok: true,
+        registered,
+        vapidPublicKey: keys.publicKey,
+      });
+    }
+
     if (pathname === '/api/push/test' && method === 'POST') {
       const { user: authUser, errorResponse } =
         await this.requireRegisteredUser(request);
@@ -4226,7 +4257,7 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse(
           {
             error:
-              'Perangkat ini belum terdaftar untuk notifikasi HP. Ketuk "Aktifkan Notifikasi HP" terlebih dahulu.',
+              'Perangkat ini belum terdaftar untuk notifikasi HP. Ketuk "Aktifkan" terlebih dahulu.',
           },
           400
         );
@@ -4241,15 +4272,21 @@ export class AstonHubDO implements DurableObject {
         targetTab: 'dashboard',
       });
       if (result.sentCount === 0) {
+        const firstErr = result.results.find((r) => !r.ok)?.error;
         return jsonResponse(
           {
-            error:
-              'Gagal mengirim tes ke layanan push perangkat. Nonaktifkan lalu aktifkan ulang notifikasi HP.',
+            error: firstErr
+              ? `Layanan push menolak pengiriman (${firstErr}). Ketuk Matikan lalu Aktifkan ulang.`
+              : 'Gagal mengirim tes ke layanan push perangkat. Nonaktifkan lalu aktifkan ulang notifikasi HP.',
           },
           502
         );
       }
-      return jsonResponse({ ok: true, ...result });
+      return jsonResponse({
+        ok: true,
+        sentCount: result.sentCount,
+        failedCount: result.failedCount,
+      });
     }
 
     // Users CRUD
@@ -4818,6 +4855,30 @@ export class AstonHubDO implements DurableObject {
           return jsonResponse({ error: 'Offer Handle tidak ditemukan.' }, 404);
         }
         this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
+        const offerActor = this.toFoActor(authUser);
+        if (updated.status === 'done' || updated.status === 'in_progress') {
+          this.ctx.waitUntil(
+            this.dispatchPushToUsers(
+              (u) =>
+                u.permissions.includes('fo') ||
+                u.permissions.includes('fo-offer-handle'),
+              {
+                id: `offer:${updated.id}:${updated.status}:${updated.updatedAt}`,
+                category: 'fo_offer',
+                severity: updated.status === 'done' ? 'info' : 'warning',
+                title:
+                  updated.status === 'done'
+                    ? `Offer Handle Selesai: Kamar ${updated.roomNumber || '-'}`
+                    : `Offer Handle Diproses: Kamar ${updated.roomNumber || '-'}`,
+                body: `${updated.guestName ? `${updated.guestName} · ` : ''}${updated.detail.slice(0, 90)} (${offerActor.name})`,
+                tag: `fo-offer-${updated.id}`,
+                targetTab: 'fo',
+                targetSubTab: 'offer-handle',
+              },
+              offerActor.key
+            )
+          );
+        }
         return jsonResponse({
           ok: true,
           offer: updated,
@@ -5157,17 +5218,14 @@ export class AstonHubDO implements DurableObject {
             actor
           ) ?? created;
         this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
-        const woTargetDept = workOrder.department.trim().toLowerCase();
         const woRoomLabel = workOrder.roomNumber
           ? ` · Area ${workOrder.roomNumber}`
           : '';
         this.ctx.waitUntil(
           this.dispatchPushToUsers(
             (u) =>
-              u.isOwner ||
-              u.permissions.includes('users') ||
-              (u.permissions.includes('workorder') &&
-                (u.department || '').trim().toLowerCase() === woTargetDept),
+              u.permissions.includes('workorder') &&
+              (u.isOwner || doesDepartmentMatch(u.department, workOrder.department)),
             {
               id: `wo:${workOrder.id}:${workOrder.status}:${workOrder.updatedAt}`,
               category: 'work_order',
@@ -5238,7 +5296,9 @@ export class AstonHubDO implements DurableObject {
         ) {
           this.ctx.waitUntil(
             this.dispatchPushToUsers(
-              (_u, key) => key === updated.createdByKey,
+              (u, key) =>
+                key === updated.createdByKey &&
+                u.permissions.includes('workorder'),
               {
                 id: `wo-mine:${updated.id}:${updated.status}:${updated.updatedAt}`,
                 category: 'work_order',

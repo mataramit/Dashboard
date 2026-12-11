@@ -1,6 +1,7 @@
 import { isOfferOverdueOrNewCycle, type FoDatabaseState } from './foStore.ts';
 import type { MealRoleSnapshot } from './mealStore.ts';
 import type { ModSnapshot } from './modStore.ts';
+import { doesDepartmentMatch } from './webPush.ts';
 import type { FleetSnapshot } from '../src/types/fleet.ts';
 
 export type NotificationCategory =
@@ -64,10 +65,6 @@ export interface NotificationAccessRequestLite {
   createdAt: string;
 }
 
-function normDept(raw?: string): string {
-  return (raw || '').trim().toLowerCase();
-}
-
 export function buildUserNotifications(params: {
   actor: NotificationActorContext;
   accessRequests: NotificationAccessRequestLite[];
@@ -91,7 +88,6 @@ export function buildUserNotifications(params: {
   } = params;
 
   const perms = new Set(actor.permissions);
-  const myDept = normDept(actor.department);
   const canUsers = Boolean(actor.isOwner || perms.has('users'));
   const canWorkOrder = Boolean(perms.has('workorder'));
   const canOfferHandle = Boolean(perms.has('fo') || perms.has('fo-offer-handle'));
@@ -99,7 +95,7 @@ export function buildUserNotifications(params: {
   const canMealHr = Boolean(perms.has('meal-hr'));
   const canMod = Boolean(perms.has('mod'));
   const canModSettings = Boolean(actor.isOwner || perms.has('mod-settings'));
-  const canDashboardTv = Boolean(actor.isOwner || perms.has('dashboard-tv') || perms.has('users'));
+  const canDashboardTv = Boolean(actor.isOwner || perms.has('dashboard-tv'));
 
   const readIdSet = new Set(readState?.readIds ?? []);
   const readAllBeforeMs = readState?.readAllBefore
@@ -129,17 +125,16 @@ export function buildUserNotifications(params: {
     }
   }
 
-  // 2. Work Orders -> Target Department members/admins + Creator status updates
-  if (canWorkOrder || canUsers) {
+  // 2. Work Orders -> Strictly users with 'workorder' permission (matching dept or owner pending, plus creator updates)
+  if (canWorkOrder) {
     for (const wo of foState.workOrders.slice(0, 120)) {
-      const targetDept = normDept(wo.department);
-      const isForMyDept = Boolean(myDept && targetDept && myDept === targetDept);
+      const isForMyDept = doesDepartmentMatch(actor.department, wo.department);
       const isCreator = wo.createdByKey === actor.actorKey;
 
-      // Incoming / active work orders for my department (or urgent/pending for owner/admin)
+      // Incoming / active work orders for my department (or pending for owner)
       if (
         wo.status !== 'done' &&
-        (isForMyDept || ((actor.isOwner || canUsers) && wo.status === 'pending'))
+        (isForMyDept || (actor.isOwner && wo.status === 'pending'))
       ) {
         const roomLabel = wo.roomNumber ? ` · Kamar/Area ${wo.roomNumber}` : '';
         items.push({
@@ -183,7 +178,7 @@ export function buildUserNotifications(params: {
       if (offer.status === 'done') continue;
       const overdue = isOfferOverdueOrNewCycle(offer);
       const userAcked = offer.acks.some((a) => a.userKey === actor.actorKey);
-      const deptMatch = Boolean(myDept && normDept(offer.department) === myDept);
+      const deptMatch = doesDepartmentMatch(actor.department, offer.department);
       if (!overdue && userAcked && !deptMatch) continue;
       items.push({
         id: `offer:${offer.id}:${offer.status}:${overdue ? 'overdue' : 'open'}:${offer.updatedAt}`,

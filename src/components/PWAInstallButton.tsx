@@ -25,7 +25,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         type="button"
         onClick={install}
         aria-label={labels.installApp}
-        className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4A853] px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-[#081428] hover:bg-[#E2BA6A] transition-colors whitespace-nowrap shrink-0 min-h-[36px] sm:min-h-[40px]"
+        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4A853] px-1.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-[#081428] hover:bg-[#E2BA6A] transition-colors whitespace-nowrap shrink-0 min-h-[34px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px]"
       >
         <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
         <span className="hidden sm:inline">{labels.installApp}</span>
@@ -150,7 +150,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         type="button"
         onClick={() => setShowGuide(true)}
         aria-label={isIOS ? labels.installIphone : labels.installPhone}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-[#254578] bg-[#132B52] px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-medium text-slate-100 hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0 min-h-[36px] sm:min-h-[40px]"
+        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#254578] bg-[#132B52] px-1.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-medium text-slate-100 hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0 min-h-[34px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px]"
       >
         <Smartphone className="w-4 h-4 text-[#E7C675] shrink-0" aria-hidden="true" />
         <span className="hidden sm:inline">

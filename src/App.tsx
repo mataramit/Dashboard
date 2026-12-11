@@ -114,6 +114,9 @@ function AdminApp() {
     tab: FoSubTab;
     nonce: number;
   } | null>(null);
+  const [unreadByTab, setUnreadByTab] = useState<
+    Partial<Record<NotificationTargetTab, number>>
+  >({});
   const langMenuRef = useRef<HTMLDivElement | null>(null);
   const lastSyncedSigRef = useRef<string | null>(null);
 
@@ -303,52 +306,81 @@ function AdminApp() {
   const canUsers = hasMenuAccess('users');
   const canIt = canSignage || canDashboardTv || canRemote || canUsers;
   const signedInUser = authSession?.authenticated ? authSession.user : null;
+  const isRegisteredActiveUser = Boolean(
+    signedInUser?.isRegistered && signedInUser?.isActive
+  );
   const canRequestAccess =
     !signedInUser || !signedInUser.isRegistered || !signedInUser.isActive;
   const pendingAccessCount = authSession?.pendingAccessRequestsCount ?? 0;
 
+  useEffect(() => {
+    if (!isRegisteredActiveUser) {
+      setUnreadByTab({});
+    }
+  }, [isRegisteredActiveUser]);
+
   const visibleNavTabs = useMemo(() => {
+    const dashboardBadge = unreadByTab.dashboard ?? 0;
     const tabs: Array<{
       id: TabKey;
       label: string;
       icon: typeof LayoutDashboard;
       badge?: number;
-    }> = [{ id: 'dashboard', label: appT.nav.dashboard, icon: LayoutDashboard }];
+    }> = [
+      {
+        id: 'dashboard',
+        label: appT.nav.dashboard,
+        icon: LayoutDashboard,
+        badge: dashboardBadge > 0 ? dashboardBadge : undefined,
+      },
+    ];
 
     if (canFo) {
+      const foBadge = unreadByTab.fo ?? 0;
       tabs.push({
         id: 'fo',
         label: appT.nav.fo,
         icon: ClipboardList,
+        badge: foBadge > 0 ? foBadge : undefined,
       });
     }
     if (canWorkOrder) {
+      const woBadge = unreadByTab.workorder ?? 0;
       tabs.push({
         id: 'workorder',
         label: appT.nav.workorder,
         icon: Wrench,
+        badge: woBadge > 0 ? woBadge : undefined,
       });
     }
     if (canMeal) {
+      const mealBadge = unreadByTab.meal ?? 0;
       tabs.push({
         id: 'meal',
         label: appT.nav.meal,
         icon: Utensils,
+        badge: mealBadge > 0 ? mealBadge : undefined,
       });
     }
     if (canMod) {
+      const modBadge = unreadByTab.mod ?? 0;
       tabs.push({
         id: 'mod',
         label: appT.nav.mod,
         icon: ClipboardCheck,
+        badge: modBadge > 0 ? modBadge : undefined,
       });
     }
     if (canIt) {
+      const itBadge = Math.max(
+        unreadByTab.it ?? 0,
+        canUsers ? pendingAccessCount : 0
+      );
       tabs.push({
         id: 'it',
         label: appT.nav.it,
         icon: ShieldCheck,
-        badge: canUsers && pendingAccessCount > 0 ? pendingAccessCount : undefined,
+        badge: itBadge > 0 ? itBadge : undefined,
       });
     }
     if (canRequestAccess) {
@@ -375,6 +407,7 @@ function AdminApp() {
     canUsers,
     canWorkOrder,
     pendingAccessCount,
+    unreadByTab,
   ]);
 
   useEffect(() => {
@@ -547,7 +580,7 @@ function AdminApp() {
       >
         {/* Top Bar: Aston Logo + Permission-Filtered Desktop Nav + Controls (Mobile-Safe Width) */}
         <header className="print:hidden sticky top-0 z-30 h-14 md:h-16 bg-[#0B1B36]/95 backdrop-blur-md border-b border-[#1E3A63] w-full">
-          <div className="max-w-6xl mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
+          <div className="max-w-6xl mx-auto h-full px-2 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4 min-w-0">
             <a
               href="#top"
               onClick={(e) => {
@@ -555,7 +588,7 @@ function AdminApp() {
                 setActiveTab('dashboard');
               }}
               aria-label="Aston Inn Mataram - Dashboard"
-              className="h-8 sm:h-9 w-[86px] min-[400px]:w-[100px] sm:w-[126px] rounded-lg bg-white overflow-hidden flex items-center justify-center shrink-0 border border-white/15"
+              className="h-8 sm:h-9 w-[66px] min-[390px]:w-[88px] sm:w-[126px] rounded-lg bg-white overflow-hidden flex items-center justify-center shrink-0 border border-white/15"
             >
               <img
                 src="/assets/aistudio/images_fb1ab1e8.jpeg"
@@ -592,7 +625,7 @@ function AdminApp() {
                   <span>{item.label}</span>
                   {typeof item.badge === 'number' && item.badge > 0 && (
                     <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
-                      {item.badge}
+                      {item.badge > 99 ? '99+' : item.badge}
                     </span>
                   )}
                 </button>
@@ -609,7 +642,7 @@ function AdminApp() {
                 aria-expanded={langMenuOpen}
                 aria-haspopup="listbox"
                 aria-label={appT.nav.selectLanguage}
-                className="inline-flex items-center gap-1 sm:gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-medium text-slate-100 hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 sm:gap-1.5 min-h-[34px] sm:min-h-[40px] px-1.5 sm:px-3 py-1 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-medium text-slate-100 hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0"
               >
                 <Globe className="w-3.5 h-3.5 text-[#E7C675] shrink-0" aria-hidden="true" />
                 <span className="font-mono uppercase">{currentLocaleMeta.code}</span>
@@ -617,7 +650,7 @@ function AdminApp() {
                   · {currentLocaleMeta.label.split(' ')[0]}
                 </span>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 text-slate-400 transition-transform shrink-0 ${
+                  className={`hidden min-[390px]:inline w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-400 transition-transform shrink-0 ${
                     langMenuOpen ? 'rotate-180' : ''
                   }`}
                   aria-hidden="true"
@@ -683,18 +716,20 @@ function AdminApp() {
               <FeatureManualButton
                 feature="dashboard"
                 locale={locale}
-                className="!min-h-[36px] sm:!min-h-[40px] !px-2 sm:!px-3 !rounded-lg"
+                compactMobile
+                className="!min-h-[34px] !min-w-[34px] sm:!min-h-[40px] !px-1.5 sm:!px-3 !rounded-lg"
               />
             )}
 
-            {signedInUser?.isRegistered && signedInUser?.isActive && (
+            {isRegisteredActiveUser && signedInUser && (
               <NotificationBell
                 userKey={
                   signedInUser.authType === 'staff' && signedInUser.username
-                    ? `staff:${signedInUser.username}`
-                    : `google:${signedInUser.email}`
+                    ? `staff:${signedInUser.username.toLowerCase()}`
+                    : `google:${signedInUser.email.toLowerCase()}`
                 }
                 onNavigate={handleNotificationNavigate}
+                onUnreadByTabChange={setUnreadByTab}
               />
             )}
 
@@ -704,7 +739,7 @@ function AdminApp() {
                 type="button"
                 onClick={() => setLoginModalOpen(true)}
                 aria-label={signedInUser.name}
-                className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-semibold text-white hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[34px] min-w-[34px] sm:min-h-[40px] px-1.5 sm:px-3 py-1 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-semibold text-white hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0"
               >
                 {signedInUser.picture ? (
                   <img
@@ -825,21 +860,21 @@ function AdminApp() {
                   <button
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`relative flex flex-col items-center justify-center h-full transition-colors ${
-                      mobileNavCount > 6 ? 'min-w-[64px] flex-1 shrink-0 px-1' : ''
+                    className={`relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors ${
+                      mobileNavCount > 6 ? 'min-w-[60px] flex-1 shrink-0 px-1' : 'px-0.5'
                     } ${
                       isActive ? 'text-[#E7C675] font-semibold' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    <div className="relative">
+                    <div className="relative overflow-visible">
                       <Icon className="w-5 h-5" aria-hidden="true" />
                       {typeof item.badge === 'number' && item.badge > 0 && (
-                        <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
-                          {item.badge}
+                        <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
+                          {item.badge > 99 ? '99+' : item.badge}
                         </span>
                       )}
                     </div>
-                    <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
+                    <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-0.5">
                       {item.label}
                     </span>
                   </button>

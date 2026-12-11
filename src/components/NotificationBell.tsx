@@ -20,8 +20,10 @@ import {
   markUserNotificationsRead,
   registerPushSubscription,
   sendTestPushNotification,
+  uint8ArrayToBase64Url,
   unregisterPushSubscription,
   urlBase64ToUint8Array,
+  verifyPushEndpoint,
   type NotificationCategory,
   type NotificationSeverity,
   type NotificationTargetSubTab,
@@ -34,6 +36,9 @@ interface NotificationBellProps {
   onNavigate: (
     targetTab: NotificationTargetTab,
     targetSubTab?: NotificationTargetSubTab
+  ) => void;
+  onUnreadByTabChange?: (
+    counts: Partial<Record<NotificationTargetTab, number>>
   ) => void;
 }
 
@@ -77,21 +82,40 @@ async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegist
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
   }
-  const existing = await navigator.serviceWorker.getRegistration();
-  if (existing) return existing;
+  try {
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (existing?.active) return existing;
 
-  return new Promise<ServiceWorkerRegistration | null>((resolve) => {
-    const timer = window.setTimeout(() => resolve(null), 3500);
-    navigator.serviceWorker.ready
-      .then((reg) => {
-        window.clearTimeout(timer);
-        resolve(reg);
-      })
-      .catch(() => {
-        window.clearTimeout(timer);
-        resolve(null);
-      });
-  });
+    return await new Promise<ServiceWorkerRegistration | null>((resolve) => {
+      const timer = window.setTimeout(() => resolve(existing ?? null), 4500);
+      navigator.serviceWorker.ready
+        .then((reg) => {
+          window.clearTimeout(timer);
+          resolve(reg);
+        })
+        .catch(() => {
+          window.clearTimeout(timer);
+          resolve(existing ?? null);
+        });
+    });
+  } catch {
+    return null;
+  }
+}
+
+function subscriptionKeyMatchesServer(
+  sub: PushSubscription,
+  serverVapidPublicKey: string
+): boolean {
+  if (!serverVapidPublicKey) return true;
+  const appServerKey = sub.options?.applicationServerKey;
+  if (!appServerKey) return true;
+  try {
+    const currentKey = uint8ArrayToBase64Url(new Uint8Array(appServerKey));
+    return currentKey === serverVapidPublicKey;
+  } catch {
+    return true;
+  }
 }
 
 function detectIosNonStandalone(): boolean {
@@ -185,6 +209,7 @@ function getCategoryLabel(category: NotificationCategory): string {
 export const NotificationBell: React.FC<NotificationBellProps> = ({
   userKey,
   onNavigate,
+  onUnreadByTabChange,
 }) => {
   const [open, setOpen] = useState(false);
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
@@ -217,46 +242,80 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     text: string;
   } | null>(null);
 
-  const loadNotifications = useCallback(async (showSpinner = false) => {
-    if (showSpinner) setLoading(true);
-    try {
-      const data = await fetchUserNotifications();
-      setItems(data.notifications);
-      setUnreadCount(data.unreadCount);
-      if (hasLoadedOnceRef.current && data.unreadCount > prevUnreadRef.current) {
-        playNotificationChime();
+  const publishUnreadCounts = useCallback(
+    (list: UserNotificationItem[]) => {
+      if (!onUnreadByTabChange) return;
+      const counts: Partial<Record<NotificationTargetTab, number>> = {};
+      for (const item of list) {
+        if (item.isRead) continue;
+        counts[item.targetTab] = (counts[item.targetTab] ?? 0) + 1;
       }
-      prevUnreadRef.current = data.unreadCount;
-      hasLoadedOnceRef.current = true;
-      setError(null);
-    } catch (err) {
-      if (showSpinner) {
-        setError(
-          err instanceof Error ? err.message : 'Gagal memuat notifikasi.'
-        );
+      onUnreadByTabChange(counts);
+    },
+    [onUnreadByTabChange]
+  );
+
+  const loadNotifications = useCallback(
+    async (showSpinner = false) => {
+      if (showSpinner) setLoading(true);
+      try {
+        const data = await fetchUserNotifications();
+        setItems(data.notifications);
+        setUnreadCount(data.unreadCount);
+        publishUnreadCounts(data.notifications);
+        if (hasLoadedOnceRef.current && data.unreadCount > prevUnreadRef.current) {
+          playNotificationChime();
+        }
+        prevUnreadRef.current = data.unreadCount;
+        hasLoadedOnceRef.current = true;
+        setError(null);
+      } catch (err) {
+        if (showSpinner) {
+          setError(
+            err instanceof Error ? err.message : 'Gagal memuat notifikasi.'
+          );
+        }
+      } finally {
+        if (showSpinner) setLoading(false);
       }
-    } finally {
-      if (showSpinner) setLoading(false);
-    }
-  }, []);
+    },
+    [publishUnreadCounts]
+  );
 
   const syncPushStatus = useCallback(async () => {
     if (!isPushSupported) return;
     setPushPermission(Notification.permission);
     try {
-      const reg = await navigator.serviceWorker.getRegistration();
+      const reg = await getActiveServiceWorkerRegistration();
       if (!reg) {
         setPushSubscribed(false);
         return;
       }
-      const sub = await reg.pushManager.getSubscription();
-      if (sub && Notification.permission === 'granted') {
-        setPushSubscribed(true);
-        // Ensure active userKey stays linked on this browser endpoint
-        await registerPushSubscription(sub.toJSON()).catch(() => undefined);
-      } else {
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub || Notification.permission !== 'granted') {
         setPushSubscribed(false);
+        return;
       }
+
+      const verifyRes = await verifyPushEndpoint(sub.endpoint);
+      if (
+        verifyRes.vapidPublicKey &&
+        !subscriptionKeyMatchesServer(sub, verifyRes.vapidPublicKey)
+      ) {
+        await sub.unsubscribe().catch(() => undefined);
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(verifyRes.vapidPublicKey),
+        });
+        await registerPushSubscription(sub.toJSON());
+        setPushSubscribed(true);
+        return;
+      }
+
+      if (!verifyRes.registered) {
+        await registerPushSubscription(sub.toJSON());
+      }
+      setPushSubscribed(true);
     } catch {
       setPushSubscribed(false);
     }
@@ -267,6 +326,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     prevUnreadRef.current = 0;
     setItems([]);
     setUnreadCount(0);
+    onUnreadByTabChange?.({});
     setError(null);
     setPushFeedback(null);
     void loadNotifications(false);
@@ -276,15 +336,15 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       if (document.visibilityState === 'visible') {
         void loadNotifications(false);
       }
-    }, 45_000);
+    }, 30_000);
 
-    const handleFocus = () => {
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') return;
       void loadNotifications(false);
-      if (isPushSupported) {
-        setPushPermission(Notification.permission);
-      }
+      void syncPushStatus();
     };
-    window.addEventListener('focus', handleFocus);
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
 
     const handleSwMessage = (event: MessageEvent) => {
       if (event.data && event.data.type === 'ASTON_PUSH_RECEIVED') {
@@ -298,12 +358,13 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
     return () => {
       window.clearInterval(interval);
-      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       }
     };
-  }, [isPushSupported, loadNotifications, syncPushStatus, userKey]);
+  }, [loadNotifications, onUnreadByTabChange, syncPushStatus, userKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -366,9 +427,13 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         );
       }
 
+      const vapidPublicKey = await fetchVapidPublicKey();
       let sub = await reg.pushManager.getSubscription();
+      if (sub && !subscriptionKeyMatchesServer(sub, vapidPublicKey)) {
+        await sub.unsubscribe().catch(() => undefined);
+        sub = null;
+      }
       if (!sub) {
-        const vapidPublicKey = await fetchVapidPublicKey();
         sub = await reg.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
@@ -383,6 +448,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         text: 'Notifikasi layar kunci & suara HP aktif di perangkat ini.',
       });
     } catch (err) {
+      setPushSubscribed(false);
       setPushFeedback({
         type: 'err',
         text:
@@ -454,6 +520,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       const updated = await markUserNotificationsRead({ markAll: true });
       setItems(updated.notifications);
       setUnreadCount(updated.unreadCount);
+      publishUnreadCounts(updated.notifications);
       prevUnreadRef.current = updated.unreadCount;
     } catch {
       // Keep UI responsive
@@ -465,14 +532,17 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const handleClickItem = async (item: UserNotificationItem) => {
     setOpen(false);
     if (!item.isRead) {
-      setItems((prev) =>
-        prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
+      const nextList = items.map((n) =>
+        n.id === item.id ? { ...n, isRead: true } : n
       );
+      setItems(nextList);
       setUnreadCount((prev) => Math.max(0, prev - 1));
+      publishUnreadCounts(nextList);
       void markUserNotificationsRead({ id: item.id })
         .then((res) => {
           setItems(res.notifications);
           setUnreadCount(res.unreadCount);
+          publishUnreadCounts(res.notifications);
           prevUnreadRef.current = res.unreadCount;
         })
         .catch(() => undefined);
@@ -492,7 +562,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         }
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="relative inline-flex items-center justify-center min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] px-2 rounded-lg border border-[#254578] bg-[#132B52] text-slate-100 hover:bg-[#193768] transition-colors shrink-0"
+        className="relative inline-flex items-center justify-center min-h-[34px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px] px-1.5 sm:px-2 rounded-lg border border-[#254578] bg-[#132B52] text-slate-100 hover:bg-[#193768] transition-colors shrink-0"
       >
         <Bell
           className={`w-4 h-4 shrink-0 ${
@@ -501,7 +571,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
           aria-hidden="true"
         />
         {unreadCount > 0 && (
-          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
+          <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}

@@ -48,6 +48,7 @@ import {
   sanitizePermissions,
   usersStore,
   type MenuPermissionKey,
+  type UserAccessRecord,
   type UserAuthType,
 } from './server/usersStore.ts';
 import {
@@ -71,6 +72,12 @@ import type { ModQuestionType, ModVerificationType } from './src/data/modTemplat
 import { verifyModCaptureWithGemini } from './server/modVisionVerifier.ts';
 import { dispatchWorkOrderWhatsApp } from './server/waNotifier.ts';
 import { buildUserNotifications } from './server/notificationsBuilder.ts';
+import {
+  getPushActorKey,
+  sendWebPushBroadcast,
+  type PushSubscriptionRecord,
+  type WebPushMessagePayload,
+} from './server/webPush.ts';
 import { attachAstonRemote } from './server/astonRemoteServer.ts';
 import type { SignageMediaItem, SignageTransitionType } from './src/types';
 
@@ -1852,6 +1859,117 @@ async function startServer() {
     res.json({ ok: true, ...buildNotificationsResponseForUser(authUser) });
   });
 
+  const dispatchPushToSubscriptions = async (
+    subscriptions: PushSubscriptionRecord[],
+    payload: WebPushMessagePayload
+  ): Promise<{ sentCount: number; failedCount: number }> => {
+    if (!subscriptions.length) return { sentCount: 0, failedCount: 0 };
+    const vapidKeys = await usersStore.getOrCreateVapidKeys();
+    const result = await sendWebPushBroadcast({
+      vapidKeys,
+      subscriptions,
+      payload,
+    });
+    if (result.expiredEndpoints.length > 0) {
+      usersStore.prunePushSubscriptionsByEndpoints(result.expiredEndpoints);
+    }
+    return { sentCount: result.sentCount, failedCount: result.failedCount };
+  };
+
+  const dispatchPushToUsers = async (
+    predicate: (user: UserAccessRecord, actorKey: string) => boolean,
+    payload: WebPushMessagePayload,
+    excludeActorKey?: string
+  ): Promise<void> => {
+    try {
+      const targets = usersStore.listPushSubscriptionsForUsers(
+        predicate,
+        excludeActorKey
+      );
+      if (!targets.length) return;
+      await dispatchPushToSubscriptions(targets, payload);
+    } catch {
+      // Non-fatal background notification
+    }
+  };
+
+  app.get('/api/push/public-key', requireRegisteredUser, async (_req, res) => {
+    try {
+      const keys = await usersStore.getOrCreateVapidKeys();
+      res.json({ ok: true, publicKey: keys.publicKey });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error ? err.message : 'Gagal membuat kunci push server.',
+      });
+    }
+  });
+
+  app.post('/api/push/subscribe', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const actorKey = getPushActorKey(authUser);
+    try {
+      const subPayload = req.body?.subscription ?? req.body;
+      const record = usersStore.upsertPushSubscription(
+        actorKey,
+        subPayload,
+        typeof req.headers['user-agent'] === 'string'
+          ? req.headers['user-agent']
+          : undefined
+      );
+      res.json({ ok: true, subscriptionId: record.id });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengaktifkan notifikasi HP.',
+      });
+    }
+  });
+
+  app.post('/api/push/unsubscribe', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const actorKey = getPushActorKey(authUser);
+    const endpoint =
+      typeof req.body?.endpoint === 'string' ? req.body.endpoint : undefined;
+    const removed = usersStore.removePushSubscription(actorKey, endpoint);
+    res.json({ ok: true, removed });
+  });
+
+  app.post('/api/push/test', requireRegisteredUser, async (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const actorKey = getPushActorKey(authUser);
+    const subs = usersStore.listPushSubscriptionsForActor(actorKey);
+    if (subs.length === 0) {
+      res.status(400).json({
+        error:
+          'Perangkat ini belum terdaftar untuk notifikasi HP. Ketuk "Aktifkan Notifikasi HP" terlebih dahulu.',
+      });
+      return;
+    }
+    const result = await dispatchPushToSubscriptions(subs, {
+      id: `test:${Date.now()}`,
+      category: 'system',
+      severity: 'info',
+      title: 'Tes Notifikasi HP — Aston Inn Mataram',
+      body: `Halo ${authUser.name}, notifikasi layar kunci & suara HP Anda sudah aktif.`,
+      tag: 'aston-push-test',
+      targetTab: 'dashboard',
+    });
+    if (result.sentCount === 0) {
+      res.status(502).json({
+        error:
+          'Gagal mengirim tes ke layanan push perangkat. Nonaktifkan lalu aktifkan ulang notifikasi HP.',
+      });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
   // Users Management CRUD & Access Requests (protected by 'users' menu permission)
   app.get('/api/users', requireMenuPermission('users'), (_req, res) => {
     res.json({
@@ -2061,6 +2179,24 @@ async function startServer() {
             : '',
       });
       autoSyncDashboardSheets();
+      const identityLabel =
+        requestItem.authType === 'staff'
+          ? `@${requestItem.username || '-'}`
+          : requestItem.email || '-';
+      void dispatchPushToUsers(
+        (u) => u.isOwner || u.permissions.includes('users'),
+        {
+          id: `req:${requestItem.id}`,
+          category: 'access_request',
+          severity: 'urgent',
+          title: `Permintaan Akses: ${requestItem.displayName}`,
+          body: `${requestItem.department} · ${identityLabel} menunggu persetujuan admin.`,
+          tag: `access-req-${requestItem.id}`,
+          targetTab: 'it',
+          targetSubTab: 'users',
+          requireInteraction: true,
+        }
+      );
       res.status(201).json({ ok: true, request: requestItem });
     } catch (err) {
       res.status(400).json({
@@ -2413,6 +2549,22 @@ async function startServer() {
     try {
       const offer = foStore.createOfferHandle(req.body ?? {}, actor);
       void foStore.autoSyncToGoogleSheetsIfEnabled();
+      void dispatchPushToUsers(
+        (u) =>
+          u.permissions.includes('fo') ||
+          u.permissions.includes('fo-offer-handle'),
+        {
+          id: `offer:${offer.id}:${offer.updatedAt}`,
+          category: 'fo_offer',
+          severity: 'warning',
+          title: `Offer Handle Baru: Kamar ${offer.roomNumber || '-'}`,
+          body: `${offer.guestName ? `${offer.guestName} · ` : ''}${offer.detail.slice(0, 90)} (${offer.department})`,
+          tag: `fo-offer-${offer.id}`,
+          targetTab: 'fo',
+          targetSubTab: 'offer-handle',
+        },
+        actor.key
+      );
       res.status(201).json({
         ok: true,
         offer,
@@ -2473,6 +2625,31 @@ async function startServer() {
         foStore.attachWorkOrderWaDispatch(created.id, waNotification, actor) ??
         created;
       void foStore.autoSyncToGoogleSheetsIfEnabled();
+      const woTargetDept = workOrder.department.trim().toLowerCase();
+      const woRoomLabel = workOrder.roomNumber
+        ? ` · Area ${workOrder.roomNumber}`
+        : '';
+      void dispatchPushToUsers(
+        (u) =>
+          u.isOwner ||
+          u.permissions.includes('users') ||
+          (u.permissions.includes('workorder') &&
+            (u.department || '').trim().toLowerCase() === woTargetDept),
+        {
+          id: `wo:${workOrder.id}:${workOrder.status}:${workOrder.updatedAt}`,
+          category: 'work_order',
+          severity:
+            workOrder.priority === 'Urgent' || workOrder.priority === 'High'
+              ? 'urgent'
+              : 'warning',
+          title: `Work Order Baru: ${workOrder.title}`,
+          body: `Untuk ${workOrder.department}${woRoomLabel} · Prioritas ${workOrder.priority} (dari ${workOrder.createdByName})`,
+          tag: `workorder-${workOrder.id}`,
+          targetTab: 'workorder',
+          requireInteraction: workOrder.priority === 'Urgent',
+        },
+        actor.key
+      );
       res.status(201).json({
         ok: true,
         workOrder,
@@ -2502,6 +2679,30 @@ async function startServer() {
         return;
       }
       void foStore.autoSyncToGoogleSheetsIfEnabled();
+      const woActor = toFoActor(authUser);
+      if (
+        (updated.status === 'in_progress' || updated.status === 'done') &&
+        updated.createdByKey &&
+        updated.createdByKey !== woActor.key
+      ) {
+        void dispatchPushToUsers(
+          (_u, key) => key === updated.createdByKey,
+          {
+            id: `wo-mine:${updated.id}:${updated.status}:${updated.updatedAt}`,
+            category: 'work_order',
+            severity: updated.status === 'done' ? 'info' : 'warning',
+            title:
+              updated.status === 'done'
+                ? `Work Order Selesai: ${updated.title}`
+                : `Work Order Dikerjakan: ${updated.title}`,
+            body: `${updated.department} memperbarui status menjadi ${
+              updated.status === 'done' ? 'Selesai' : 'Sedang Diproses'
+            }${updated.updatedByName ? ` oleh ${updated.updatedByName}` : ''}.`,
+            tag: `workorder-${updated.id}`,
+            targetTab: 'workorder',
+          }
+        );
+      }
       res.json({ ok: true, workOrder: updated, ...foStore.getWorkOrdersSnapshot() });
     } catch (err) {
       const msg =
@@ -2610,6 +2811,19 @@ async function startServer() {
           actor
         );
         void mealStore.autoSyncToGoogleSheetsIfEnabled();
+        void dispatchPushToUsers(
+          (u) => u.permissions.includes('meal-hr'),
+          {
+            id: `meal-sub:${submission.id}`,
+            category: 'meal_feedback',
+            severity: 'info',
+            title: `Feedback Kantin dari ${submission.userName}`,
+            body: `Departemen ${submission.department} mengirimkan penilaian makan karyawan.`,
+            tag: 'meal-sub',
+            targetTab: 'meal',
+          },
+          actor.userKey
+        );
         res.status(201).json({
           ok: true,
           submission,
@@ -2838,6 +3052,19 @@ async function startServer() {
           actor
         );
         void mealStore.autoSyncToGoogleSheetsIfEnabled();
+        void dispatchPushToUsers(
+          (u) => u.permissions.includes('meal'),
+          {
+            id: `meal-campaign:${campaign.id}`,
+            category: 'meal_feedback',
+            severity: 'info',
+            title: `Kuesioner Makan Karyawan: ${campaign.title}`,
+            body: 'HR membuka penilaian kantin aktif. Silakan isi survei Anda sekarang.',
+            tag: `meal-campaign-${campaign.id}`,
+            targetTab: 'meal',
+          },
+          actor.userKey
+        );
         res.status(201).json({
           ok: true,
           campaign,
@@ -3136,6 +3363,19 @@ async function startServer() {
           actor
         );
         void modStore.autoSyncToGoogleSheetsIfEnabled();
+        void dispatchPushToUsers(
+          (u) => u.isOwner || u.permissions.includes('mod-settings'),
+          {
+            id: `mod-sub:${submission.id}:${submission.submittedAt}`,
+            category: 'mod_report',
+            severity: 'info',
+            title: `Laporan MOD #${submission.subNo} Dikirim`,
+            body: `${submission.staffName} (${submission.staffDepartment}) menyelesaikan inspeksi pukul ${submission.submittedTimeWita} WITA.`,
+            tag: 'mod-report',
+            targetTab: 'mod',
+          },
+          actor.userKey
+        );
         res.status(201).json({
           ok: true,
           submission,
@@ -5267,6 +5507,56 @@ async function startServer() {
       message: `Synced payload to dashboards linked with ${ds.name}`,
       latestPayload: ds.latestPayload,
     });
+  });
+
+  const dispatchedTvAlertIds = new Set<string>(
+    fleetStore.getSnapshot().alerts.map((a) => a.id)
+  );
+  fleetStore.subscribe((event, payload) => {
+    if (event === 'snapshot' && payload && typeof payload === 'object') {
+      const snap = payload as {
+        alerts?: Array<{
+          id: string;
+          deviceId: string;
+          deviceName: string;
+          severity: string;
+          message: string;
+          acknowledged: boolean;
+        }>;
+      };
+      const fresh = (snap.alerts ?? [])
+        .slice(0, 5)
+        .filter(
+          (a) =>
+            !a.acknowledged &&
+            a.severity === 'critical' &&
+            !dispatchedTvAlertIds.has(a.id)
+        );
+      for (const alt of fresh) {
+        dispatchedTvAlertIds.add(alt.id);
+        if (dispatchedTvAlertIds.size > 500) {
+          const oldest = dispatchedTvAlertIds.values().next().value;
+          if (oldest) dispatchedTvAlertIds.delete(oldest);
+        }
+        void dispatchPushToUsers(
+          (u) =>
+            u.isOwner ||
+            u.permissions.includes('dashboard-tv') ||
+            u.permissions.includes('users'),
+          {
+            id: `tv-alert:${alt.id}`,
+            category: 'tv_alert',
+            severity: 'urgent',
+            title: `Peringatan TV: ${alt.deviceName}`,
+            body: alt.message,
+            tag: `tv-alert-${alt.deviceId}`,
+            targetTab: 'it',
+            targetSubTab: 'dashboard-tv',
+            requireInteraction: true,
+          }
+        );
+      }
+    }
   });
 
   setInterval(() => {

@@ -75,6 +75,17 @@ import {
   buildUserNotifications,
   type UserNotificationReadState,
 } from '../server/notificationsBuilder';
+import {
+  generateVapidKeyPair,
+  getPushActorKey,
+  isValidStoredVapidKeys,
+  selectMatchingPushSubscriptions,
+  sendWebPushBroadcast,
+  validatePushSubscriptionInput,
+  type PushSubscriptionRecord,
+  type VapidKeyPairStored,
+  type WebPushMessagePayload,
+} from '../server/webPush';
 import type {
   Env,
   MenuPermissionKey,
@@ -166,6 +177,8 @@ interface UsersDatabase {
   accessRequests: AccessRequestRecord[];
   sheetsSync?: SheetsSyncStoredConfig;
   notificationReads?: Record<string, UserNotificationReadState>;
+  vapidKeys?: VapidKeyPairStored;
+  pushSubscriptions?: PushSubscriptionRecord[];
 }
 
 interface SignageDatabase {
@@ -502,6 +515,7 @@ export class AstonHubDO implements DurableObject {
     string,
     Set<WritableStreamDefaultWriter<Uint8Array>>
   >();
+  private dispatchedTvAlertIds = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -538,6 +552,22 @@ export class AstonHubDO implements DurableObject {
             typeof storedUsers.notificationReads === 'object'
               ? storedUsers.notificationReads
               : {},
+          vapidKeys: isValidStoredVapidKeys(storedUsers.vapidKeys)
+            ? storedUsers.vapidKeys
+            : undefined,
+          pushSubscriptions: Array.isArray(storedUsers.pushSubscriptions)
+            ? storedUsers.pushSubscriptions.filter(
+                (s): s is PushSubscriptionRecord =>
+                  Boolean(
+                    s &&
+                      typeof s.actorKey === 'string' &&
+                      typeof s.endpoint === 'string' &&
+                      s.keys &&
+                      typeof s.keys.p256dh === 'string' &&
+                      typeof s.keys.auth === 'string'
+                  )
+              )
+            : [],
         });
       } else {
         this.usersDb = createUsersSeed();
@@ -597,8 +627,57 @@ export class AstonHubDO implements DurableObject {
           void this.ctx.storage.put('fleetState', state);
         },
       });
+      for (const existingAlert of this.fleetStore.getSnapshot().alerts) {
+        this.dispatchedTvAlertIds.add(existingAlert.id);
+      }
       this.fleetStore.subscribe((event, payload) => {
         this.broadcastFleetSse(event, payload);
+        if (event === 'snapshot' && payload && typeof payload === 'object') {
+          const snap = payload as {
+            alerts?: Array<{
+              id: string;
+              deviceId: string;
+              deviceName: string;
+              severity: string;
+              message: string;
+              acknowledged: boolean;
+            }>;
+          };
+          const fresh = (snap.alerts ?? [])
+            .slice(0, 5)
+            .filter(
+              (a) =>
+                !a.acknowledged &&
+                a.severity === 'critical' &&
+                !this.dispatchedTvAlertIds.has(a.id)
+            );
+          for (const alt of fresh) {
+            this.dispatchedTvAlertIds.add(alt.id);
+            if (this.dispatchedTvAlertIds.size > 500) {
+              const oldest = this.dispatchedTvAlertIds.values().next().value;
+              if (oldest) this.dispatchedTvAlertIds.delete(oldest);
+            }
+            this.ctx.waitUntil(
+              this.dispatchPushToUsers(
+                (u) =>
+                  u.isOwner ||
+                  u.permissions.includes('dashboard-tv') ||
+                  u.permissions.includes('users'),
+                {
+                  id: `tv-alert:${alt.id}`,
+                  category: 'tv_alert',
+                  severity: 'urgent',
+                  title: `Peringatan TV: ${alt.deviceName}`,
+                  body: alt.message,
+                  tag: `tv-alert-${alt.deviceId}`,
+                  targetTab: 'it',
+                  targetSubTab: 'dashboard-tv',
+                  requireInteraction: true,
+                }
+              )
+            );
+          }
+        }
       });
 
       const storedFo =
@@ -2124,6 +2203,130 @@ export class AstonHubDO implements DurableObject {
       fleetSnapshot: canTv ? this.fleetStore.getSnapshot() : null,
       readState: this.getNotificationReadState(actorKey),
     });
+  }
+
+  private async getOrCreateVapidKeys(): Promise<VapidKeyPairStored> {
+    if (isValidStoredVapidKeys(this.usersDb.vapidKeys)) {
+      return this.usersDb.vapidKeys;
+    }
+    const keys = await generateVapidKeyPair();
+    this.usersDb.vapidKeys = keys;
+    this.saveUsersDb();
+    return keys;
+  }
+
+  private upsertPushSubscription(
+    actorKey: string,
+    subInput: unknown,
+    userAgent?: string
+  ): PushSubscriptionRecord {
+    const check = validatePushSubscriptionInput(subInput);
+    if (!check.valid || !check.endpoint || !check.keys) {
+      throw new Error(check.error || 'Data langganan push tidak valid.');
+    }
+    const normalizedActorKey = actorKey.trim().toLowerCase();
+    const existing = Array.isArray(this.usersDb.pushSubscriptions)
+      ? [...this.usersDb.pushSubscriptions]
+      : [];
+    const now = new Date().toISOString();
+    const prev = existing.find(
+      (s) => s.endpoint === check.endpoint && s.actorKey === normalizedActorKey
+    );
+    const cleaned = existing.filter(
+      (s) =>
+        s.endpoint !== check.endpoint || s.actorKey === normalizedActorKey
+    );
+    const record: PushSubscriptionRecord = {
+      id: prev?.id || `push-${randomHex(6)}`,
+      actorKey: normalizedActorKey,
+      endpoint: check.endpoint,
+      keys: check.keys,
+      ...(userAgent
+        ? { userAgent: userAgent.slice(0, 220) }
+        : prev?.userAgent
+          ? { userAgent: prev.userAgent }
+          : {}),
+      createdAt: prev?.createdAt || now,
+      updatedAt: now,
+    };
+    const withoutSelf = cleaned.filter(
+      (s) => !(s.endpoint === check.endpoint && s.actorKey === normalizedActorKey)
+    );
+    const actorSubs = withoutSelf.filter((s) => s.actorKey === normalizedActorKey);
+    const otherSubs = withoutSelf.filter((s) => s.actorKey !== normalizedActorKey);
+    const cappedActorSubs = [record, ...actorSubs].slice(0, 8);
+    this.usersDb.pushSubscriptions = [...cappedActorSubs, ...otherSubs].slice(
+      0,
+      400
+    );
+    this.saveUsersDb();
+    return record;
+  }
+
+  private removePushSubscription(actorKey: string, endpoint?: string): number {
+    const normalizedActorKey = actorKey.trim().toLowerCase();
+    const existing = Array.isArray(this.usersDb.pushSubscriptions)
+      ? this.usersDb.pushSubscriptions
+      : [];
+    const next = existing.filter((s) => {
+      if (s.actorKey !== normalizedActorKey) return true;
+      if (!endpoint) return false;
+      return s.endpoint !== endpoint.trim();
+    });
+    const removed = existing.length - next.length;
+    if (removed > 0) {
+      this.usersDb.pushSubscriptions = next;
+      this.saveUsersDb();
+    }
+    return removed;
+  }
+
+  private prunePushSubscriptionsByEndpoints(endpoints: string[]): void {
+    if (!endpoints.length || !this.usersDb.pushSubscriptions?.length) return;
+    const stale = new Set(endpoints.map((e) => e.trim()));
+    const next = this.usersDb.pushSubscriptions.filter(
+      (s) => !stale.has(s.endpoint)
+    );
+    if (next.length !== this.usersDb.pushSubscriptions.length) {
+      this.usersDb.pushSubscriptions = next;
+      this.saveUsersDb();
+    }
+  }
+
+  private async dispatchPushToSubscriptions(
+    subscriptions: PushSubscriptionRecord[],
+    payload: WebPushMessagePayload
+  ): Promise<{ sentCount: number; failedCount: number }> {
+    if (!subscriptions.length) return { sentCount: 0, failedCount: 0 };
+    const vapidKeys = await this.getOrCreateVapidKeys();
+    const result = await sendWebPushBroadcast({
+      vapidKeys,
+      subscriptions,
+      payload,
+    });
+    if (result.expiredEndpoints.length > 0) {
+      this.prunePushSubscriptionsByEndpoints(result.expiredEndpoints);
+    }
+    return { sentCount: result.sentCount, failedCount: result.failedCount };
+  }
+
+  private async dispatchPushToUsers(
+    predicate: (user: UserAccessRecord, actorKey: string) => boolean,
+    payload: WebPushMessagePayload,
+    excludeActorKey?: string
+  ): Promise<void> {
+    try {
+      const targets = selectMatchingPushSubscriptions(
+        this.usersDb.users,
+        this.usersDb.pushSubscriptions ?? [],
+        predicate,
+        excludeActorKey
+      );
+      if (!targets.length) return;
+      await this.dispatchPushToSubscriptions(targets, payload);
+    } catch {
+      // Non-fatal background notification
+    }
   }
 
   private deleteUser(id: string): boolean {
@@ -3958,6 +4161,97 @@ export class AstonHubDO implements DurableObject {
       return jsonResponse({ ok: true, ...result });
     }
 
+    if (pathname === '/api/push/public-key' && method === 'GET') {
+      const { errorResponse } = await this.requireRegisteredUser(request);
+      if (errorResponse) return errorResponse;
+      const keys = await this.getOrCreateVapidKeys();
+      return jsonResponse({ ok: true, publicKey: keys.publicKey });
+    }
+
+    if (pathname === '/api/push/subscribe' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actorKey = getPushActorKey(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          subscription?: unknown;
+        };
+        const record = this.upsertPushSubscription(
+          actorKey,
+          body.subscription ?? body,
+          request.headers.get('User-Agent') || undefined
+        );
+        return jsonResponse({
+          ok: true,
+          subscriptionId: record.id,
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal mengaktifkan notifikasi HP.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/push/unsubscribe' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actorKey = getPushActorKey(authUser);
+      const body = (await request.json().catch(() => ({}))) as {
+        endpoint?: string;
+      };
+      const removed = this.removePushSubscription(
+        actorKey,
+        typeof body.endpoint === 'string' ? body.endpoint : undefined
+      );
+      return jsonResponse({ ok: true, removed });
+    }
+
+    if (pathname === '/api/push/test' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actorKey = getPushActorKey(authUser);
+      const actorSubs = (this.usersDb.pushSubscriptions ?? []).filter(
+        (s) => s.actorKey === actorKey
+      );
+      if (actorSubs.length === 0) {
+        return jsonResponse(
+          {
+            error:
+              'Perangkat ini belum terdaftar untuk notifikasi HP. Ketuk "Aktifkan Notifikasi HP" terlebih dahulu.',
+          },
+          400
+        );
+      }
+      const result = await this.dispatchPushToSubscriptions(actorSubs, {
+        id: `test:${Date.now()}`,
+        category: 'system',
+        severity: 'info',
+        title: 'Tes Notifikasi HP — Aston Inn Mataram',
+        body: `Halo ${authUser.name}, notifikasi layar kunci & suara HP Anda sudah aktif.`,
+        tag: 'aston-push-test',
+        targetTab: 'dashboard',
+      });
+      if (result.sentCount === 0) {
+        return jsonResponse(
+          {
+            error:
+              'Gagal mengirim tes ke layanan push perangkat. Nonaktifkan lalu aktifkan ulang notifikasi HP.',
+          },
+          502
+        );
+      }
+      return jsonResponse({ ok: true, ...result });
+    }
+
     // Users CRUD
     if (pathname === '/api/users' && method === 'GET') {
       const { errorResponse } = await this.requireMenuPermission(
@@ -4200,6 +4494,26 @@ export class AstonHubDO implements DurableObject {
             typeof body.whatsappNumber === 'string' ? body.whatsappNumber : '',
         });
         this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+        const identityLabel =
+          requestItem.authType === 'staff'
+            ? `@${requestItem.username || '-'}`
+            : requestItem.email || '-';
+        this.ctx.waitUntil(
+          this.dispatchPushToUsers(
+            (u) => u.isOwner || u.permissions.includes('users'),
+            {
+              id: `req:${requestItem.id}`,
+              category: 'access_request',
+              severity: 'urgent',
+              title: `Permintaan Akses: ${requestItem.displayName}`,
+              body: `${requestItem.department} · ${identityLabel} menunggu persetujuan admin.`,
+              tag: `access-req-${requestItem.id}`,
+              targetTab: 'it',
+              targetSubTab: 'users',
+              requireInteraction: true,
+            }
+          )
+        );
         return jsonResponse({ ok: true, request: requestItem }, 201);
       } catch (err) {
         return jsonResponse(
@@ -4736,6 +5050,24 @@ export class AstonHubDO implements DurableObject {
           actor
         );
         this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
+        this.ctx.waitUntil(
+          this.dispatchPushToUsers(
+            (u) =>
+              u.permissions.includes('fo') ||
+              u.permissions.includes('fo-offer-handle'),
+            {
+              id: `offer:${offer.id}:${offer.updatedAt}`,
+              category: 'fo_offer',
+              severity: 'warning',
+              title: `Offer Handle Baru: Kamar ${offer.roomNumber || '-'}`,
+              body: `${offer.guestName ? `${offer.guestName} · ` : ''}${offer.detail.slice(0, 90)} (${offer.department})`,
+              tag: `fo-offer-${offer.id}`,
+              targetTab: 'fo',
+              targetSubTab: 'offer-handle',
+            },
+            actor.key
+          )
+        );
         return jsonResponse(
           {
             ok: true,
@@ -4825,6 +5157,33 @@ export class AstonHubDO implements DurableObject {
             actor
           ) ?? created;
         this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
+        const woTargetDept = workOrder.department.trim().toLowerCase();
+        const woRoomLabel = workOrder.roomNumber
+          ? ` · Area ${workOrder.roomNumber}`
+          : '';
+        this.ctx.waitUntil(
+          this.dispatchPushToUsers(
+            (u) =>
+              u.isOwner ||
+              u.permissions.includes('users') ||
+              (u.permissions.includes('workorder') &&
+                (u.department || '').trim().toLowerCase() === woTargetDept),
+            {
+              id: `wo:${workOrder.id}:${workOrder.status}:${workOrder.updatedAt}`,
+              category: 'work_order',
+              severity:
+                workOrder.priority === 'Urgent' || workOrder.priority === 'High'
+                  ? 'urgent'
+                  : 'warning',
+              title: `Work Order Baru: ${workOrder.title}`,
+              body: `Untuk ${workOrder.department}${woRoomLabel} · Prioritas ${workOrder.priority} (dari ${workOrder.createdByName})`,
+              tag: `workorder-${workOrder.id}`,
+              targetTab: 'workorder',
+              requireInteraction: workOrder.priority === 'Urgent',
+            },
+            actor.key
+          )
+        );
         return jsonResponse(
           {
             ok: true,
@@ -4871,6 +5230,32 @@ export class AstonHubDO implements DurableObject {
           return jsonResponse({ error: 'Work Order tidak ditemukan.' }, 404);
         }
         this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
+        const woActor = this.toFoActor(authUser);
+        if (
+          (updated.status === 'in_progress' || updated.status === 'done') &&
+          updated.createdByKey &&
+          updated.createdByKey !== woActor.key
+        ) {
+          this.ctx.waitUntil(
+            this.dispatchPushToUsers(
+              (_u, key) => key === updated.createdByKey,
+              {
+                id: `wo-mine:${updated.id}:${updated.status}:${updated.updatedAt}`,
+                category: 'work_order',
+                severity: updated.status === 'done' ? 'info' : 'warning',
+                title:
+                  updated.status === 'done'
+                    ? `Work Order Selesai: ${updated.title}`
+                    : `Work Order Dikerjakan: ${updated.title}`,
+                body: `${updated.department} memperbarui status menjadi ${
+                  updated.status === 'done' ? 'Selesai' : 'Sedang Diproses'
+                }${updated.updatedByName ? ` oleh ${updated.updatedByName}` : ''}.`,
+                tag: `workorder-${updated.id}`,
+                targetTab: 'workorder',
+              }
+            )
+          );
+        }
         return jsonResponse({
           ok: true,
           workOrder: updated,
@@ -5000,6 +5385,21 @@ export class AstonHubDO implements DurableObject {
           actor
         );
         this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        this.ctx.waitUntil(
+          this.dispatchPushToUsers(
+            (u) => u.permissions.includes('meal-hr'),
+            {
+              id: `meal-sub:${submission.id}`,
+              category: 'meal_feedback',
+              severity: 'info',
+              title: `Feedback Kantin dari ${submission.userName}`,
+              body: `Departemen ${submission.department} mengirimkan penilaian makan karyawan.`,
+              tag: 'meal-sub',
+              targetTab: 'meal',
+            },
+            actor.userKey
+          )
+        );
         return jsonResponse(
           {
             ok: true,
@@ -5300,6 +5700,21 @@ export class AstonHubDO implements DurableObject {
           actor
         );
         this.ctx.waitUntil(this.mealStore.autoSyncToGoogleSheetsIfEnabled());
+        this.ctx.waitUntil(
+          this.dispatchPushToUsers(
+            (u) => u.permissions.includes('meal'),
+            {
+              id: `meal-campaign:${campaign.id}`,
+              category: 'meal_feedback',
+              severity: 'info',
+              title: `Kuesioner Makan Karyawan: ${campaign.title}`,
+              body: 'HR membuka penilaian kantin aktif. Silakan isi survei Anda sekarang.',
+              tag: `meal-campaign-${campaign.id}`,
+              targetTab: 'meal',
+            },
+            actor.userKey
+          )
+        );
         return jsonResponse(
           {
             ok: true,
@@ -5672,6 +6087,21 @@ export class AstonHubDO implements DurableObject {
           actor
         );
         this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+        this.ctx.waitUntil(
+          this.dispatchPushToUsers(
+            (u) => u.isOwner || u.permissions.includes('mod-settings'),
+            {
+              id: `mod-sub:${submission.id}:${submission.submittedAt}`,
+              category: 'mod_report',
+              severity: 'info',
+              title: `Laporan MOD #${submission.subNo} Dikirim`,
+              body: `${submission.staffName} (${submission.staffDepartment}) menyelesaikan inspeksi pukul ${submission.submittedTimeWita} WITA.`,
+              tag: 'mod-report',
+              targetTab: 'mod',
+            },
+            actor.userKey
+          )
+        );
         return jsonResponse(
           {
             ok: true,

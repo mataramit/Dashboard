@@ -23,6 +23,13 @@ import {
   type ModAnswerEntry,
   type ModDatabaseState,
 } from '../server/modStore';
+import {
+  SalesStore,
+  decodeBase64ToBytes,
+  encodeBytesToBase64,
+  reverseGeocodeCoordinates,
+  type SalesDatabaseState,
+} from '../server/salesStore';
 import { verifyModCaptureWithGemini } from '../server/modVisionVerifier';
 import type {
   ModQuestionType,
@@ -114,6 +121,8 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'meal-hr',
   'mod',
   'mod-settings',
+  'sales-call',
+  'sales-admin',
   'remote',
   'users',
 ];
@@ -506,6 +515,7 @@ export class AstonHubDO implements DurableObject {
   private foStore!: FoStore;
   private mealStore!: MealStore;
   private modStore!: ModStore;
+  private salesStore!: SalesStore;
   private persistedHosts = new Map<string, PersistedHostRecord>();
   private adminRemoteConfig: AdminRemoteConfig | null = null;
   private remoteSessions = new Map<string, ActiveRemoteSession>();
@@ -706,6 +716,16 @@ export class AstonHubDO implements DurableObject {
         initialState: storedMod ?? undefined,
         onChange: (state) => {
           void this.ctx.storage.put('modState', state);
+        },
+      });
+
+      const storedSales =
+        await this.ctx.storage.get<SalesDatabaseState>('salesState');
+      this.salesStore = new SalesStore({
+        skipDisk: true,
+        initialState: storedSales ?? undefined,
+        onChange: (state) => {
+          void this.ctx.storage.put('salesState', state);
         },
       });
 
@@ -1649,9 +1669,24 @@ export class AstonHubDO implements DurableObject {
       );
     }
 
+    const salesCalls = this.salesStore.getRawState().calls;
+    const salesPhotosById: Record<string, string> = {};
+    let attached = 0;
+    for (const sc of salesCalls) {
+      if (attached >= 5) break;
+      if (sc.driveFileId || !sc.photoId) continue;
+      const b64 = await this.ctx.storage.get<string>(`salesPhoto:${sc.photoId}`);
+      if (b64) {
+        salesPhotosById[sc.id] = b64;
+        attached += 1;
+      }
+    }
+
     const payload = {
       users: this.usersDb.users.map(toPublicUserRecord),
       accessRequests: this.usersDb.accessRequests.map(toPublicAccessRequest),
+      salesCalls,
+      salesPhotosById,
       signageScreens: this.signageDb.screens,
       signageEvents: this.signageDb.events,
       meta: {
@@ -1672,6 +1707,27 @@ export class AstonHubDO implements DurableObject {
         payload,
         timeoutMs: 25000,
       });
+
+      const uploadedMap =
+        result.payload?.uploadedDrivePhotos &&
+        typeof result.payload.uploadedDrivePhotos === 'object'
+          ? (result.payload.uploadedDrivePhotos as Record<
+              string,
+              { driveFileId?: string; driveUrl?: string }
+            >)
+          : null;
+      if (uploadedMap) {
+        for (const [callId, info] of Object.entries(uploadedMap)) {
+          if (info?.driveFileId) {
+            this.salesStore.setDriveFileInfo(
+              callId,
+              String(info.driveFileId),
+              String(info.driveUrl || '')
+            );
+          }
+        }
+      }
+
       const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
       this.recordDashboardSheetsStatus(
         'ok',
@@ -1700,6 +1756,78 @@ export class AstonHubDO implements DurableObject {
       await this.syncDashboardToGoogleSheetsNow();
     } catch {
       // Status captured on sheetsSync
+    }
+  }
+
+  private async syncSalesCallToDashboardSheets(
+    call: ReturnType<SalesStore['getCallById']> & object,
+    photoBase64?: string,
+    photoMimeType = 'image/jpeg'
+  ): Promise<{ driveFileId?: string; driveUrl?: string } | null> {
+    const cfg = this.getDashboardSheetsStoredConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return null;
+    try {
+      const result = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'sync_sales_call',
+        payload: {
+          call,
+          ...(photoBase64 ? { photoBase64, photoMimeType } : {}),
+        },
+        timeoutMs: 20000,
+      });
+      const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
+      this.recordDashboardSheetsStatus(
+        'ok',
+        `Sales Call "${call.clientLocation}" tersinkron ke "${ssName}".`,
+        ssName
+      );
+      if (result.driveFileId) {
+        return {
+          driveFileId: String(result.driveFileId),
+          driveUrl: String(result.driveUrl || ''),
+        };
+      }
+      return {};
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal sinkronisasi Sales Call ke Google Sheet / Drive.';
+      this.recordDashboardSheetsStatus('error', msg);
+      return null;
+    }
+  }
+
+  private async deleteSalesCallFromDashboardSheets(
+    call: ReturnType<SalesStore['getCallById']> & object
+  ): Promise<void> {
+    const cfg = this.getDashboardSheetsStoredConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return;
+    try {
+      const result = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'delete_sales_call',
+        payload: {
+          id: call.id,
+          driveFileId: call.driveFileId || '',
+        },
+        timeoutMs: 15000,
+      });
+      const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
+      this.recordDashboardSheetsStatus(
+        'ok',
+        `Penghapusan Sales Call tersinkron ke "${ssName}".`,
+        ssName
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal menghapus Sales Call di Google Sheet.';
+      this.recordDashboardSheetsStatus('error', msg);
     }
   }
 
@@ -1885,6 +2013,13 @@ export class AstonHubDO implements DurableObject {
       this.broadcastSignageUpdates();
     }
 
+    let restoredSalesCalls = 0;
+    if (Array.isArray(remote.salesCalls)) {
+      restoredSalesCalls = this.salesStore.restoreCalls(
+        remote.salesCalls as Parameters<SalesStore['restoreCalls']>[0]
+      );
+    }
+
     const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
     this.recordDashboardSheetsStatus(
       'ok',
@@ -1896,6 +2031,7 @@ export class AstonHubDO implements DurableObject {
       restoredCounts: {
         Users: restoredUsers,
         AccessRequests: restoredRequests,
+        SalesCalls: restoredSalesCalls,
         SignageScreens: restoredScreens,
         SignageEvents: restoredEvents,
       },
@@ -2172,6 +2308,8 @@ export class AstonHubDO implements DurableObject {
       authUser.isOwner ||
       authUser.permissions.includes('mod') ||
       authUser.permissions.includes('mod-settings');
+    const canSalesAdmin =
+      authUser.isOwner || authUser.permissions.includes('sales-admin');
     const canTv =
       authUser.isOwner || authUser.permissions.includes('dashboard-tv');
 
@@ -2197,6 +2335,7 @@ export class AstonHubDO implements DurableObject {
             authUser.isOwner || authUser.permissions.includes('mod-settings')
           )
         : null,
+      salesCalls: canSalesAdmin ? this.salesStore.getRawState().calls : null,
       fleetSnapshot: canTv ? this.fleetStore.getSnapshot() : null,
       readState: this.getNotificationReadState(actorKey),
     });
@@ -5169,6 +5308,202 @@ export class AstonHubDO implements DurableObject {
     }
 
     // ------------------------------------------------------------------------
+    // Sales Call API (Geotagged photo + auto sales name + reverse geocode)
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/sales/reverse-geocode' && method === 'GET') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'sales-call',
+        'sales-admin',
+      ]);
+      if (errorResponse) return errorResponse;
+      const lat = Number(url.searchParams.get('lat'));
+      const lng = Number(url.searchParams.get('lng'));
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return jsonResponse(
+          { error: 'Koordinat lat dan lng tidak valid.' },
+          400
+        );
+      }
+      const result = await reverseGeocodeCoordinates(lat, lng);
+      return jsonResponse({
+        ok: true,
+        address: result?.address ?? '',
+        shortLabel: result?.shortLabel ?? '',
+      });
+    }
+
+    if (pathname === '/api/sales/calls' && method === 'GET') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, [
+          'sales-call',
+          'sales-admin',
+        ]);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toFoActor(authUser);
+      const isAdmin =
+        authUser.isOwner || authUser.permissions.includes('sales-admin');
+      return jsonResponse({
+        ok: true,
+        isAdmin,
+        salesName: authUser.name,
+        salesDepartment: authUser.department || 'Sales & Marketing',
+        calls: this.salesStore.listCalls({ actorKey: actor.key, isAdmin }),
+      });
+    }
+
+    if (pathname === '/api/sales/calls' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, [
+          'sales-call',
+          'sales-admin',
+        ]);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toFoActor(authUser);
+      const isAdmin =
+        authUser.isOwner || authUser.permissions.includes('sales-admin');
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const { record, photoBytes, photoMimeType, prunedPhotoIds } =
+          this.salesStore.createCall(
+            body as Parameters<SalesStore['createCall']>[0],
+            {
+              userKey: actor.key,
+              displayName: authUser.name,
+              department: authUser.department || 'Sales & Marketing',
+            }
+          );
+        const photoBase64 = encodeBytesToBase64(photoBytes);
+        await this.ctx.storage.put(`salesPhoto:${record.photoId}`, photoBase64);
+        for (const oldPhotoId of prunedPhotoIds) {
+          void this.ctx.storage.delete(`salesPhoto:${oldPhotoId}`);
+        }
+        const driveRes = await this.syncSalesCallToDashboardSheets(
+          record,
+          photoBase64,
+          photoMimeType
+        );
+        const finalRecord =
+          driveRes?.driveFileId
+            ? this.salesStore.setDriveFileInfo(
+                record.id,
+                driveRes.driveFileId,
+                driveRes.driveUrl || ''
+              ) || record
+            : record;
+        this.ctx.waitUntil(
+          this.dispatchPushToUsers(
+            (u) => u.isOwner || u.permissions.includes('sales-admin'),
+            {
+              id: `sales-call:${finalRecord.id}`,
+              category: 'sales_call',
+              severity: 'info',
+              title: `Sales Call: ${finalRecord.clientLocation}`,
+              body: `${finalRecord.salesName} · ${finalRecord.capturedTimeWita}${finalRecord.gpsAddress ? ` · ${finalRecord.gpsAddress}` : ''}`,
+              tag: `sales-call-${finalRecord.id}`,
+              targetTab: 'sales',
+            },
+            actor.key
+          )
+        );
+        return jsonResponse(
+          {
+            ok: true,
+            call: finalRecord,
+            calls: this.salesStore.listCalls({ actorKey: actor.key, isAdmin }),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan catatan Sales Call.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname.startsWith('/api/sales/photos/') && method === 'GET') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, [
+          'sales-call',
+          'sales-admin',
+        ]);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toFoActor(authUser);
+      const isAdmin =
+        authUser.isOwner || authUser.permissions.includes('sales-admin');
+      const photoId = decodeURIComponent(
+        pathname.slice('/api/sales/photos/'.length)
+      ).trim();
+      const record = this.salesStore.getCallByPhotoId(photoId);
+      if (!record) {
+        return jsonResponse({ error: 'Foto Sales Call tidak ditemukan.' }, 404);
+      }
+      if (!isAdmin && record.salesKey.toLowerCase() !== actor.key.toLowerCase()) {
+        return jsonResponse({ error: 'Tidak memiliki akses ke foto ini.' }, 403);
+      }
+      const storedBase64 = await this.ctx.storage.get<string>(
+        `salesPhoto:${photoId}`
+      );
+      if (!storedBase64) {
+        return jsonResponse({ error: 'Berkas foto tidak ditemukan.' }, 404);
+      }
+      const bytes = decodeBase64ToBytes(storedBase64);
+      return new Response(bytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/jpeg',
+          'Cache-Control': 'private, max-age=86400',
+        },
+      });
+    }
+
+    if (pathname.startsWith('/api/sales/calls/') && method === 'DELETE') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, [
+          'sales-call',
+          'sales-admin',
+        ]);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = this.toFoActor(authUser);
+      const isAdmin =
+        authUser.isOwner || authUser.permissions.includes('sales-admin');
+      const id = decodeURIComponent(
+        pathname.slice('/api/sales/calls/'.length)
+      ).trim();
+      try {
+        const removed = this.salesStore.deleteCall(id, {
+          actorKey: actor.key,
+          isAdmin,
+        });
+        if (!removed) {
+          return jsonResponse({ error: 'Data Sales Call tidak ditemukan.' }, 404);
+        }
+        await this.ctx.storage.delete(`salesPhoto:${removed.photoId}`);
+        this.ctx.waitUntil(this.deleteSalesCallFromDashboardSheets(removed));
+        return jsonResponse({
+          ok: true,
+          calls: this.salesStore.listCalls({ actorKey: actor.key, isAdmin }),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error ? err.message : 'Gagal menghapus Sales Call.',
+          },
+          403
+        );
+      }
+    }
+
+    // ------------------------------------------------------------------------
     // Work Orders API (Creator WA notification -> Target Dept updates status)
     // ------------------------------------------------------------------------
     if (pathname === '/api/workorders' && method === 'GET') {
@@ -5965,13 +6300,40 @@ export class AstonHubDO implements DurableObject {
     // ------------------------------------------------------------------------
     // MOD (Manager on Duty) Checklist, Verification, Report & Sheets Sync
     // ------------------------------------------------------------------------
+    const getAssignableModUsers = () =>
+      this.usersDb.users
+        .filter(
+          (u) =>
+            u.isActive &&
+            (u.isOwner ||
+              u.permissions.includes('mod') ||
+              u.permissions.includes('mod-settings'))
+        )
+        .map((u) => ({
+          userKey:
+            u.authType === 'staff' && u.username
+              ? `staff:${u.username}`
+              : `google:${u.email}`,
+          displayName: u.displayName,
+          department: u.department || '-',
+        }))
+        .sort((a, b) => a.displayName.localeCompare(b.displayName));
+
+    const buildModSnapshot = (
+      dateParam: string | undefined,
+      canManageSettings: boolean
+    ) => ({
+      ...this.modStore.getSnapshot(dateParam, canManageSettings),
+      assignableUsers: canManageSettings ? getAssignableModUsers() : [],
+    });
+
     if (pathname === '/api/mod/state' && method === 'GET') {
       const { user: authUser, errorResponse } =
         await this.requireAnyMenuPermission(request, ['mod', 'mod-settings']);
       if (errorResponse || !authUser) return errorResponse!;
       const dateParam = url.searchParams.get('date') ?? undefined;
       return jsonResponse(
-        this.modStore.getSnapshot(
+        buildModSnapshot(
           dateParam,
           authUser.permissions.includes('mod-settings')
         )
@@ -5994,11 +6356,13 @@ export class AstonHubDO implements DurableObject {
         const body = (await request.json().catch(() => ({}))) as {
           subSectionId?: string;
           qrCode?: string;
+          reportDate?: string;
         };
         const result = this.modStore.verifyQrCode(
           String(body.subSectionId || '').trim(),
           String(body.qrCode || '').trim(),
-          actor
+          actor,
+          typeof body.reportDate === 'string' ? body.reportDate : undefined
         );
         return jsonResponse({ ok: true, ...result });
       } catch (err) {
@@ -6029,10 +6393,13 @@ export class AstonHubDO implements DurableObject {
       try {
         const body = (await request.json().catch(() => ({}))) as {
           subSectionId?: string;
+          reportDate?: string;
           imageBase64?: string;
           mimeType?: string;
         };
         const subSectionId = String(body.subSectionId || '').trim();
+        const reportDate =
+          typeof body.reportDate === 'string' ? body.reportDate : undefined;
         const target = this.modStore.getTarget(subSectionId);
         const subTpl = this.modStore.getSubSection(subSectionId);
         if (!target || !subTpl) {
@@ -6053,6 +6420,12 @@ export class AstonHubDO implements DurableObject {
             400
           );
         }
+
+        this.modStore.assertChecklistExecutionAllowed(
+          subSectionId,
+          reportDate,
+          actor
+        );
 
         const check = await verifyModCaptureWithGemini({
           apiKey: (this.env.GEMINI_API_KEY || '').trim(),
@@ -6100,11 +6473,8 @@ export class AstonHubDO implements DurableObject {
         const msg =
           err instanceof Error
             ? err.message
-            : 'Gagal memverifikasi foto objek sekitar MOD.';
-        return jsonResponse(
-          { error: msg },
-          msg.includes('GEMINI_API_KEY') ? 503 : 400
-        );
+            : 'Gagal memverifikasi objek kamera MOD.';
+        return jsonResponse({ error: msg }, 400);
       }
     }
 
@@ -6166,7 +6536,7 @@ export class AstonHubDO implements DurableObject {
           {
             ok: true,
             submission,
-            state: this.modStore.getSnapshot(
+            state: buildModSnapshot(
               submission.reportDate,
               authUser.permissions.includes('mod-settings')
             ),
@@ -6210,7 +6580,7 @@ export class AstonHubDO implements DurableObject {
         this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({
           ok: true,
-          state: this.modStore.getSnapshot(dateParam, true),
+          state: buildModSnapshot(dateParam, true),
         });
       } catch (err) {
         return jsonResponse(
@@ -6248,7 +6618,7 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({
           ok: true,
           target,
-          state: this.modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         return jsonResponse(
@@ -6257,6 +6627,108 @@ export class AstonHubDO implements DurableObject {
               err instanceof Error
                 ? err.message
                 : 'Gagal membuat QR Code acak MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/mod/settings/schedule' && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'mod-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          date?: string;
+          assignedUserKey?: string;
+          assignedUserName?: string;
+          assignedDepartment?: string;
+        };
+        const date = typeof body.date === 'string' ? body.date.trim() : '';
+        const assignedUserKey =
+          typeof body.assignedUserKey === 'string'
+            ? body.assignedUserKey.trim()
+            : '';
+        const assignable = getAssignableModUsers().find(
+          (u) => u.userKey.toLowerCase() === assignedUserKey.toLowerCase()
+        );
+        const schedule = this.modStore.upsertSchedule(
+          {
+            date,
+            assignedUserKey: assignable?.userKey || assignedUserKey,
+            assignedUserName:
+              assignable?.displayName ||
+              (typeof body.assignedUserName === 'string'
+                ? body.assignedUserName.trim()
+                : ''),
+            assignedDepartment:
+              assignable?.department ||
+              (typeof body.assignedDepartment === 'string'
+                ? body.assignedDepartment.trim()
+                : '-'),
+          },
+          actor
+        );
+        this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          schedule,
+          state: buildModSnapshot(date, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan jadwal MOD.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/mod/settings/schedule/') &&
+      method === 'DELETE'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'mod-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor: ModActorInfo = {
+        userKey:
+          authUser.authType === 'staff' && authUser.username
+            ? `staff:${authUser.username}`
+            : `google:${authUser.email}`,
+        displayName: authUser.name,
+        department: authUser.department || '-',
+      };
+      try {
+        const date = decodeURIComponent(
+          pathname.slice('/api/mod/settings/schedule/'.length)
+        ).trim();
+        const dateParam = url.searchParams.get('date') ?? undefined;
+        this.modStore.deleteSchedule(date, actor);
+        this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          state: buildModSnapshot(dateParam, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menghapus jadwal MOD.',
           },
           400
         );
@@ -6301,6 +6773,14 @@ export class AstonHubDO implements DurableObject {
               typeof body.expectedCode === 'string'
                 ? body.expectedCode
                 : undefined,
+            activeStartTime:
+              typeof body.activeStartTime === 'string'
+                ? body.activeStartTime
+                : undefined,
+            activeEndTime:
+              typeof body.activeEndTime === 'string'
+                ? body.activeEndTime
+                : undefined,
             referenceImageUrl:
               typeof body.referenceImageUrl === 'string'
                 ? body.referenceImageUrl
@@ -6321,7 +6801,7 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({
           ok: true,
           target,
-          state: this.modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         return jsonResponse(
@@ -6360,7 +6840,7 @@ export class AstonHubDO implements DurableObject {
           {
             ok: true,
             section,
-            state: this.modStore.getSnapshot(undefined, true),
+            state: buildModSnapshot(undefined, true),
           },
           201
         );
@@ -6430,7 +6910,7 @@ export class AstonHubDO implements DurableObject {
             {
               ok: true,
               subSection,
-              state: this.modStore.getSnapshot(undefined, true),
+              state: buildModSnapshot(undefined, true),
             },
             201
           );
@@ -6482,7 +6962,7 @@ export class AstonHubDO implements DurableObject {
             return jsonResponse({
               ok: true,
               section,
-              state: this.modStore.getSnapshot(undefined, true),
+              state: buildModSnapshot(undefined, true),
             });
           } else {
             const body = (await request.json().catch(() => ({}))) as { reason?: string };
@@ -6494,7 +6974,7 @@ export class AstonHubDO implements DurableObject {
             this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
             return jsonResponse({
               ok: true,
-              state: this.modStore.getSnapshot(undefined, true),
+              state: buildModSnapshot(undefined, true),
             });
           }
         } catch (err) {
@@ -6540,7 +7020,7 @@ export class AstonHubDO implements DurableObject {
           return jsonResponse({
             ok: true,
             questions,
-            state: this.modStore.getSnapshot(undefined, true),
+            state: buildModSnapshot(undefined, true),
           });
         } catch (err) {
           return jsonResponse(
@@ -6592,7 +7072,7 @@ export class AstonHubDO implements DurableObject {
             return jsonResponse({
               ok: true,
               question,
-              state: this.modStore.getSnapshot(undefined, true),
+              state: buildModSnapshot(undefined, true),
             });
           } else {
             const body = (await request.json().catch(() => ({}))) as { reason?: string };
@@ -6605,7 +7085,7 @@ export class AstonHubDO implements DurableObject {
             this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
             return jsonResponse({
               ok: true,
-              state: this.modStore.getSnapshot(undefined, true),
+              state: buildModSnapshot(undefined, true),
             });
           }
         } catch (err) {
@@ -6656,7 +7136,7 @@ export class AstonHubDO implements DurableObject {
             {
               ok: true,
               question,
-              state: this.modStore.getSnapshot(undefined, true),
+              state: buildModSnapshot(undefined, true),
             },
             201
           );
@@ -6708,7 +7188,7 @@ export class AstonHubDO implements DurableObject {
             return jsonResponse({
               ok: true,
               subSection,
-              state: this.modStore.getSnapshot(undefined, true),
+              state: buildModSnapshot(undefined, true),
             });
           } else {
             const body = (await request.json().catch(() => ({}))) as { reason?: string };
@@ -6720,7 +7200,7 @@ export class AstonHubDO implements DurableObject {
             this.ctx.waitUntil(this.modStore.autoSyncToGoogleSheetsIfEnabled());
             return jsonResponse({
               ok: true,
-              state: this.modStore.getSnapshot(undefined, true),
+              state: buildModSnapshot(undefined, true),
             });
           }
         } catch (err) {
@@ -6773,7 +7253,7 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({
           ok: true,
           sheetsSync,
-          state: this.modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         return jsonResponse(
@@ -6810,7 +7290,7 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({
           ok: true,
           ...result,
-          state: this.modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         return jsonResponse(
@@ -6842,7 +7322,7 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({
           ok: true,
           ...result,
-          state: this.modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         return jsonResponse(
@@ -6874,7 +7354,7 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({
           ok: true,
           ...result,
-          state: this.modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         return jsonResponse(

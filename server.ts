@@ -68,15 +68,22 @@ import {
   type ModActorInfo,
   type ModAnswerEntry,
 } from './server/modStore.ts';
+import {
+  encodeBytesToBase64,
+  reverseGeocodeCoordinates,
+  salesStore,
+} from './server/salesStore.ts';
 import type { ModQuestionType, ModVerificationType } from './src/data/modTemplate.ts';
 import { verifyModCaptureWithGemini } from './server/modVisionVerifier.ts';
 import { dispatchWorkOrderWhatsApp } from './server/waNotifier.ts';
 import { buildUserNotifications } from './server/notificationsBuilder.ts';
 import {
+  doesDepartmentMatch,
   getPushActorKey,
   sendWebPushBroadcast,
   type PushSubscriptionRecord,
   type WebPushMessagePayload,
+  type WebPushSendResult,
 } from './server/webPush.ts';
 import { attachAstonRemote } from './server/astonRemoteServer.ts';
 import type { SignageMediaItem, SignageTransitionType } from './src/types';
@@ -1330,6 +1337,20 @@ async function startServer() {
   const dashboardSignageSyncProvider = {
     getSignage: getSignageSnapshotForSync,
     restoreSignage: restoreSignageFromSync,
+    getSalesCalls: () => salesStore.getRawState().calls,
+    restoreSalesCalls: (calls: Parameters<typeof salesStore.restoreCalls>[0]) =>
+      salesStore.restoreCalls(calls),
+    readSalesPhotoBase64: (photoId: string) => {
+      const bytes = salesStore.readDiskPhoto(photoId);
+      return bytes ? encodeBytesToBase64(bytes) : null;
+    },
+    onSalesDrivePhotoUploaded: (
+      callId: string,
+      driveFileId: string,
+      driveUrl: string
+    ) => {
+      salesStore.setDriveFileInfo(callId, driveFileId, driveUrl);
+    },
   };
   const autoSyncDashboardSheets = () => {
     void usersStore.autoSyncToGoogleSheetsIfEnabled(dashboardSignageSyncProvider);
@@ -1799,10 +1820,10 @@ async function startServer() {
       authUser.isOwner ||
       authUser.permissions.includes('mod') ||
       authUser.permissions.includes('mod-settings');
+    const canSalesAdmin =
+      authUser.isOwner || authUser.permissions.includes('sales-admin');
     const canTv =
-      authUser.isOwner ||
-      authUser.permissions.includes('dashboard-tv') ||
-      authUser.permissions.includes('users');
+      authUser.isOwner || authUser.permissions.includes('dashboard-tv');
 
     return buildUserNotifications({
       actor: {
@@ -1834,6 +1855,7 @@ async function startServer() {
             authUser.isOwner || authUser.permissions.includes('mod-settings')
           )
         : null,
+      salesCalls: canSalesAdmin ? salesStore.getRawState().calls : null,
       fleetSnapshot: canTv ? fleetStore.getSnapshot() : null,
       readState: usersStore.getNotificationReadState(actorKey),
     });
@@ -1862,8 +1884,14 @@ async function startServer() {
   const dispatchPushToSubscriptions = async (
     subscriptions: PushSubscriptionRecord[],
     payload: WebPushMessagePayload
-  ): Promise<{ sentCount: number; failedCount: number }> => {
-    if (!subscriptions.length) return { sentCount: 0, failedCount: 0 };
+  ): Promise<{
+    sentCount: number;
+    failedCount: number;
+    results: WebPushSendResult[];
+  }> => {
+    if (!subscriptions.length) {
+      return { sentCount: 0, failedCount: 0, results: [] };
+    }
     const vapidKeys = await usersStore.getOrCreateVapidKeys();
     const result = await sendWebPushBroadcast({
       vapidKeys,
@@ -1873,7 +1901,11 @@ async function startServer() {
     if (result.expiredEndpoints.length > 0) {
       usersStore.prunePushSubscriptionsByEndpoints(result.expiredEndpoints);
     }
-    return { sentCount: result.sentCount, failedCount: result.failedCount };
+    return {
+      sentCount: result.sentCount,
+      failedCount: result.failedCount,
+      results: result.results,
+    };
   };
 
   const dispatchPushToUsers = async (
@@ -1939,6 +1971,29 @@ async function startServer() {
     res.json({ ok: true, removed });
   });
 
+  app.post('/api/push/verify', requireRegisteredUser, async (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const actorKey = getPushActorKey(authUser);
+    const endpoint =
+      typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    try {
+      const keys = await usersStore.getOrCreateVapidKeys();
+      const subs = usersStore.listPushSubscriptionsForActor(actorKey);
+      const registered = Boolean(
+        endpoint && subs.some((s) => s.endpoint === endpoint)
+      );
+      res.json({ ok: true, registered, vapidPublicKey: keys.publicKey });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memverifikasi status push perangkat.',
+      });
+    }
+  });
+
   app.post('/api/push/test', requireRegisteredUser, async (req, res) => {
     const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
       .authUser;
@@ -1947,7 +2002,7 @@ async function startServer() {
     if (subs.length === 0) {
       res.status(400).json({
         error:
-          'Perangkat ini belum terdaftar untuk notifikasi HP. Ketuk "Aktifkan Notifikasi HP" terlebih dahulu.',
+          'Perangkat ini belum terdaftar untuk notifikasi HP. Ketuk "Aktifkan" terlebih dahulu.',
       });
       return;
     }
@@ -1961,13 +2016,19 @@ async function startServer() {
       targetTab: 'dashboard',
     });
     if (result.sentCount === 0) {
+      const firstErr = result.results.find((r) => !r.ok)?.error;
       res.status(502).json({
-        error:
-          'Gagal mengirim tes ke layanan push perangkat. Nonaktifkan lalu aktifkan ulang notifikasi HP.',
+        error: firstErr
+          ? `Layanan push menolak pengiriman (${firstErr}). Ketuk Matikan lalu Aktifkan ulang.`
+          : 'Gagal mengirim tes ke layanan push perangkat. Nonaktifkan lalu aktifkan ulang notifikasi HP.',
       });
       return;
     }
-    res.json({ ok: true, ...result });
+    res.json({
+      ok: true,
+      sentCount: result.sentCount,
+      failedCount: result.failedCount,
+    });
   });
 
   // Users Management CRUD & Access Requests (protected by 'users' menu permission)
@@ -2443,6 +2504,28 @@ async function startServer() {
         return;
       }
       void foStore.autoSyncToGoogleSheetsIfEnabled();
+      const offerActor = toFoActor(authUser);
+      if (updated.status === 'done' || updated.status === 'in_progress') {
+        void dispatchPushToUsers(
+          (u) =>
+            u.permissions.includes('fo') ||
+            u.permissions.includes('fo-offer-handle'),
+          {
+            id: `offer:${updated.id}:${updated.status}:${updated.updatedAt}`,
+            category: 'fo_offer',
+            severity: updated.status === 'done' ? 'info' : 'warning',
+            title:
+              updated.status === 'done'
+                ? `Offer Handle Selesai: Kamar ${updated.roomNumber || '-'}`
+                : `Offer Handle Diproses: Kamar ${updated.roomNumber || '-'}`,
+            body: `${updated.guestName ? `${updated.guestName} · ` : ''}${updated.detail.slice(0, 90)} (${offerActor.name})`,
+            tag: `fo-offer-${updated.id}`,
+            targetTab: 'fo',
+            targetSubTab: 'offer-handle',
+          },
+          offerActor.key
+        );
+      }
       res.json({ ok: true, offer: updated, ...foStore.getOffersSnapshot() });
     } catch (err) {
       const msg =
@@ -2592,6 +2675,149 @@ async function startServer() {
   });
 
   // ============================================================================
+  // Sales Call API (Geotagged photo + auto sales name + reverse geocode)
+  // ============================================================================
+  const salesAnyGuard = requireAnyMenuPermission(['sales-call', 'sales-admin']);
+
+  app.get('/api/sales/reverse-geocode', salesAnyGuard, async (req, res) => {
+    const lat = Number(req.query?.lat);
+    const lng = Number(req.query?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      res.status(400).json({ error: 'Koordinat lat dan lng tidak valid.' });
+      return;
+    }
+    const result = await reverseGeocodeCoordinates(lat, lng);
+    res.json({
+      ok: true,
+      address: result?.address ?? '',
+      shortLabel: result?.shortLabel ?? '',
+    });
+  });
+
+  app.get('/api/sales/calls', salesAnyGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const actor = toFoActor(authUser);
+    const isAdmin =
+      authUser.isOwner || authUser.permissions.includes('sales-admin');
+    const calls = salesStore.listCalls({ actorKey: actor.key, isAdmin });
+    res.json({
+      ok: true,
+      isAdmin,
+      salesName: authUser.name,
+      salesDepartment: authUser.department || 'Sales & Marketing',
+      calls,
+    });
+  });
+
+  app.post('/api/sales/calls', salesAnyGuard, async (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const actor = toFoActor(authUser);
+    const isAdmin =
+      authUser.isOwner || authUser.permissions.includes('sales-admin');
+    try {
+      const { record, photoBytes, photoMimeType } = salesStore.createCall(
+        req.body ?? {},
+        {
+          userKey: actor.key,
+          displayName: authUser.name,
+          department: authUser.department || 'Sales & Marketing',
+        }
+      );
+      const driveRes = await usersStore.syncSalesCallToGoogleSheets(
+        record,
+        encodeBytesToBase64(photoBytes),
+        photoMimeType
+      );
+      const finalRecord =
+        driveRes?.driveFileId
+          ? salesStore.setDriveFileInfo(
+              record.id,
+              driveRes.driveFileId,
+              driveRes.driveUrl || ''
+            ) || record
+          : record;
+      void dispatchPushToUsers(
+        (u) => u.isOwner || u.permissions.includes('sales-admin'),
+        {
+          id: `sales-call:${finalRecord.id}`,
+          category: 'sales_call',
+          severity: 'info',
+          title: `Sales Call: ${finalRecord.clientLocation}`,
+          body: `${finalRecord.salesName} · ${finalRecord.capturedTimeWita}${finalRecord.gpsAddress ? ` · ${finalRecord.gpsAddress}` : ''}`,
+          tag: `sales-call-${finalRecord.id}`,
+          targetTab: 'sales',
+        },
+        actor.key
+      );
+      res.status(201).json({
+        ok: true,
+        call: finalRecord,
+        calls: salesStore.listCalls({ actorKey: actor.key, isAdmin }),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan catatan Sales Call.',
+      });
+    }
+  });
+
+  app.get('/api/sales/photos/:photoId', salesAnyGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const actor = toFoActor(authUser);
+    const isAdmin =
+      authUser.isOwner || authUser.permissions.includes('sales-admin');
+    const photoId = String(req.params.photoId || '').trim();
+    const record = salesStore.getCallByPhotoId(photoId);
+    if (!record) {
+      res.status(404).json({ error: 'Foto Sales Call tidak ditemukan.' });
+      return;
+    }
+    if (!isAdmin && record.salesKey.toLowerCase() !== actor.key.toLowerCase()) {
+      res.status(403).json({ error: 'Tidak memiliki akses ke foto ini.' });
+      return;
+    }
+    const bytes = salesStore.readDiskPhoto(photoId);
+    if (!bytes) {
+      res.status(404).json({ error: 'Berkas foto tidak ditemukan.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.send(Buffer.from(bytes));
+  });
+
+  app.delete('/api/sales/calls/:id', salesAnyGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const actor = toFoActor(authUser);
+    const isAdmin =
+      authUser.isOwner || authUser.permissions.includes('sales-admin');
+    const id = String(req.params.id || '').trim();
+    try {
+      const removed = salesStore.deleteCall(id, {
+        actorKey: actor.key,
+        isAdmin,
+      });
+      if (!removed) {
+        res.status(404).json({ error: 'Data Sales Call tidak ditemukan.' });
+        return;
+      }
+      void usersStore.deleteSalesCallFromGoogleSheets(removed);
+      res.json({
+        ok: true,
+        calls: salesStore.listCalls({ actorKey: actor.key, isAdmin }),
+      });
+    } catch (err) {
+      res.status(403).json({
+        error:
+          err instanceof Error ? err.message : 'Gagal menghapus Sales Call.',
+      });
+    }
+  });
+
+  // ============================================================================
   // Work Orders API (Cross-department orders with creator WA dispatch + dept lock)
   // ============================================================================
   app.get('/api/workorders', requireMenuPermission('workorder'), (_req, res) => {
@@ -2625,16 +2851,13 @@ async function startServer() {
         foStore.attachWorkOrderWaDispatch(created.id, waNotification, actor) ??
         created;
       void foStore.autoSyncToGoogleSheetsIfEnabled();
-      const woTargetDept = workOrder.department.trim().toLowerCase();
       const woRoomLabel = workOrder.roomNumber
         ? ` · Area ${workOrder.roomNumber}`
         : '';
       void dispatchPushToUsers(
         (u) =>
-          u.isOwner ||
-          u.permissions.includes('users') ||
-          (u.permissions.includes('workorder') &&
-            (u.department || '').trim().toLowerCase() === woTargetDept),
+          u.permissions.includes('workorder') &&
+          (u.isOwner || doesDepartmentMatch(u.department, workOrder.department)),
         {
           id: `wo:${workOrder.id}:${workOrder.status}:${workOrder.updatedAt}`,
           category: 'work_order',
@@ -2686,7 +2909,8 @@ async function startServer() {
         updated.createdByKey !== woActor.key
       ) {
         void dispatchPushToUsers(
-          (_u, key) => key === updated.createdByKey,
+          (u, key) =>
+            key === updated.createdByKey && u.permissions.includes('workorder'),
           {
             id: `wo-mine:${updated.id}:${updated.status}:${updated.updatedAt}`,
             category: 'work_order',
@@ -3223,13 +3447,41 @@ async function startServer() {
   const canManageMod = (user: ResolvedSessionUser): boolean =>
     user.permissions.includes('mod-settings');
 
+  const getAssignableModUsers = () =>
+    usersStore
+      .listUsers()
+      .filter(
+        (u) =>
+          u.isActive &&
+          (u.isOwner ||
+            u.permissions.includes('mod') ||
+            u.permissions.includes('mod-settings'))
+      )
+      .map((u) => ({
+        userKey:
+          u.authType === 'staff' && u.username
+            ? `staff:${u.username}`
+            : `google:${u.email}`,
+        displayName: u.displayName,
+        department: u.department || '-',
+      }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+
+  const buildModSnapshot = (
+    dateParam: string | undefined,
+    canManageSettings: boolean
+  ) => ({
+    ...modStore.getSnapshot(dateParam, canManageSettings),
+    assignableUsers: canManageSettings ? getAssignableModUsers() : [],
+  });
+
   app.get(
     '/api/mod/state',
     requireAnyMenuPermission(['mod', 'mod-settings']),
     (req, res) => {
       const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
       const dateParam = typeof req.query?.date === 'string' ? req.query.date : undefined;
-      res.json(modStore.getSnapshot(dateParam, canManageMod(authUser)));
+      res.json(buildModSnapshot(dateParam, canManageMod(authUser)));
     }
   );
 
@@ -3242,7 +3494,9 @@ async function startServer() {
       try {
         const subSectionId = String(req.body?.subSectionId || '').trim();
         const qrCode = String(req.body?.qrCode || '').trim();
-        const result = modStore.verifyQrCode(subSectionId, qrCode, actor);
+        const reportDate =
+          typeof req.body?.reportDate === 'string' ? req.body.reportDate : undefined;
+        const result = modStore.verifyQrCode(subSectionId, qrCode, actor, reportDate);
         res.json({ ok: true, ...result });
       } catch (err) {
         res.status(400).json({
@@ -3263,6 +3517,8 @@ async function startServer() {
       const actor = toModActor(authUser);
       try {
         const subSectionId = String(req.body?.subSectionId || '').trim();
+        const reportDate =
+          typeof req.body?.reportDate === 'string' ? req.body.reportDate : undefined;
         const imageBase64 =
           typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : '';
         const mimeType =
@@ -3286,6 +3542,8 @@ async function startServer() {
           });
           return;
         }
+
+        modStore.assertChecklistExecutionAllowed(subSectionId, reportDate, actor);
 
         const apiKey = (process.env.GEMINI_API_KEY || '').trim();
         const check = await verifyModCaptureWithGemini({
@@ -3333,10 +3591,8 @@ async function startServer() {
         const msg =
           err instanceof Error
             ? err.message
-            : 'Gagal memverifikasi foto objek sekitar MOD.';
-        res
-          .status(msg.includes('GEMINI_API_KEY') ? 503 : 400)
-          .json({ error: msg });
+            : 'Gagal memverifikasi objek kamera MOD.';
+        res.status(400).json({ error: msg });
       }
     }
   );
@@ -3379,7 +3635,7 @@ async function startServer() {
         res.status(201).json({
           ok: true,
           submission,
-          state: modStore.getSnapshot(submission.reportDate, canManageMod(authUser)),
+          state: buildModSnapshot(submission.reportDate, canManageMod(authUser)),
         });
       } catch (err) {
         res.status(400).json({
@@ -3406,7 +3662,7 @@ async function startServer() {
         void modStore.autoSyncToGoogleSheetsIfEnabled();
         res.json({
           ok: true,
-          state: modStore.getSnapshot(dateParam, true),
+          state: buildModSnapshot(dateParam, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3440,6 +3696,10 @@ async function startServer() {
                 : undefined,
             expectedCode:
               typeof body.expectedCode === 'string' ? body.expectedCode : undefined,
+            activeStartTime:
+              typeof body.activeStartTime === 'string' ? body.activeStartTime : undefined,
+            activeEndTime:
+              typeof body.activeEndTime === 'string' ? body.activeEndTime : undefined,
             referenceImageUrl:
               typeof body.referenceImageUrl === 'string'
                 ? body.referenceImageUrl
@@ -3460,7 +3720,7 @@ async function startServer() {
         res.json({
           ok: true,
           target,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3468,6 +3728,77 @@ async function startServer() {
             err instanceof Error
               ? err.message
               : 'Gagal memperbarui target verifikasi MOD.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/mod/settings/schedule',
+    requireMenuPermission('mod-settings'),
+    (req, res) => {
+      const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+      const actor = toModActor(authUser);
+      try {
+        const date = typeof req.body?.date === 'string' ? req.body.date.trim() : '';
+        const assignedUserKey =
+          typeof req.body?.assignedUserKey === 'string'
+            ? req.body.assignedUserKey.trim()
+            : '';
+        const assignable = getAssignableModUsers().find(
+          (u) => u.userKey.toLowerCase() === assignedUserKey.toLowerCase()
+        );
+        const schedule = modStore.upsertSchedule(
+          {
+            date,
+            assignedUserKey: assignable?.userKey || assignedUserKey,
+            assignedUserName:
+              assignable?.displayName ||
+              (typeof req.body?.assignedUserName === 'string'
+                ? req.body.assignedUserName.trim()
+                : ''),
+            assignedDepartment:
+              assignable?.department ||
+              (typeof req.body?.assignedDepartment === 'string'
+                ? req.body.assignedDepartment.trim()
+                : '-'),
+          },
+          actor
+        );
+        void modStore.autoSyncToGoogleSheetsIfEnabled();
+        res.json({
+          ok: true,
+          schedule,
+          state: buildModSnapshot(date, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error ? err.message : 'Gagal menyimpan jadwal MOD.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/mod/settings/schedule/:date',
+    requireMenuPermission('mod-settings'),
+    (req, res) => {
+      const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+      const actor = toModActor(authUser);
+      try {
+        const date = decodeURIComponent(String(req.params.date || '').trim());
+        const dateParam = typeof req.query?.date === 'string' ? req.query.date : undefined;
+        modStore.deleteSchedule(date, actor);
+        void modStore.autoSyncToGoogleSheetsIfEnabled();
+        res.json({
+          ok: true,
+          state: buildModSnapshot(dateParam, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error ? err.message : 'Gagal menghapus jadwal MOD.',
         });
       }
     }
@@ -3486,7 +3817,7 @@ async function startServer() {
         res.json({
           ok: true,
           target,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3513,7 +3844,7 @@ async function startServer() {
         res.status(201).json({
           ok: true,
           section,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3549,7 +3880,7 @@ async function startServer() {
         res.json({
           ok: true,
           section,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3575,7 +3906,7 @@ async function startServer() {
         void modStore.autoSyncToGoogleSheetsIfEnabled();
         res.json({
           ok: true,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3630,7 +3961,7 @@ async function startServer() {
         res.status(201).json({
           ok: true,
           subSection,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3668,7 +3999,7 @@ async function startServer() {
         res.json({
           ok: true,
           subSection,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3694,7 +4025,7 @@ async function startServer() {
         void modStore.autoSyncToGoogleSheetsIfEnabled();
         res.json({
           ok: true,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3732,7 +4063,7 @@ async function startServer() {
         res.status(201).json({
           ok: true,
           question,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3774,7 +4105,7 @@ async function startServer() {
         res.json({
           ok: true,
           question,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3804,7 +4135,7 @@ async function startServer() {
         res.json({
           ok: true,
           questions,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3834,7 +4165,7 @@ async function startServer() {
         void modStore.autoSyncToGoogleSheetsIfEnabled();
         res.json({
           ok: true,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3871,7 +4202,7 @@ async function startServer() {
         res.json({
           ok: true,
           sheetsSync,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3900,7 +4231,7 @@ async function startServer() {
         res.json({
           ok: true,
           ...result,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3924,7 +4255,7 @@ async function startServer() {
         res.json({
           ok: true,
           ...result,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -3948,7 +4279,7 @@ async function startServer() {
         res.json({
           ok: true,
           ...result,
-          state: modStore.getSnapshot(undefined, true),
+          state: buildModSnapshot(undefined, true),
         });
       } catch (err) {
         res.status(400).json({
@@ -5539,10 +5870,7 @@ async function startServer() {
           if (oldest) dispatchedTvAlertIds.delete(oldest);
         }
         void dispatchPushToUsers(
-          (u) =>
-            u.isOwner ||
-            u.permissions.includes('dashboard-tv') ||
-            u.permissions.includes('users'),
+          (u) => u.isOwner || u.permissions.includes('dashboard-tv'),
           {
             id: `tv-alert:${alt.id}`,
             category: 'tv_alert',

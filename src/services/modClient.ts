@@ -8,12 +8,17 @@ import type {
   ModVerificationType,
 } from '../data/modTemplate';
 
+import type { ModScheduleEntry } from '../utils/modScheduleUtils';
+
+export type { ModScheduleEntry };
+
 export type ModHistoryCategory =
   | 'mod_submit'
   | 'mod_target_update'
   | 'mod_qr_regenerate'
   | 'mod_submission_delete'
   | 'mod_template_update'
+  | 'mod_schedule_update'
   | 'sheets_sync';
 
 export interface ModTargetConfig {
@@ -24,6 +29,8 @@ export interface ModTargetConfig {
   targetLabel: string;
   targetDescription: string;
   expectedCode?: string;
+  activeStartTime?: string;
+  activeEndTime?: string;
   qrConfigured: boolean;
   qrToken?: string;
   qrVersion: number;
@@ -32,6 +39,12 @@ export interface ModTargetConfig {
   referenceImageFileName?: string;
   updatedAt: string;
   updatedBy: string;
+}
+
+export interface ModAssignableUser {
+  userKey: string;
+  displayName: string;
+  department: string;
 }
 
 export interface ModAnswerEntry {
@@ -80,6 +93,9 @@ export interface ModSnapshot {
   currentTimeWita: string;
   sections: ModSectionTemplate[];
   targets: Record<string, ModTargetConfig>;
+  schedules: ModScheduleEntry[];
+  scheduleForSelectedDate: ModScheduleEntry | null;
+  assignableUsers?: ModAssignableUser[];
   submissions: ModSubSectionSubmission[];
   reportSubmissions: ModSubSectionSubmission[];
   history: ModHistoryEntry[];
@@ -117,12 +133,13 @@ export async function fetchModState(date?: string): Promise<ModSnapshot> {
 
 export async function verifyModQr(
   subSectionId: string,
-  qrCode: string
+  qrCode: string,
+  reportDate?: string
 ): Promise<ModVerificationReceipt> {
   const res = await authFetch('/api/mod/verify-qr', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ subSectionId, qrCode }),
+    body: JSON.stringify({ subSectionId, qrCode, reportDate }),
   });
   return parseJsonOrThrow<ModVerificationReceipt>(
     res,
@@ -133,12 +150,13 @@ export async function verifyModQr(
 export async function verifyModCapture(
   subSectionId: string,
   imageBase64: string,
-  mimeType = 'image/jpeg'
+  mimeType = 'image/jpeg',
+  reportDate?: string
 ): Promise<ModVerificationReceipt> {
   const res = await authFetch('/api/mod/verify-capture', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ subSectionId, imageBase64, mimeType }),
+    body: JSON.stringify({ subSectionId, imageBase64, mimeType, reportDate }),
   });
   return parseJsonOrThrow<ModVerificationReceipt>(
     res,
@@ -399,6 +417,8 @@ export async function updateModTargetConfig(
     targetLabel?: string;
     targetDescription?: string;
     expectedCode?: string;
+    activeStartTime?: string;
+    activeEndTime?: string;
     referenceImageUrl?: string;
     referenceImageFileId?: string;
     referenceImageFileName?: string;
@@ -418,6 +438,39 @@ export async function updateModTargetConfig(
     target: ModTargetConfig;
     state: ModSnapshot;
   }>(res, 'Gagal memperbarui target verifikasi MOD.');
+}
+
+export async function saveModSchedule(payload: {
+  date: string;
+  assignedUserKey: string;
+  assignedUserName?: string;
+  assignedDepartment?: string;
+}): Promise<{ ok: boolean; schedule: ModScheduleEntry; state: ModSnapshot }> {
+  const res = await authFetch('/api/mod/settings/schedule', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<{
+    ok: boolean;
+    schedule: ModScheduleEntry;
+    state: ModSnapshot;
+  }>(res, 'Gagal menyimpan jadwal MOD.');
+}
+
+export async function deleteModSchedule(
+  date: string,
+  selectedDate?: string
+): Promise<{ ok: boolean; state: ModSnapshot }> {
+  const qs = selectedDate ? `?date=${encodeURIComponent(selectedDate)}` : '';
+  const res = await authFetch(
+    `/api/mod/settings/schedule/${encodeURIComponent(date)}${qs}`,
+    { method: 'DELETE' }
+  );
+  return parseJsonOrThrow<{ ok: boolean; state: ModSnapshot }>(
+    res,
+    'Gagal menghapus jadwal MOD.'
+  );
 }
 
 export async function regenerateModTargetQr(

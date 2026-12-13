@@ -34,11 +34,12 @@ export interface WebPushMessagePayload {
     | 'fo_offer'
     | 'meal_feedback'
     | 'mod_report'
+    | 'sales_call'
     | 'tv_alert'
     | 'system';
   severity?: 'info' | 'warning' | 'urgent';
   tag?: string;
-  targetTab?: 'dashboard' | 'fo' | 'workorder' | 'meal' | 'mod' | 'it';
+  targetTab?: 'dashboard' | 'fo' | 'workorder' | 'meal' | 'mod' | 'sales' | 'it';
   targetSubTab?:
     | 'signage'
     | 'dashboard-tv'

@@ -1,4 +1,5 @@
 import {
+  Briefcase,
   ClipboardList,
   Languages,
   Monitor,
@@ -20,6 +21,7 @@ export type ManualFeatureKey =
   | 'workorder'
   | 'meal'
   | 'mod'
+  | 'sales'
   | 'remote'
   | 'users';
 
@@ -245,18 +247,18 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
   mod: {
     key: 'mod',
     title: 'Manual Manager on Duty (MOD)',
-    subtitle: 'Panduan lengkap inspeksi 18 section MOD, verifikasi 1x selfie per section + foto unik tiap sub-section, dan ekspor laporan.',
+    subtitle: 'Panduan lengkap inspeksi 18 section MOD, jadwal petugas harian, jam aktif checklist, verifikasi kamera live, dan ekspor laporan.',
     icon: ShieldCheck,
     steps: [
       {
-        heading: '1. Pilih Tanggal, Section (5 Baris Scroll) & Sub-Section',
+        heading: '1. Pilih Tanggal, Filter Kategori & Sub-Section',
         detail:
-          'Login terlebih dahulu lalu buka menu MOD. Pilih tanggal laporan, pilih salah satu dari 18 Section pada daftar sebelah kiri (tampil 5 baris, gulir untuk section lain), lalu klik Sub-Section (No. 1–54) yang akan diperiksa. Section dan sub-section yang selesai otomatis bertanda Done.',
+          'Login terlebih dahulu lalu buka menu MOD. Jika Admin menetapkan petugas MOD pada tanggal tersebut, hanya petugas terjadwal yang dapat memproses checklist (user lain melihat pesan nama petugas terjadwal). Gunakan filter Semua, Belum Dikerjakan, Sudah Masuk Waktu, atau Done untuk mencari checklist dengan cepat.',
       },
       {
-        heading: '2. Verifikasi 2 Tahap (1x Selfie per Section + Wajib Unik per Sub)',
+        heading: '2. Verifikasi 2 Tahap Otomatis (Tanpa Upload/Capture Manual)',
         detail:
-          'Pada panel target, periksa contoh foto/target yang ditetapkan Admin lalu klik Mulai Verifikasi. Di sub-section pertama dalam satu Section, kamera depan mendeteksi wajah manusia secara lokal (1x selfie per section, foto selfie tidak disimpan). Setelah wajah terkonfirmasi—atau langsung pada sub-section berikutnya di section yang sama—kamera otomatis membuka kamera belakang untuk memindai objek unik, nomor/kode area, atau QR Code fisik khusus sub-section tersebut.',
+          'Pastikan sub-section sedang berada dalam Jam Aktif (WITA) yang ditetapkan Admin. Klik Mulai Verifikasi: di sub-section pertama dalam satu Section, kamera depan memindai wajah secara otomatis (1x selfie per section). Berikutnya kamera belakang terbuka — cukup arahkan ke objek/kode/QR target hingga progres mencapai 100% secara otomatis tanpa tombol capture atau upload.',
       },
       {
         heading: '3. Isi Checklist, Remark & Lampiran Foto (Google Drive)',
@@ -264,14 +266,45 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
           'Setelah verifikasi berhasil, daftar pertanyaan inspeksi terbuka. Pilih Yes/No, isi Remark atau teks temuan, dan unggah foto lampiran (maks. 10 MB otomatis tersimpan di Google Drive). Klik Submit untuk mencatat jam selesai (WITA) ke kolom Time pada MOD Report.',
       },
       {
-        heading: '4. Laporan Resmi, Ekspor & Pengaturan Admin MOD',
+        heading: '4. Laporan Resmi, Penjadwalan & Pengaturan Admin MOD',
         detail:
-          'Buka tab MOD Report & PDF untuk melihat format tabel resmi lengkap dengan nama staff login, jam submit, remark, dan lampiran, lalu pilih Download PDF, Download Excel, Export to GSheet, atau Print. Admin berizin Pengaturan MOD dapat menambah/mengubah Section, Sub-Section, serta semua Pertanyaan checklist, mengatur target foto/kode/QR acak, melihat History audit (khusus Admin), dan menghubungkan Google Spreadsheet khusus MOD.',
+          'Buka tab MOD Report & PDF untuk melihat format tabel resmi lalu ekspor PDF, Excel, GSheet, atau Print. Admin Pengaturan MOD dapat menentukan siapa petugas MOD di setiap tanggal, mengatur Jam Aktif (WITA) tiap sub-section (mis. Dinner), mengedit Section/Sub-Section/Pertanyaan, mengatur target/QR acak, melihat History audit, dan menyinkronkan Google Spreadsheet MOD.',
       },
     ],
     notes: [
-      'Selfie kamera depan cukup 1 kali per Section per hari per petugas, namun kamera belakang tetap wajib memverifikasi objek/kode/QR unik di setiap Sub-Section.',
-      'Semua foto verifikasi kamera depan & belakang diproses sementara di memori dan langsung dihapus otomatis setelah verifikasi selesai.',
+      'Selfie kamera depan cukup 1 kali per Section per hari per petugas, dan kamera belakang cukup diarahkan langsung ke area target (progress 0%–100% otomatis).',
+      'Jika suatu tanggal sudah dijadwalkan untuk Staff A, user lain berizin MOD tidak dapat memproses checklist pada tanggal tersebut.',
+    ],
+  },
+  sales: {
+    key: 'sales',
+    title: 'Manual Sales Call (Kunjungan & Foto Geotag)',
+    subtitle: 'Catat kunjungan sales dengan nama user otomatis, lokasi sales call, serta foto kamera ber-watermark GPS, nama lokasi & jam WITA.',
+    icon: Briefcase,
+    steps: [
+      {
+        heading: '1. Nama Sales Otomatis & Lokasi Sales Call',
+        detail:
+          'Buka menu Sales Call setelah login. Kolom Nama Sales otomatis terisi sesuai nama akun yang sedang login dan tidak dapat dipalsukan. Isi Lokasi Sales Call (misalnya nama instansi, kantor, atau perusahaan) serta PIC dan catatan kunjungan bila perlu.',
+      },
+      {
+        heading: '2. Ambil Koordinat GPS & Nama Area',
+        detail:
+          'Ketuk tombol Perbarui GPS (atau otomatis saat kamera dibuka) untuk membaca koordinat lintang/bujur serta mendeteksi nama jalan/kecamatan/kota lokasi kunjungan secara otomatis.',
+      },
+      {
+        heading: '3. Take Picture Wajib Selfie (Kamera Depan)',
+        detail:
+          'Ketuk Buka Kamera Selfie (Take Picture) untuk memotret wajib lewat kamera depan (upload foto dari folder/galeri dinonaktifkan). Sistem otomatis menanamkan watermark permanen pada foto berisi jam/tanggal WITA, nama sales, lokasi sales call yang diisi, nama area GPS, serta koordinat geotag.',
+      },
+      {
+        heading: '4. Simpan Otomatis ke GSheet & Google Drive + Laporan',
+        detail:
+          'Ketuk Simpan Kunjungan Sales Call. Data otomatis masuk ke sheet SalesCalls pada Spreadsheet Dashboard dan fotonya otomatis diunggah ke folder Google Drive "Aston Inn Mataram - Sales Call Photos" (folder dibuat otomatis oleh script). User Sales dapat melihat riwayat kunjungannya sendiri, sedangkan Admin Sales dapat memantau seluruh tim serta mengekspor PDF, Excel, GSheet, atau Print.',
+      },
+    ],
+    notes: [
+      'Jika Anda mengedit teks Lokasi Sales Call atau memperbarui GPS sebelum disimpan, watermark pada foto otomatis diperbarui.',
     ],
   },
   users: {
@@ -502,18 +535,18 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
   mod: {
     key: 'mod',
     title: 'Manager on Duty (MOD) Manual',
-    subtitle: 'Complete guide to 18 MOD sections, 1x-per-section selfie + unique sub-section verification, and multi-format reports.',
+    subtitle: 'Complete guide to 18 MOD sections, daily MOD roster, active checklist hours, continuous live camera verification, and reports.',
     icon: ShieldCheck,
     steps: [
       {
-        heading: '1. Pick Date, Section (Scrollable List) & Sub-Section',
+        heading: '1. Pick Date, Filter Categories & Sub-Section',
         detail:
-          'Sign in and open MOD. Choose the report date, select any of the 18 Sections from the scrollable 5-row list on the left, then select a Sub-Section (No. 1–54). Completed sub-sections and sections are marked Done automatically.',
+          'Sign in and open MOD. If an Admin has assigned a MOD officer for that date, only the assigned user can execute the checklist (other MOD users see who is scheduled). Use Semua, Belum Dikerjakan (Pending), Sudah Masuk Waktu (Active Now), or Done filters to browse items quickly.',
       },
       {
-        heading: '2. 2-Stage Verification (1x Selfie per Section + Unique Sub Photo/QR)',
+        heading: '2. Hands-Free 2-Stage Camera Verification',
         detail:
-          'Review the target label and Admin sample photo, then tap Start Verification. On your first sub-section within a Section, the front camera verifies human presence locally once (not stored). For every sub-section, the rear camera automatically activates to verify its unique surrounding object, code, or physical QR.',
+          'Ensure the sub-section is within its configured WITA Active Hours, then tap Start Verification. On the first sub-section of a Section, the front camera verifies your face automatically once. Next, point the rear camera steadily at the target area, code, or QR until progress reaches 100% automatically—no manual capture or upload needed.',
       },
       {
         heading: '3. Fill Checklist, Remarks & Photo Attachments',
@@ -521,14 +554,45 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
           'Once verified, complete Yes/No questions, remarks, text inputs, and photo uploads (up to 10 MB saved to Google Drive), then submit to record the live WITA completion timestamp.',
       },
       {
-        heading: '4. Official MOD Report, Exports & Admin Settings',
+        heading: '4. Official Report, Roster Scheduling & Admin Settings',
         detail:
-          'Open MOD Report & PDF to preview the official layout and export via Download PDF, Download Excel, Export to GSheet, or Print. Admins with MOD Settings permission can add or update Sections, Sub-Sections, and Checklist Questions, configure target objects/codes/random QRs, inspect the Admin-only audit History, and link a dedicated MOD Google Spreadsheet.',
+          'Open MOD Report & PDF to export via PDF, Excel, GSheet, or Print. MOD Settings Admins can assign who is MOD per date, configure per-sub-section Active Hours (WITA), customize Sections/Sub-Sections/Questions, configure targets/QRs, inspect History, and sync the dedicated MOD Spreadsheet.',
       },
     ],
     notes: [
-      'Only 1 front-camera selfie is required per Section per day, while every Sub-Section requires its own unique rear-camera object, code, or QR verification.',
-      'Verification frames are processed transiently in memory and immediately discarded.',
+      'Only 1 front-camera selfie is needed per Section per day; rear-camera verification completes automatically as you point at the target.',
+      'Verification frames are processed transiently in memory and discarded immediately after completion.',
+    ],
+  },
+  sales: {
+    key: 'sales',
+    title: 'Sales Call Manual (Field Visit & Geotagged Photo)',
+    subtitle: 'Log sales calls with auto-filled user name, client location input, and camera photos watermarked with GPS, place name & WITA timestamp.',
+    icon: Briefcase,
+    steps: [
+      {
+        heading: '1. Auto-Filled Sales Rep & Visit Location',
+        detail:
+          'Open Sales Call while signed in. Your Sales Name fills automatically from your logged-in profile. Enter the Sales Call Location (company, office, or client site) plus optional PIC contact and notes.',
+      },
+      {
+        heading: '2. Capture GPS Geotag & Resolved Area Name',
+        detail:
+          'Tap Refresh GPS (also fetched automatically when taking a picture) to read your coordinates and resolve the street/district/city location name.',
+      },
+      {
+        heading: '3. Mandatory Front-Camera Selfie with Watermark',
+        detail:
+          'Tap Open Selfie Camera (Take Picture) to capture directly with the front camera (folder/gallery upload is disabled). The app burns a clear watermark directly onto the photo displaying the WITA date & time, sales rep name, entered Sales Call location, resolved GPS area name, and exact geotag coordinates.',
+      },
+      {
+        heading: '4. Auto-Sync to Dashboard GSheet & Google Drive + Reports',
+        detail:
+          'Tap Save Sales Call. Records sync automatically to the SalesCalls tab in the Dashboard Google Spreadsheet and photos upload automatically into the "Aston Inn Mataram - Sales Call Photos" Google Drive folder (auto-created by the script). Sales reps can view their own history, while Sales Admins can monitor all team calls and export PDF, Excel, GSheet, or Print reports.',
+      },
+    ],
+    notes: [
+      'Editing the Sales Call Location or refreshing GPS before saving automatically updates the photo watermark.',
     ],
   },
   users: {

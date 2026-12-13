@@ -9,6 +9,11 @@ import {
   type ModVerificationType,
 } from '../src/data/modTemplate.ts';
 import {
+  evaluateModActiveWindow,
+  normalizeModHHMM,
+  type ModScheduleEntry,
+} from '../src/utils/modScheduleUtils.ts';
+import {
   callGoogleAppsScript,
   sanitizeStoredSheetsSync,
   toPublicSheetsSync,
@@ -16,6 +21,8 @@ import {
   type SheetsSyncPublicConfig,
   type SheetsSyncStoredConfig,
 } from './appsScriptSync.ts';
+
+export type { ModScheduleEntry };
 
 export const DEFAULT_MOD_SHEETS_URL =
   'https://script.google.com/macros/s/AKfycby2hfJVhPnNcDwIj2ic_FegI56hMHcYZQom_n-Hb7UyqghaaPbbs_bRTYvEW_RhvjKN/exec';
@@ -26,6 +33,7 @@ export type ModHistoryCategory =
   | 'mod_qr_regenerate'
   | 'mod_submission_delete'
   | 'mod_template_update'
+  | 'mod_schedule_update'
   | 'sheets_sync';
 
 export interface ModTargetConfig {
@@ -36,6 +44,8 @@ export interface ModTargetConfig {
   targetLabel: string;
   targetDescription: string;
   expectedCode?: string;
+  activeStartTime?: string;
+  activeEndTime?: string;
   qrToken?: string;
   qrVersion: number;
   referenceImageUrl?: string;
@@ -53,6 +63,8 @@ export interface ModPublicTargetConfig {
   targetLabel: string;
   targetDescription: string;
   expectedCode?: string;
+  activeStartTime?: string;
+  activeEndTime?: string;
   qrConfigured: boolean;
   qrToken?: string;
   qrVersion: number;
@@ -116,6 +128,7 @@ export interface ModHistoryEntry {
 export interface ModDatabaseState {
   sections?: ModSectionTemplate[];
   targets: Record<string, ModTargetConfig>;
+  schedules?: ModScheduleEntry[];
   submissions: ModSubSectionSubmission[];
   history: ModHistoryEntry[];
   pendingVerifications?: ModPendingVerification[];
@@ -134,6 +147,8 @@ export interface ModSnapshot {
   currentTimeWita: string;
   sections: ModSectionTemplate[];
   targets: Record<string, ModPublicTargetConfig>;
+  schedules: ModScheduleEntry[];
+  scheduleForSelectedDate: ModScheduleEntry | null;
   submissions: ModSubSectionSubmission[];
   reportSubmissions: ModSubSectionSubmission[];
   history: ModHistoryEntry[];
@@ -384,6 +399,8 @@ function buildDefaultTargetForSub(
     targetLabel: sub.defaultTargetLabel,
     targetDescription: sub.defaultTargetDescription,
     expectedCode: sub.defaultExpectedCode || '',
+    activeStartTime: '',
+    activeEndTime: '',
     qrToken:
       sub.defaultVerificationType === 'qr'
         ? generateModQrToken(sub.no)
@@ -408,12 +425,49 @@ function createDefaultTargets(
   return targets;
 }
 
+function normalizeSchedules(rawSchedules: unknown): ModScheduleEntry[] {
+  if (!Array.isArray(rawSchedules)) return [];
+  const byDate = new Map<string, ModScheduleEntry>();
+  for (const item of rawSchedules) {
+    if (!item || typeof item !== 'object') continue;
+    const date = sanitizeDateString((item as Partial<ModScheduleEntry>).date, '');
+    const assignedUserKey = sanitizeShortText(
+      (item as Partial<ModScheduleEntry>).assignedUserKey,
+      160
+    );
+    const assignedUserName = sanitizeShortText(
+      (item as Partial<ModScheduleEntry>).assignedUserName,
+      120
+    );
+    if (!date || !assignedUserKey || !assignedUserName) continue;
+    byDate.set(date, {
+      date,
+      assignedUserKey,
+      assignedUserName,
+      assignedDepartment:
+        sanitizeShortText((item as Partial<ModScheduleEntry>).assignedDepartment, 100) ||
+        '-',
+      updatedAt:
+        typeof (item as Partial<ModScheduleEntry>).updatedAt === 'string' &&
+        (item as Partial<ModScheduleEntry>).updatedAt
+          ? String((item as Partial<ModScheduleEntry>).updatedAt)
+          : new Date().toISOString(),
+      updatedBy:
+        sanitizeShortText((item as Partial<ModScheduleEntry>).updatedBy, 100) || 'Admin',
+    });
+  }
+  return Array.from(byDate.values())
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 400);
+}
+
 function createSeedState(): ModDatabaseState {
   const now = new Date().toISOString();
   const sections = cloneDefaultSections();
   return {
     sections,
     targets: createDefaultTargets(now, sections),
+    schedules: [],
     submissions: [],
     history: [],
     pendingVerifications: [],
@@ -470,6 +524,8 @@ export class ModStore {
             existing.expectedCode ?? def.expectedCode,
             80
           ),
+          activeStartTime: normalizeModHHMM(existing.activeStartTime),
+          activeEndTime: normalizeModHHMM(existing.activeEndTime),
           qrToken:
             sanitizeShortText(existing.qrToken, 120) ||
             (verificationType === 'qr' ? generateModQrToken(def.subNo) : undefined),
@@ -513,6 +569,7 @@ export class ModStore {
     return {
       sections,
       targets: mergedTargets,
+      schedules: normalizeSchedules(raw?.schedules),
       submissions: Array.isArray(raw?.submissions)
         ? raw.submissions.slice(0, MAX_SUBMISSIONS)
         : [],
@@ -658,10 +715,56 @@ export class ModStore {
     };
   }
 
+  getScheduleForDate(dateRaw?: string): ModScheduleEntry | null {
+    const nowInfo = getWitaDateAndTime();
+    const targetDate = sanitizeDateString(dateRaw, nowInfo.modDate);
+    const list = this.state.schedules || [];
+    return list.find((s) => s.date === targetDate) ?? null;
+  }
+
+  assertChecklistExecutionAllowed(
+    subSectionId: string,
+    reportDateRaw: string | undefined,
+    actor: ModActorInfo
+  ): string {
+    const nowInfo = getWitaDateAndTime();
+    const reportDate = sanitizeDateString(reportDateRaw, nowInfo.modDate);
+
+    const schedule = this.getScheduleForDate(reportDate);
+    if (
+      schedule &&
+      schedule.assignedUserKey.toLowerCase() !== actor.userKey.toLowerCase()
+    ) {
+      throw new Error(
+        `Checklist MOD tanggal ${reportDate} tidak dapat diproses karena yang memiliki jadwal adalah ${schedule.assignedUserName}.`
+      );
+    }
+
+    const target = this.state.targets[subSectionId];
+    const subTpl = this.getSubSection(subSectionId);
+    if (!target || !subTpl) {
+      throw new Error('Sub-section MOD tidak ditemukan.');
+    }
+
+    const windowEval = evaluateModActiveWindow({
+      activeStartTime: target.activeStartTime,
+      activeEndTime: target.activeEndTime,
+      reportDate,
+      todayWita: nowInfo.modDate,
+      currentTimeShortWita: nowInfo.modTimeShort,
+    });
+    if (!windowEval.allowed) {
+      throw new Error(`No. ${subTpl.no} (${subTpl.title}): ${windowEval.reason}`);
+    }
+
+    return reportDate;
+  }
+
   verifyQrCode(
     subSectionId: string,
     scannedCode: string,
-    actor: ModActorInfo
+    actor: ModActorInfo,
+    reportDateRaw?: string
   ): {
     verified: boolean;
     verificationToken: string;
@@ -669,6 +772,7 @@ export class ModStore {
     detectedSummary: string;
     reason: string;
   } {
+    this.assertChecklistExecutionAllowed(subSectionId, reportDateRaw, actor);
     const target = this.state.targets[subSectionId];
     const subTpl = this.getSubSection(subSectionId);
     if (!target || !subTpl) {
@@ -714,6 +818,9 @@ export class ModStore {
     const nowInfo = getWitaDateAndTime();
     const selectedDate = sanitizeDateString(selectedDateRaw, nowInfo.modDate);
     const sections = this.ensureSectionsList();
+    const schedules = this.state.schedules || [];
+    const scheduleForSelectedDate =
+      schedules.find((s) => s.date === selectedDate) ?? null;
 
     const targets: Record<string, ModPublicTargetConfig> = {};
     for (const [subId, t] of Object.entries(this.state.targets)) {
@@ -725,6 +832,8 @@ export class ModStore {
         targetLabel: t.targetLabel,
         targetDescription: t.targetDescription,
         expectedCode: canManageSettings ? t.expectedCode : t.expectedCode ? t.expectedCode : '',
+        activeStartTime: normalizeModHHMM(t.activeStartTime),
+        activeEndTime: normalizeModHHMM(t.activeEndTime),
         qrConfigured: Boolean(t.qrToken),
         qrToken: canManageSettings ? t.qrToken : undefined,
         qrVersion: t.qrVersion,
@@ -746,6 +855,8 @@ export class ModStore {
       currentTimeWita: nowInfo.modTimeFull,
       sections,
       targets,
+      schedules,
+      scheduleForSelectedDate,
       submissions: this.state.submissions,
       reportSubmissions,
       // History is strictly visible to Admin (mod-settings) only
@@ -773,7 +884,11 @@ export class ModStore {
 
     this.prunePendingVerifications();
     const nowInfo = getWitaDateAndTime();
-    const reportDate = sanitizeDateString(payload.reportDate, nowInfo.modDate);
+    const reportDate = this.assertChecklistExecutionAllowed(
+      subSectionId,
+      payload.reportDate,
+      actor
+    );
 
     let verifiedAt = nowInfo.iso;
     let verificationMethod: ModVerificationType = target.verificationType;
@@ -1511,6 +1626,8 @@ export class ModStore {
       targetLabel?: string;
       targetDescription?: string;
       expectedCode?: string;
+      activeStartTime?: string;
+      activeEndTime?: string;
       referenceImageUrl?: string;
       referenceImageFileId?: string;
       referenceImageFileName?: string;
@@ -1539,6 +1656,15 @@ export class ModStore {
         ? sanitizeShortText(patch.expectedCode, 80)
         : current.expectedCode || '';
 
+    const nextActiveStartTime =
+      patch.activeStartTime !== undefined
+        ? normalizeModHHMM(patch.activeStartTime)
+        : normalizeModHHMM(current.activeStartTime);
+    const nextActiveEndTime =
+      patch.activeEndTime !== undefined
+        ? normalizeModHHMM(patch.activeEndTime)
+        : normalizeModHHMM(current.activeEndTime);
+
     let nextQrToken = current.qrToken;
     if (nextType === 'qr' && !nextQrToken) {
       nextQrToken = generateModQrToken(current.subNo);
@@ -1564,6 +1690,8 @@ export class ModStore {
       targetLabel: nextLabel,
       targetDescription: nextDesc,
       expectedCode: nextExpectedCode,
+      activeStartTime: nextActiveStartTime,
+      activeEndTime: nextActiveEndTime,
       qrToken: nextQrToken,
       referenceImageUrl: nextRefUrl,
       referenceImageFileId: nextRefId,
@@ -1574,13 +1702,18 @@ export class ModStore {
 
     this.state.targets[subSectionId] = updated;
 
+    const hoursNote =
+      nextActiveStartTime || nextActiveEndTime
+        ? ` [Jam aktif: ${nextActiveStartTime || '00:00'} - ${nextActiveEndTime || '23:59'} WITA]`
+        : '';
+
     this.pushHistory({
       category: 'mod_target_update',
       action: `Update Target Verifikasi No ${subTpl.no}`,
       summary:
         nextType === 'none'
-          ? `${actor.displayName} menonaktifkan verifikasi untuk "${subTpl.title}" (Tanpa Verifikasi).`
-          : `${actor.displayName} mengatur verifikasi "${subTpl.title}" menjadi mode ${nextType.toUpperCase()} (${nextLabel}).`,
+          ? `${actor.displayName} mengatur "${subTpl.title}" mode Tanpa Verifikasi${hoursNote}.`
+          : `${actor.displayName} mengatur verifikasi "${subTpl.title}" menjadi mode ${nextType.toUpperCase()} (${nextLabel})${hoursNote}.`,
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department,
@@ -1589,6 +1722,77 @@ export class ModStore {
 
     this.persist();
     return updated;
+  }
+
+  upsertSchedule(
+    input: {
+      date: string;
+      assignedUserKey: string;
+      assignedUserName: string;
+      assignedDepartment?: string;
+    },
+    actor: ModActorInfo
+  ): ModScheduleEntry {
+    const date = sanitizeDateString(input.date, '');
+    if (!date) {
+      throw new Error('Tanggal jadwal MOD tidak valid (format YYYY-MM-DD).');
+    }
+    const assignedUserKey = sanitizeShortText(input.assignedUserKey, 160);
+    const assignedUserName = sanitizeShortText(input.assignedUserName, 120);
+    if (!assignedUserKey || !assignedUserName) {
+      throw new Error('Pilih petugas MOD yang dijadwalkan terlebih dahulu.');
+    }
+    const entry: ModScheduleEntry = {
+      date,
+      assignedUserKey,
+      assignedUserName,
+      assignedDepartment: sanitizeShortText(input.assignedDepartment, 100) || '-',
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor.displayName,
+    };
+
+    const existingList = (this.state.schedules || []).filter((s) => s.date !== date);
+    existingList.push(entry);
+    existingList.sort((a, b) => b.date.localeCompare(a.date));
+    this.state.schedules = existingList.slice(0, 400);
+
+    this.pushHistory({
+      category: 'mod_schedule_update',
+      action: `Tetapkan Jadwal MOD ${date}`,
+      summary: `${actor.displayName} menugaskan ${assignedUserName} sebagai MOD pada tanggal ${date}.`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department,
+      relatedId: date,
+    });
+
+    this.persist();
+    return entry;
+  }
+
+  deleteSchedule(dateRaw: string, actor: ModActorInfo): void {
+    const date = sanitizeDateString(dateRaw, '');
+    if (!date) {
+      throw new Error('Tanggal jadwal MOD tidak valid.');
+    }
+    const list = this.state.schedules || [];
+    const target = list.find((s) => s.date === date);
+    if (!target) {
+      throw new Error(`Tidak ada jadwal MOD untuk tanggal ${date}.`);
+    }
+    this.state.schedules = list.filter((s) => s.date !== date);
+
+    this.pushHistory({
+      category: 'mod_schedule_update',
+      action: `Hapus Jadwal MOD ${date}`,
+      summary: `${actor.displayName} menghapus penjadwalan MOD ${target.assignedUserName} untuk tanggal ${date}.`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department,
+      relatedId: date,
+    });
+
+    this.persist();
   }
 
   regenerateTargetQr(subSectionId: string, actor: ModActorInfo): ModTargetConfig {
@@ -1776,6 +1980,7 @@ export class ModStore {
       sections: compactSections,
       submissions: submissionsList,
       targets: targetsList,
+      schedules: (this.state.schedules || []).slice(0, 300),
       history: this.state.history.slice(0, 120),
       meta: {
         id: 'mod-meta-active',
@@ -1783,6 +1988,7 @@ export class ModStore {
         totalSubmissions: this.state.submissions.length,
         totalTargets: targetsList.length,
         sections: compactSections,
+        schedules: (this.state.schedules || []).slice(0, 300),
       },
     };
   }
@@ -1880,6 +2086,7 @@ export class ModStore {
         sections?: ModSectionTemplate[];
         submissions?: ModSubSectionSubmission[];
         targets?: ModTargetConfig[];
+        schedules?: ModScheduleEntry[];
         history?: ModHistoryEntry[];
       };
 
@@ -1928,10 +2135,17 @@ export class ModStore {
           })
         : this.state.submissions;
 
+      const remoteSchedules = Array.isArray(remoteData.schedules)
+        ? remoteData.schedules
+        : Array.isArray((remoteData as { meta?: { schedules?: ModScheduleEntry[] } }).meta?.schedules)
+        ? (remoteData as { meta?: { schedules?: ModScheduleEntry[] } }).meta!.schedules
+        : this.state.schedules;
+
       const nextState = this.normalizeState({
         ...this.state,
         sections: nextSections,
         targets: targetMap,
+        schedules: remoteSchedules,
         submissions: mergedRemoteSubmissions,
         history: Array.isArray(remoteData.history)
           ? remoteData.history

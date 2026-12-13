@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bell,
   BellRing,
+  Briefcase,
   CheckCheck,
   ClipboardCheck,
   ClipboardList,
@@ -165,6 +166,8 @@ function getCategoryIcon(category: NotificationCategory) {
       return Utensils;
     case 'mod_report':
       return ClipboardCheck;
+    case 'sales_call':
+      return Briefcase;
     case 'tv_alert':
       return Monitor;
   }
@@ -201,6 +204,8 @@ function getCategoryLabel(category: NotificationCategory): string {
       return 'Meal & Kantin';
     case 'mod_report':
       return 'Inspeksi MOD';
+    case 'sales_call':
+      return 'Sales Call';
     case 'tv_alert':
       return 'TV Armada';
   }

@@ -9,6 +9,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Download,
   Edit3,
   ExternalLink,
@@ -16,6 +17,7 @@ import {
   Image as ImageIcon,
   ListChecks,
   Loader2,
+  Lock,
   Plus,
   Printer,
   QrCode,
@@ -27,6 +29,7 @@ import {
   ShieldOff,
   Trash2,
   Upload,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -49,6 +52,7 @@ import {
   createModSection,
   createModSubSection,
   deleteModQuestion,
+  deleteModSchedule,
   deleteModSection,
   deleteModSubmission,
   deleteModSubSection,
@@ -56,6 +60,7 @@ import {
   moveModQuestion,
   pullModSheets,
   regenerateModTargetQr,
+  saveModSchedule,
   saveModSheetsConfig,
   submitModSubSection,
   syncModSheetsNow,
@@ -69,6 +74,12 @@ import {
   type ModSnapshot,
   type ModSubSectionSubmission,
 } from '../../services/modClient';
+import {
+  evaluateModActiveWindow,
+  formatModActiveHoursLabel,
+  getClientWitaDateAndTime,
+  normalizeModHHMM,
+} from '../../utils/modScheduleUtils';
 import type { SupportedLocale } from '../../types/fleet';
 import { FeatureManualButton } from '../FeatureManualButton';
 import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
@@ -81,7 +92,7 @@ interface ModWorkspaceProps {
 }
 
 type ModTabKey = 'checklist' | 'report' | 'history' | 'settings';
-type ChecklistFilter = 'all' | 'pending' | 'done';
+type ChecklistFilter = 'all' | 'pending' | 'ready' | 'done';
 
 interface ActiveVerificationSession {
   verificationToken: string;
@@ -96,6 +107,7 @@ const HISTORY_LABELS: Record<ModHistoryCategory, string> = {
   mod_qr_regenerate: 'QR Acak',
   mod_submission_delete: 'Hapus Data',
   mod_template_update: 'Section & Pertanyaan',
+  mod_schedule_update: 'Jadwal MOD',
   sheets_sync: 'Spreadsheet',
 };
 
@@ -225,7 +237,13 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   );
   const [historySearch, setHistorySearch] = useState('');
 
-  // Admin MOD Settings (Targets & QR)
+  // Admin MOD Settings (Targets, Active Hours, QR & Daily Roster)
+  const [witaNow, setWitaNow] = useState(() => getClientWitaDateAndTime());
+  const [scheduleDateInput, setScheduleDateInput] = useState('');
+  const [scheduleUserKeyInput, setScheduleUserKeyInput] = useState('');
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [deletingScheduleDate, setDeletingScheduleDate] = useState<string | null>(null);
+
   const [settingsSectionFilter, setSettingsSectionFilter] = useState<string>('all');
   const [settingsSearch, setSettingsSearch] = useState('');
   const [editingTargetSubId, setEditingTargetSubId] = useState<string>('sub_1');
@@ -234,6 +252,8 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   const [editTargetLabel, setEditTargetLabel] = useState('');
   const [editTargetDesc, setEditTargetDesc] = useState('');
   const [editExpectedCode, setEditExpectedCode] = useState('');
+  const [editActiveStartTime, setEditActiveStartTime] = useState('');
+  const [editActiveEndTime, setEditActiveEndTime] = useState('');
   const [editRefUrl, setEditRefUrl] = useState('');
   const [editRefId, setEditRefId] = useState('');
   const [editRefName, setEditRefName] = useState('');
@@ -340,6 +360,22 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     void loadState();
   }, [loadState]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setWitaNow(getClientWitaDateAndTime());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (snapshot) {
+      setWitaNow(getClientWitaDateAndTime());
+      if (!scheduleDateInput) {
+        setScheduleDateInput(snapshot.selectedDate || snapshot.todayDate);
+      }
+    }
+  }, [scheduleDateInput, snapshot]);
+
   const handleDateChange = async (nextDate: string) => {
     setSelectedDate(nextDate);
     setDeleteTargetSubId(null);
@@ -415,6 +451,24 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     }
   }, [activeSectionId, activeSubId, editingTargetSubId, sections, subSectionMap, tmplSectionId, tmplSubId]);
 
+  const effectiveReportDate =
+    selectedDate || snapshot?.selectedDate || snapshot?.todayDate || witaNow.modDate;
+  const effectiveTodayWita = snapshot?.todayDate || witaNow.modDate;
+
+  const getSubTimeEvaluation = useCallback(
+    (subId: string) => {
+      const t = snapshot?.targets?.[subId];
+      return evaluateModActiveWindow({
+        activeStartTime: t?.activeStartTime,
+        activeEndTime: t?.activeEndTime,
+        reportDate: effectiveReportDate,
+        todayWita: effectiveTodayWita,
+        currentTimeShortWita: witaNow.modTimeShort,
+      });
+    },
+    [effectiveReportDate, effectiveTodayWita, snapshot?.targets, witaNow.modTimeShort]
+  );
+
   const totalSubSections = useMemo(
     () => sections.reduce((sum, s) => sum + s.subSections.length, 0),
     [sections]
@@ -426,6 +480,18 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     }
     return count;
   }, [subSectionMap, submissionMap]);
+  const pendingSubCount = Math.max(0, totalSubSections - doneSubCount);
+  const readySubCount = useMemo(() => {
+    let count = 0;
+    for (const sec of sections) {
+      for (const sub of sec.subSections) {
+        if (!submissionMap.has(sub.id) && getSubTimeEvaluation(sub.id).allowed) {
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }, [getSubTimeEvaluation, sections, submissionMap]);
   const doneSectionsCount = useMemo(() => {
     let count = 0;
     for (const sec of sections) {
@@ -444,14 +510,25 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     [activeSectionId, sections]
   );
 
+  const doesSubMatchFilter = useCallback(
+    (sub: ModSubSectionTemplate) => {
+      const isDone = submissionMap.has(sub.id);
+      if (checklistFilter === 'done') return isDone;
+      if (checklistFilter === 'pending') return !isDone;
+      if (checklistFilter === 'ready') {
+        return !isDone && getSubTimeEvaluation(sub.id).allowed;
+      }
+      return true;
+    },
+    [checklistFilter, getSubTimeEvaluation, submissionMap]
+  );
+
   const filteredSections = useMemo(() => {
     const q = checklistSearch.trim().toLowerCase();
     return sections.filter((sec) => {
       if (!q && checklistFilter === 'all') return true;
       const subMatches = sec.subSections.filter((sub) => {
-        const isDone = submissionMap.has(sub.id);
-        if (checklistFilter === 'done' && !isDone) return false;
-        if (checklistFilter === 'pending' && isDone) return false;
+        if (!doesSubMatchFilter(sub)) return false;
         if (!q) return true;
         return (
           sec.title.toLowerCase().includes(q) ||
@@ -459,16 +536,59 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
           String(sub.no).includes(q)
         );
       });
-      return subMatches.length > 0 || (Boolean(q) && sec.title.toLowerCase().includes(q));
+      if (subMatches.length > 0) return true;
+      if (q && sec.title.toLowerCase().includes(q)) {
+        return sec.subSections.some((sub) => doesSubMatchFilter(sub));
+      }
+      return false;
     });
-  }, [checklistFilter, checklistSearch, sections, submissionMap]);
+  }, [checklistFilter, checklistSearch, doesSubMatchFilter, sections]);
+
+  const filteredActiveSubSections = useMemo(() => {
+    const subs = activeSection?.subSections || [];
+    const q = checklistSearch.trim().toLowerCase();
+    const secTitleMatches = Boolean(q && activeSection?.title.toLowerCase().includes(q));
+    return subs.filter((sub) => {
+      if (!doesSubMatchFilter(sub)) return false;
+      if (!q || secTitleMatches) return true;
+      return (
+        sub.title.toLowerCase().includes(q) || String(sub.no).includes(q)
+      );
+    });
+  }, [activeSection, checklistSearch, doesSubMatchFilter]);
+
+  // Keep active selection aligned with current category filter / search results
+  useEffect(() => {
+    if (filteredSections.length === 0) return;
+    const activeSecVisible = filteredSections.some((s) => s.id === activeSectionId);
+    if (!activeSecVisible) {
+      const nextSec = filteredSections[0];
+      setActiveSectionId(nextSec.id);
+      const nextSub = nextSec.subSections.find((sub) => doesSubMatchFilter(sub)) || nextSec.subSections[0];
+      if (nextSub) setActiveSubId(nextSub.id);
+      return;
+    }
+    if (
+      filteredActiveSubSections.length > 0 &&
+      !filteredActiveSubSections.some((sub) => sub.id === activeSubId)
+    ) {
+      setActiveSubId(filteredActiveSubSections[0].id);
+    }
+  }, [
+    activeSectionId,
+    activeSubId,
+    doesSubMatchFilter,
+    filteredActiveSubSections,
+    filteredSections,
+  ]);
 
   const activeSubSection = useMemo(
     () =>
       subSectionMap.get(activeSubId) ||
+      filteredActiveSubSections[0] ||
       activeSection?.subSections[0] ||
       sections.flatMap((s) => s.subSections)[0],
-    [activeSection, activeSubId, sections, subSectionMap]
+    [activeSection, activeSubId, filteredActiveSubSections, sections, subSectionMap]
   );
 
   // Ensure whenever user clicks a sub-section we initialize draft answers from existing submission (if any)
@@ -494,6 +614,8 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     setEditTargetLabel(t.targetLabel);
     setEditTargetDesc(t.targetDescription);
     setEditExpectedCode(t.expectedCode || '');
+    setEditActiveStartTime(normalizeModHHMM(t.activeStartTime));
+    setEditActiveEndTime(normalizeModHHMM(t.activeEndTime));
     setEditRefUrl(t.referenceImageUrl || '');
     setEditRefId(t.referenceImageFileId || '');
     setEditRefName(t.referenceImageFileName || '');
@@ -710,6 +832,24 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     e.preventDefault();
     if (!activeSubSection || !snapshot) return;
     const subId = activeSubSection.id;
+    const assigned = snapshot.scheduleForSelectedDate;
+    if (
+      assigned &&
+      currentUserKey &&
+      assigned.assignedUserKey.toLowerCase() !== currentUserKey.toLowerCase()
+    ) {
+      setErrorMsg(
+        `Checklist MOD tanggal ${effectiveReportDate} tidak dapat diproses karena yang memiliki jadwal adalah ${assigned.assignedUserName}.`
+      );
+      return;
+    }
+
+    const timeEval = getSubTimeEvaluation(subId);
+    if (!timeEval.allowed) {
+      setErrorMsg(timeEval.reason);
+      return;
+    }
+
     const activeTargetCfg = snapshot.targets?.[subId];
     const requiresVerification = activeTargetCfg?.verificationType !== 'none';
     const verification = verifiedSessions[subId];
@@ -741,7 +881,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     setNoticeMsg(null);
     try {
       const res = await submitModSubSection(subId, {
-        reportDate: selectedDate || snapshot.selectedDate,
+        reportDate: effectiveReportDate,
         verificationToken: verification?.verificationToken || '',
         answers,
       });
@@ -805,6 +945,8 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
         targetLabel: editTargetLabel.trim(),
         targetDescription: editTargetDesc.trim(),
         expectedCode: editExpectedCode.trim(),
+        activeStartTime: editActiveStartTime.trim(),
+        activeEndTime: editActiveEndTime.trim(),
         referenceImageUrl: clearRefImage ? '' : editRefUrl,
         referenceImageFileId: clearRefImage ? '' : editRefId,
         referenceImageFileName: clearRefImage ? '' : editRefName,
@@ -812,7 +954,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       });
       setSnapshot(res.state);
       setNoticeMsg(
-        `Target verifikasi No. ${res.target.subNo} berhasil disimpan.`
+        `Target verifikasi & jam aktif No. ${res.target.subNo} berhasil disimpan.`
       );
     } catch (err) {
       setErrorMsg(
@@ -822,6 +964,58 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       );
     } finally {
       setSavingTarget(false);
+    }
+  };
+
+  const handleSaveSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!scheduleDateInput || !scheduleUserKeyInput) {
+      setErrorMsg('Pilih tanggal dan petugas MOD terlebih dahulu.');
+      return;
+    }
+    const picked = (snapshot?.assignableUsers || []).find(
+      (u) => u.userKey === scheduleUserKeyInput
+    );
+    setSavingSchedule(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const res = await saveModSchedule({
+        date: scheduleDateInput,
+        assignedUserKey: scheduleUserKeyInput,
+        assignedUserName: picked?.displayName,
+        assignedDepartment: picked?.department,
+      });
+      setSnapshot(res.state);
+      if (scheduleDateInput === effectiveReportDate) {
+        await loadState(effectiveReportDate, true);
+      }
+      setNoticeMsg(
+        `Jadwal MOD tanggal ${res.schedule.date} ditetapkan untuk ${res.schedule.assignedUserName}.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal menyimpan jadwal MOD.'
+      );
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleDeleteSchedule = async (date: string) => {
+    setDeletingScheduleDate(date);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const res = await deleteModSchedule(date, effectiveReportDate);
+      setSnapshot(res.state);
+      setNoticeMsg(`Jadwal MOD tanggal ${date} berhasil dihapus.`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal menghapus jadwal MOD.'
+      );
+    } finally {
+      setDeletingScheduleDate(null);
     }
   };
 
@@ -1207,9 +1401,6 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       : `google:${user.email}`;
   }, [user]);
 
-  const effectiveReportDate =
-    selectedDate || snapshot?.selectedDate || snapshot?.todayDate || '';
-
   const isSectionFaceVerified = useCallback(
     (sectionId: string): boolean => {
       const memKey = `${effectiveReportDate}__${sectionId}`;
@@ -1239,6 +1430,18 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   const activeTarget = snapshot?.targets?.[activeSubSection.id] ?? null;
   const activeSubmission = submissionMap.get(activeSubSection.id) ?? null;
   const activeVerified = verifiedSessions[activeSubSection.id] ?? null;
+  const activeTimeEval = getSubTimeEvaluation(activeSubSection.id);
+  const activeSchedule = snapshot?.scheduleForSelectedDate ?? null;
+  const isBlockedBySchedule = Boolean(
+    activeSchedule &&
+      currentUserKey &&
+      activeSchedule.assignedUserKey.toLowerCase() !== currentUserKey.toLowerCase()
+  );
+  const scheduleBlockMessage =
+    isBlockedBySchedule && activeSchedule
+      ? `Checklist MOD tanggal ${effectiveReportDate} tidak dapat diproses karena yang memiliki jadwal adalah ${activeSchedule.assignedUserName}.`
+      : null;
+  const isSubExecutionBlocked = isBlockedBySchedule || !activeTimeEval.allowed;
   const requiresActiveVerification = activeTarget?.verificationType !== 'none';
   const showActiveForm = !requiresActiveVerification || Boolean(activeVerified);
   const currentSubDraft = draftAnswers[activeSubSection.id] || {};
@@ -1407,7 +1610,41 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       {/* TAB 1: INSPEKSI MOD (18 SECTION -> 54 SUB-SECTION -> VERIFIKASI)     */}
       {/* ==================================================================== */}
       {snapshot && activeTab === 'checklist' && (
-        <div className="print:hidden grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="print:hidden space-y-4">
+          {activeSchedule && (
+            <div
+              className={`rounded-2xl border px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                isBlockedBySchedule
+                  ? 'border-red-400/50 bg-red-500/15 text-red-100'
+                  : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {isBlockedBySchedule ? (
+                  <Lock className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+                ) : (
+                  <UserCheck className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                )}
+                <div>
+                  <p className="font-bold">
+                    {isBlockedBySchedule
+                      ? scheduleBlockMessage
+                      : `Jadwal MOD Tanggal ${effectiveReportDate}: ${activeSchedule.assignedUserName} (Tugas Anda)`}
+                  </p>
+                  {isBlockedBySchedule && (
+                    <p className="text-[11px] text-red-200/90 mt-0.5">
+                      Hanya petugas MOD yang terjadwal ({activeSchedule.assignedUserName}) yang dapat melakukan verifikasi &amp; submit checklist pada tanggal ini.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <span className="text-[11px] font-mono opacity-85">
+                WITA {witaNow.modTimeShort}
+              </span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Sidebar: 18 Sections & Sub-Sections */}
           <aside className="lg:col-span-4 bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 space-y-3">
             <div className="space-y-2">
@@ -1422,11 +1659,12 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
                     ['all', `Semua (${totalSubSections})`],
-                    ['pending', `Belum (${totalSubSections - doneSubCount})`],
+                    ['pending', `Belum Dikerjakan (${pendingSubCount})`],
+                    ['ready', `Sudah Masuk Waktu (${readySubCount})`],
                     ['done', `Done (${doneSubCount})`],
                   ] as const
                 ).map(([key, label]) => (
@@ -1434,11 +1672,12 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                     key={key}
                     type="button"
                     onClick={() => setChecklistFilter(key)}
-                    className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer text-left sm:text-center truncate ${
                       checklistFilter === key
                         ? 'bg-[#D4A853] text-[#081428]'
                         : 'bg-[#0B1B36] text-slate-300 border border-[#254578] hover:text-white'
                     }`}
+                    title={label}
                   >
                     {label}
                   </button>
@@ -1452,7 +1691,12 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                 Section ({filteredSections.length}/{sections.length})
               </p>
               <div className="h-[264px] overflow-y-auto space-y-1.5 pr-1">
-                {filteredSections.map((sec) => {
+                {filteredSections.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 py-8 text-center">
+                    Tidak ada checklist pada kategori ini.
+                  </p>
+                ) : (
+                  filteredSections.map((sec) => {
                   const secDoneCount = sec.subSections.filter((s) =>
                     submissionMap.has(s.id)
                   ).length;
@@ -1467,11 +1711,11 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                       type="button"
                       onClick={() => {
                         setActiveSectionId(sec.id);
-                        if (
-                          !sec.subSections.some((s) => s.id === activeSubId) &&
-                          sec.subSections[0]
-                        ) {
-                          setActiveSubId(sec.subSections[0].id);
+                        const matchingSub =
+                          sec.subSections.find((s) => doesSubMatchFilter(s)) ||
+                          sec.subSections[0];
+                        if (matchingSub) {
+                          setActiveSubId(matchingSub.id);
                         }
                       }}
                       className={`w-full min-h-[48px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
@@ -1502,7 +1746,8 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                       )}
                     </button>
                   );
-                })}
+                })
+                )}
               </div>
             </div>
 
@@ -1519,13 +1764,14 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                 )}
               </div>
               <div className="max-h-[240px] overflow-y-auto space-y-1 pr-1">
-                {activeSection.subSections.length === 0 ? (
+                {filteredActiveSubSections.length === 0 ? (
                   <p className="text-[11px] text-slate-400 py-2">
-                    Belum ada sub-section pada section ini.
+                    Tidak ada sub-section yang sesuai filter di section ini.
                   </p>
                 ) : (
-                  activeSection.subSections.map((sub) => {
+                  filteredActiveSubSections.map((sub) => {
                     const subDone = submissionMap.get(sub.id);
+                    const subTimeEval = getSubTimeEvaluation(sub.id);
                     const isCurrentSub = sub.id === activeSubSection?.id;
                   return (
                     <button
@@ -1541,11 +1787,20 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                       <span className="truncate">
                         {sub.no}. {sub.title}
                       </span>
-                      {subDone && (
+                      {subDone ? (
                         <span className="text-[10px] font-bold shrink-0 tabular-nums text-emerald-300">
                           Done · {subDone.submittedTimeWita}
                         </span>
-                      )}
+                      ) : !subTimeEval.allowed ? (
+                        <span className="text-[10px] font-semibold shrink-0 tabular-nums text-amber-300 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          <span>{subTimeEval.label.replace(' WITA', '')}</span>
+                        </span>
+                      ) : subTimeEval.hasWindow ? (
+                        <span className="text-[10px] font-semibold shrink-0 tabular-nums text-sky-300">
+                          Aktif · {subTimeEval.label.replace(' WITA', '')}
+                        </span>
+                      ) : null}
                     </button>
                     );
                   })
@@ -1557,13 +1812,28 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
           {/* Main Sub-Section Execution Panel */}
           <div className="lg:col-span-8 bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-6 space-y-5">
             <div className="border-b border-[#1E3A63] pb-4 flex flex-wrap items-start justify-between gap-3">
-              <div className="space-y-0.5">
+              <div className="space-y-1">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#E7C675]">
                   Section {activeSection.order}: {activeSection.title}
                 </p>
                 <h2 className="font-display text-lg font-bold text-white">
                   No. {activeSubSection.no} — {activeSubSection.title}
                 </h2>
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span
+                    className={`inline-flex items-center gap-1 font-semibold ${
+                      activeTimeEval.allowed ? 'text-sky-300' : 'text-amber-300'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Jam Aktif: {activeTimeEval.label}</span>
+                  </span>
+                  {activeTimeEval.hasWindow && (
+                    <span className="text-slate-400">
+                      · {activeTimeEval.allowed ? 'Masuk Waktu Checklist' : 'Belum / Di Luar Jam Aktif'}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {activeSubmission ? (
@@ -1583,6 +1853,15 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
               )}
             </div>
 
+            {isSubExecutionBlocked && (
+              <div className="rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-3 text-xs text-amber-100 flex items-start gap-2.5">
+                <Lock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <span>
+                  {scheduleBlockMessage || activeTimeEval.reason}
+                </span>
+              </div>
+            )}
+
             {/* Verification Gate vs Question Form */}
             {!showActiveForm ? (
               <div className="space-y-4">
@@ -1593,11 +1872,11 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                         {activeTarget?.verificationType === 'qr'
                           ? 'QR Code Area'
                           : activeTarget?.verificationType === 'code'
-                            ? 'Foto Kode Area'
-                            : 'Foto Objek Unik'}
+                            ? 'Arahkan Kamera ke Kode Area'
+                            : 'Arahkan Kamera ke Objek Area'}
                         {isSectionFaceVerified(activeSection.id)
                           ? ' · Selfie Section ✓'
-                          : ' · 1x Selfie + Foto Unik'}
+                          : ' · 1x Selfie + Scan Area'}
                       </p>
                       <p className="text-sm font-bold text-white">
                         {activeTarget?.targetLabel ||
@@ -1607,8 +1886,9 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
 
                     <button
                       type="button"
+                      disabled={isSubExecutionBlocked}
                       onClick={() => setVerifyModalSub(activeSubSection)}
-                      className="min-h-[42px] px-5 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                      className="min-h-[42px] px-5 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-45 disabled:cursor-not-allowed text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
                     >
                       <Camera className="w-4 h-4" />
                       <span>
@@ -2040,8 +2320,8 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                 <div className="pt-2 border-t border-[#1E3A63] flex justify-end">
                   <button
                     type="submit"
-                    disabled={submittingSub || Boolean(uploadingPhotoKey)}
-                    className="min-h-[42px] px-6 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                    disabled={submittingSub || Boolean(uploadingPhotoKey) || isSubExecutionBlocked}
+                    className="min-h-[42px] px-6 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 disabled:cursor-not-allowed text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
                   >
                     {submittingSub ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -2053,6 +2333,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                 </div>
               </form>
             )}
+          </div>
           </div>
         </div>
       )}
@@ -2142,17 +2423,128 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       )}
 
       {/* ==================================================================== */}
-      {/* TAB 4: PENGATURAN MOD (ADMIN SECTIONS/QUESTIONS + TARGET + SHEETS)   */}
+      {/* TAB 4: PENGATURAN MOD (JADWAL, SECTIONS, TARGET & JAM AKTIF, SHEETS) */}
       {/* ==================================================================== */}
       {snapshot && activeTab === 'settings' && canManageSettings && (
         <div className="print:hidden space-y-6">
-          {/* Section 1: Manage Sections, Sub-Sections & Checklist Questions */}
+          {/* Section 1: Daily MOD Roster Assignment */}
+          <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-6 space-y-4">
+            <div className="border-b border-[#1E3A63] pb-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-5 h-5 text-[#E7C675]" />
+                <div>
+                  <h2 className="font-display text-base font-bold text-white">
+                    1. Penjadwalan Petugas MOD Harian
+                  </h2>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Tentukan siapa yang bertugas MOD pada tanggal tertentu. User lain yang memiliki akses MOD tidak dapat memproses checklist pada tanggal yang sudah dijadwalkan.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSaveSchedule(e)}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+            >
+              <div className="sm:col-span-4 space-y-1">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Tanggal Bertugas MOD
+                </label>
+                <input
+                  type="date"
+                  value={scheduleDateInput}
+                  onChange={(e) => setScheduleDateInput(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-mono text-white"
+                  required
+                />
+              </div>
+
+              <div className="sm:col-span-5 space-y-1">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Petugas MOD Terjadwal
+                </label>
+                <select
+                  value={scheduleUserKeyInput}
+                  onChange={(e) => setScheduleUserKeyInput(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                  required
+                >
+                  <option value="">-- Pilih Staff / User MOD --</option>
+                  {(snapshot.assignableUsers || []).map((u) => (
+                    <option key={u.userKey} value={u.userKey}>
+                      {u.displayName} ({u.department})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-3">
+                <button
+                  type="submit"
+                  disabled={savingSchedule || !scheduleDateInput || !scheduleUserKeyInput}
+                  className="w-full min-h-[40px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {savingSchedule ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Save className="w-4 h-4" />
+                  )}
+                  <span>Simpan Jadwal</span>
+                </button>
+              </div>
+            </form>
+
+            {(snapshot.schedules || []).length === 0 ? (
+              <p className="text-xs text-slate-400 rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-4 text-center">
+                Belum ada jadwal khusus. Jika suatu tanggal belum dijadwalkan, semua user berizin MOD dapat mengisi checklist.
+              </p>
+            ) : (
+              <div className="max-h-[220px] overflow-y-auto divide-y divide-[#1E3A63] rounded-xl border border-[#1E3A63] bg-[#0B1B36]">
+                {snapshot.schedules.map((sched) => (
+                  <div
+                    key={sched.date}
+                    className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                      <span className="px-2 py-0.5 rounded-lg bg-[#132B52] border border-[#254578] font-mono font-bold text-[#E7C675]">
+                        {sched.date}
+                      </span>
+                      <span className="font-bold text-white truncate">
+                        {sched.assignedUserName}
+                      </span>
+                      <span className="text-slate-400">
+                        ({sched.assignedDepartment})
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px] text-slate-400 hidden sm:inline">
+                        Oleh {sched.updatedBy}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={deletingScheduleDate === sched.date}
+                        onClick={() => void handleDeleteSchedule(sched.date)}
+                        className="min-h-[30px] px-2.5 py-1 rounded-lg border border-red-400/40 bg-red-500/15 hover:bg-red-500/25 text-red-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Hapus</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Section 2: Manage Sections, Sub-Sections & Checklist Questions */}
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-6 space-y-5">
             <div className="border-b border-[#1E3A63] pb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <ListChecks className="w-5 h-5 text-[#E7C675]" />
                 <h2 className="font-display text-base font-bold text-white">
-                  1. Kelola Section, Sub-Section &amp; Pertanyaan Checklist ({sections.length} Section · {totalSubSections} Sub)
+                  2. Kelola Section, Sub-Section &amp; Pertanyaan Checklist ({sections.length} Section · {totalSubSections} Sub)
                 </h2>
               </div>
 
@@ -2850,11 +3242,11 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
             </div>
           </section>
 
-          {/* Section 2: Target Verifikasi Kamera Belakang */}
+          {/* Section 3: Target Verifikasi Kamera Belakang & Jam Aktif */}
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-6 space-y-5">
             <div className="border-b border-[#1E3A63] pb-3 flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-display text-base font-bold text-white">
-                2. Target Verifikasi Sub-Section ({totalSubSections} Sub-Section)
+                3. Target Verifikasi &amp; Jam Aktif Sub-Section ({totalSubSections} Sub-Section)
               </h2>
             </div>
 
@@ -2887,6 +3279,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                   {filteredSettingsSubs.map(({ secTitle, sub }) => {
                     const t = snapshot.targets?.[sub.id];
                     const selected = editingTargetSubId === sub.id;
+                    const hoursText =
+                      t?.activeStartTime || t?.activeEndTime
+                        ? formatModActiveHoursLabel(t?.activeStartTime, t?.activeEndTime)
+                        : '';
                     return (
                       <button
                         key={sub.id}
@@ -2923,6 +3319,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                           {(t?.verificationType || sub.defaultVerificationType) === 'none'
                             ? 'Tanpa Verifikasi'
                             : t?.targetLabel || sub.defaultTargetLabel}
+                          {hoursText ? ` · 🕒 ${hoursText}` : ''}
                         </p>
                       </button>
                     );
@@ -2934,18 +3331,68 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
               <div className="lg:col-span-7 rounded-2xl border border-[#254578] bg-[#0B1B36] p-4 sm:p-5 space-y-4">
                 <div className="border-b border-[#1E3A63] pb-3">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-[#E7C675]">
-                    Konfigurasi Target Verifikasi
+                    Konfigurasi Target Verifikasi &amp; Jam Aktif
                   </p>
                   <h3 className="font-display text-base font-bold text-white mt-0.5">
                     No. {editingSubTpl?.no} — {editingSubTpl?.title}
                   </h3>
                 </div>
 
+                {/* Active Time Window Config (applies to every verification mode) */}
+                <div className="rounded-xl border border-[#254578] bg-[#081428] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#E7C675]">
+                      <Clock className="w-4 h-4" />
+                      <span>Jam Aktif Verifikasi &amp; Checklist (WITA)</span>
+                    </div>
+                    {(editActiveStartTime || editActiveEndTime) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditActiveStartTime('');
+                          setEditActiveEndTime('');
+                        }}
+                        className="text-[11px] text-slate-300 hover:text-white underline cursor-pointer"
+                      >
+                        Reset 24 Jam (Selalu Aktif)
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-slate-300">
+                        Jam Mulai Aktif (WITA)
+                      </label>
+                      <input
+                        type="time"
+                        value={editActiveStartTime}
+                        onChange={(e) => setEditActiveStartTime(e.target.value)}
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-mono text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-slate-300">
+                        Jam Selesai Aktif (WITA)
+                      </label>
+                      <input
+                        type="time"
+                        value={editActiveEndTime}
+                        onChange={(e) => setEditActiveEndTime(e.target.value)}
+                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-mono text-white"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Contoh: isi <span className="text-slate-200 font-mono">18:00</span> s/d{' '}
+                    <span className="text-slate-200 font-mono">22:00</span> untuk checklist Dinner. Kosongkan keduanya agar aktif sepanjang waktu (24 jam).
+                  </p>
+                </div>
+
                 {/* Method Selector */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                   {(
                     [
-                      ['photo', 'Foto Objek Unik', ImageIcon],
+                      ['photo', 'Scan Objek Area', ImageIcon],
                       ['code', 'Kode / Nomor Unik', Check],
                       ['qr', 'QR Code Acak', QrCode],
                       ['none', 'Tidak Perlu Verifikasi', ShieldOff],
@@ -2974,7 +3421,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                       <span>Verifikasi Dimatikan (Tidak Perlu Verifikasi)</span>
                     </div>
                     <p className="text-xs text-slate-300 leading-relaxed">
-                      Selfie, foto objek unik, kode area, dan scan QR Code dinonaktifkan untuk sub-section ini. Staff dapat langsung mengisi pertanyaan checklist dan menekan Submit MOD.
+                      Selfie dan pemindaian kamera dinonaktifkan untuk sub-section ini. Staff tetap mengikuti jam aktif di atas lalu langsung mengisi pertanyaan checklist.
                     </p>
                   </div>
                 ) : (
@@ -3177,10 +3624,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
             </div>
           </section>
 
-          {/* Section 3: Dedicated MOD Spreadsheet Storage */}
+          {/* Section 4: Dedicated MOD Spreadsheet Storage */}
           <SpreadsheetSyncPanel
             mode="mod"
-            sectionNumber="3"
+            sectionNumber="4"
             config={snapshot.sheetsSync}
             enabled={sheetsEnabled}
             webAppUrl={sheetsUrl}
@@ -3209,6 +3656,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
         target={
           verifyModalSub ? snapshot?.targets?.[verifyModalSub.id] ?? null : null
         }
+        reportDate={effectiveReportDate}
         skipFaceStage={
           verifyModalSub
             ? isSectionFaceVerified(verifyModalSub.sectionId)

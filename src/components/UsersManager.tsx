@@ -182,6 +182,16 @@ const MENU_OPTIONS: Array<{
     desc: 'Atur objek verifikasi, QR & Spreadsheet MOD',
   },
   {
+    key: 'sales-call',
+    label: 'Sales Call · Kunjungan',
+    desc: 'Input kunjungan, foto geotag watermark & riwayat sendiri',
+  },
+  {
+    key: 'sales-admin',
+    label: 'Sales Call · Admin',
+    desc: 'Lihat semua kunjungan sales, notifikasi, hapus & ekspor laporan',
+  },
+  {
     key: 'remote',
     label: 'Remote',
     desc: 'Akses remote layar & transfer file',

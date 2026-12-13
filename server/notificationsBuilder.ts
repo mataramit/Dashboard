@@ -1,6 +1,7 @@
 import { isOfferOverdueOrNewCycle, type FoDatabaseState } from './foStore.ts';
 import type { MealRoleSnapshot } from './mealStore.ts';
 import type { ModSnapshot } from './modStore.ts';
+import type { SalesCallRecord } from './salesStore.ts';
 import { doesDepartmentMatch } from './webPush.ts';
 import type { FleetSnapshot } from '../src/types/fleet.ts';
 
@@ -10,6 +11,7 @@ export type NotificationCategory =
   | 'fo_offer'
   | 'meal_feedback'
   | 'mod_report'
+  | 'sales_call'
   | 'tv_alert';
 
 export type NotificationSeverity = 'info' | 'warning' | 'urgent';
@@ -20,6 +22,7 @@ export type NotificationTargetTab =
   | 'workorder'
   | 'meal'
   | 'mod'
+  | 'sales'
   | 'it';
 
 export type NotificationTargetSubTab =
@@ -71,6 +74,7 @@ export function buildUserNotifications(params: {
   foState: FoDatabaseState;
   mealSnapshot?: MealRoleSnapshot | null;
   modSnapshot?: ModSnapshot | null;
+  salesCalls?: SalesCallRecord[] | null;
   fleetSnapshot?: FleetSnapshot | null;
   readState?: UserNotificationReadState | null;
 }): {
@@ -83,6 +87,7 @@ export function buildUserNotifications(params: {
     foState,
     mealSnapshot,
     modSnapshot,
+    salesCalls,
     fleetSnapshot,
     readState,
   } = params;
@@ -95,6 +100,7 @@ export function buildUserNotifications(params: {
   const canMealHr = Boolean(perms.has('meal-hr'));
   const canMod = Boolean(perms.has('mod'));
   const canModSettings = Boolean(actor.isOwner || perms.has('mod-settings'));
+  const canSalesAdmin = Boolean(actor.isOwner || perms.has('sales-admin'));
   const canDashboardTv = Boolean(actor.isOwner || perms.has('dashboard-tv'));
 
   const readIdSet = new Set(readState?.readIds ?? []);
@@ -271,7 +277,32 @@ export function buildUserNotifications(params: {
     }
   }
 
-  // 6. TV Armada Alerts -> TV Dashboard / IT Users
+  // 6. Sales Call -> Sales Admin / Owner (last 48h calls from other reps)
+  if (canSalesAdmin && Array.isArray(salesCalls) && salesCalls.length > 0) {
+    const cutoffMs = Date.now() - 48 * 60 * 60 * 1000;
+    const recentSales = salesCalls
+      .filter((c) => {
+        if (c.salesKey.toLowerCase() === actor.actorKey.toLowerCase()) {
+          return false;
+        }
+        const ts = Date.parse(c.capturedAt || c.createdAt);
+        return Number.isFinite(ts) && ts >= cutoffMs;
+      })
+      .slice(0, 8);
+    for (const call of recentSales) {
+      items.push({
+        id: `sales-call:${call.id}`,
+        category: 'sales_call',
+        severity: 'info',
+        title: `Sales Call: ${call.clientLocation}`,
+        message: `${call.salesName} · ${call.capturedTimeWita}${call.gpsAddress ? ` (${call.gpsAddress})` : ''}`,
+        timestamp: call.createdAt,
+        targetTab: 'sales',
+      });
+    }
+  }
+
+  // 7. TV Armada Alerts -> TV Dashboard / IT Users
   if (canDashboardTv && fleetSnapshot?.alerts) {
     const activeAlerts = fleetSnapshot.alerts
       .filter((a) => !a.acknowledged)

@@ -57,6 +57,8 @@ const MENU_LABELS: Record<MenuPermissionKey, string> = {
   'meal-hr': 'Meal · HR',
   mod: 'MOD',
   'mod-settings': 'MOD · Pengaturan',
+  'sales-call': 'Sales Call · Kunjungan',
+  'sales-admin': 'Sales Call · Admin & Laporan',
   remote: 'Remote',
   users: 'Pengguna',
 };

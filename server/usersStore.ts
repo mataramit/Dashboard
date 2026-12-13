@@ -19,6 +19,7 @@ import {
   type VapidKeyPairStored,
 } from './webPush.ts';
 import type { SignageEvent, SignageScreen } from '../src/types';
+import type { SalesCallRecord } from './salesStore.ts';
 
 export type MenuPermissionKey =
   | 'signage'
@@ -34,6 +35,8 @@ export type MenuPermissionKey =
   | 'meal-hr'
   | 'mod'
   | 'mod-settings'
+  | 'sales-call'
+  | 'sales-admin'
   | 'remote'
   | 'users';
 
@@ -51,6 +54,8 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'meal-hr',
   'mod',
   'mod-settings',
+  'sales-call',
+  'sales-admin',
   'remote',
   'users',
 ];
@@ -132,6 +137,16 @@ export interface DashboardSyncSnapshotProvider {
     screens?: SignageScreen[];
     events?: SignageEvent[];
   }) => void;
+  getSalesCalls?: () => SalesCallRecord[];
+  restoreSalesCalls?: (calls: SalesCallRecord[]) => number;
+  readSalesPhotoBase64?: (
+    photoId: string
+  ) => Promise<string | null> | string | null;
+  onSalesDrivePhotoUploaded?: (
+    callId: string,
+    driveFileId: string,
+    driveUrl: string
+  ) => void;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -1701,9 +1716,33 @@ export const usersStore = {
 
     const db = loadDatabase();
     const signage = signageProvider.getSignage();
+    const salesCalls = signageProvider.getSalesCalls
+      ? signageProvider.getSalesCalls()
+      : undefined;
+    const salesPhotosById: Record<string, string> = {};
+    if (salesCalls && signageProvider.readSalesPhotoBase64) {
+      let attached = 0;
+      for (const sc of salesCalls) {
+        if (attached >= 5) break;
+        if (sc.driveFileId || !sc.photoId) continue;
+        try {
+          const b64 = await signageProvider.readSalesPhotoBase64(sc.photoId);
+          if (b64) {
+            salesPhotosById[sc.id] = b64;
+            attached += 1;
+          }
+        } catch {
+          // Skip unreadable photo
+        }
+      }
+    }
+
     const payload = {
       users: db.users.map(toPublicUserRecord),
       accessRequests: db.accessRequests.map(toPublicAccessRequest),
+      ...(salesCalls !== undefined
+        ? { salesCalls, salesPhotosById }
+        : {}),
       signageScreens: signage.screens,
       signageEvents: signage.events,
       meta: {
@@ -1725,6 +1764,27 @@ export const usersStore = {
         payload,
         timeoutMs: 25000,
       });
+
+      const uploadedMap =
+        result.payload?.uploadedDrivePhotos &&
+        typeof result.payload.uploadedDrivePhotos === 'object'
+          ? (result.payload.uploadedDrivePhotos as Record<
+              string,
+              { driveFileId?: string; driveUrl?: string }
+            >)
+          : null;
+      if (uploadedMap && signageProvider.onSalesDrivePhotoUploaded) {
+        for (const [callId, info] of Object.entries(uploadedMap)) {
+          if (info?.driveFileId) {
+            signageProvider.onSalesDrivePhotoUploaded(
+              callId,
+              String(info.driveFileId),
+              String(info.driveUrl || '')
+            );
+          }
+        }
+      }
+
       const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
       this.recordSheetsSyncStatus(
         'ok',
@@ -1755,6 +1815,76 @@ export const usersStore = {
       await this.syncToGoogleSheetsNow(signageProvider);
     } catch {
       // Errors recorded cleanly on sheetsSync
+    }
+  },
+
+  async syncSalesCallToGoogleSheets(
+    call: SalesCallRecord,
+    photoBase64?: string,
+    photoMimeType = 'image/jpeg'
+  ): Promise<{ driveFileId?: string; driveUrl?: string } | null> {
+    const cfg = this.getSheetsSyncStoredConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return null;
+    try {
+      const result = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'sync_sales_call',
+        payload: {
+          call,
+          ...(photoBase64 ? { photoBase64, photoMimeType } : {}),
+        },
+        timeoutMs: 20000,
+      });
+      const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
+      this.recordSheetsSyncStatus(
+        'ok',
+        `Sales Call "${call.clientLocation}" tersinkron ke "${ssName}".`,
+        ssName
+      );
+      if (result.driveFileId) {
+        return {
+          driveFileId: String(result.driveFileId),
+          driveUrl: String(result.driveUrl || ''),
+        };
+      }
+      return {};
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal sinkronisasi Sales Call ke Google Sheet / Drive.';
+      this.recordSheetsSyncStatus('error', msg);
+      return null;
+    }
+  },
+
+  async deleteSalesCallFromGoogleSheets(call: SalesCallRecord): Promise<void> {
+    const cfg = this.getSheetsSyncStoredConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return;
+    try {
+      const result = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'delete_sales_call',
+        payload: {
+          id: call.id,
+          driveFileId: call.driveFileId || '',
+        },
+        timeoutMs: 15000,
+      });
+      const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
+      this.recordSheetsSyncStatus(
+        'ok',
+        `Penghapusan Sales Call tersinkron ke "${ssName}".`,
+        ssName
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal menghapus Sales Call di Google Sheet.';
+      this.recordSheetsSyncStatus('error', msg);
     }
   },
 
@@ -1938,6 +2068,16 @@ export const usersStore = {
       restoredEvents = eventsArr?.length ?? 0;
     }
 
+    let restoredSalesCalls = 0;
+    if (
+      signageProvider.restoreSalesCalls &&
+      Array.isArray(remote.salesCalls)
+    ) {
+      restoredSalesCalls = signageProvider.restoreSalesCalls(
+        remote.salesCalls as SalesCallRecord[]
+      );
+    }
+
     const ssName = result.spreadsheetName || 'Google Spreadsheet Dashboard';
     this.recordSheetsSyncStatus(
       'ok',
@@ -1949,6 +2089,7 @@ export const usersStore = {
       restoredCounts: {
         Users: restoredUsers,
         AccessRequests: restoredRequests,
+        SalesCalls: restoredSalesCalls,
         SignageScreens: restoredScreens,
         SignageEvents: restoredEvents,
       },

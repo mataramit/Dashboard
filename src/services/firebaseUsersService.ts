@@ -29,6 +29,8 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'meal-hr',
   'mod',
   'mod-settings',
+  'sales-call',
+  'sales-admin',
   'remote',
   'users',
 ];

@@ -73,8 +73,10 @@ export const MealQrScanner: React.FC<MealQrScannerProps> = ({
         // Ignore stop errors on already-stopped scanner
       }
       try {
-        if (document.getElementById(regionId)) {
+        const host = document.getElementById(regionId);
+        if (host) {
           inst.clear();
+          host.replaceChildren();
         }
       } catch {
         // Ignore cleanup errors
@@ -224,9 +226,17 @@ export const MealQrScanner: React.FC<MealQrScannerProps> = ({
     <div className="space-y-4">
       <div className="rounded-xl border border-[#254578] bg-[#071122] p-4 flex flex-col items-center justify-center gap-3">
         <div className="relative w-full max-w-[320px] min-h-[240px] rounded-xl overflow-hidden bg-[#0B1B36] border border-[#1E3A63] flex items-center justify-center">
-          <div id={regionId} className="w-full min-h-[240px]" />
+          <div
+            key={regionId}
+            id={regionId}
+            translate="no"
+            className="w-full min-h-[240px]"
+          />
           {!cameraActive && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-2.5 bg-[#0B1B36]">
+            <div
+              key="qr-idle-overlay"
+              className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-2.5 bg-[#0B1B36]"
+            >
               <QrCode className="w-12 h-12 text-[#E7C675] mx-auto" aria-hidden="true" />
               <p className="text-xs sm:text-sm font-medium text-slate-200">
                 Aktifkan kamera depan lalu arahkan ke QR Code kantin
@@ -241,20 +251,22 @@ export const MealQrScanner: React.FC<MealQrScannerProps> = ({
         <div className="flex flex-wrap items-center justify-center gap-2 w-full">
           {!cameraActive ? (
             <button
+              key="btn-start-camera"
               type="button"
               disabled={disabled || cameraBusy || isSubmitting}
               onClick={() => void startCamera()}
               className="min-h-[42px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-50 text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {cameraBusy ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 key="busy-spin" className="w-4 h-4 animate-spin" />
               ) : (
-                <Camera className="w-4 h-4" />
+                <Camera key="idle-cam" className="w-4 h-4" />
               )}
               <span>Aktifkan Kamera Depan</span>
             </button>
           ) : (
             <button
+              key="btn-stop-camera"
               type="button"
               disabled={cameraBusy}
               onClick={() => void stopCamera()}

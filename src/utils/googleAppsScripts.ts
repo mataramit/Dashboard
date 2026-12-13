@@ -684,6 +684,9 @@ const SHEET_SCHEMAS = {
     'subSectionId', 'subNo', 'sectionId', 'verificationType', 'targetLabel',
     'targetDescription', 'expectedCode', 'qrVersion', 'referenceImageUrl', 'updatedAt', 'updatedBy', 'rawJson'
   ],
+  ModSchedules: [
+    'date', 'assignedUserKey', 'assignedUserName', 'assignedDepartment', 'updatedAt', 'updatedBy', 'rawJson'
+  ],
   ModHistory: [
     'id', 'timestamp', 'category', 'action', 'summary',
     'reason', 'actorName', 'actorDepartment', 'relatedId', 'rawJson'
@@ -720,6 +723,7 @@ function doPost(e) {
     if (action === 'sync_all') {
       const subCount = upsertRowsById(ss, 'ModSubmissions', payload.submissions || [], mapSubmissionRow);
       const tgtCount = upsertRowsById(ss, 'ModTargets', payload.targets || [], mapTargetRow);
+      const schedCount = upsertRowsById(ss, 'ModSchedules', payload.schedules || [], mapScheduleRow);
       const histCount = upsertRowsById(ss, 'ModHistory', payload.history || [], mapHistoryRow);
       const metaCount = payload.meta ? upsertRowsById(ss, 'ModMeta', [payload.meta], mapMetaRow) : 0;
       return jsonOut({
@@ -729,6 +733,7 @@ function doPost(e) {
         syncedCounts: {
           ModSubmissions: subCount,
           ModTargets: tgtCount,
+          ModSchedules: schedCount,
           ModHistory: histCount,
           ModMeta: metaCount
         }
@@ -746,6 +751,7 @@ function doPost(e) {
           sections: Array.isArray(meta.sections) ? meta.sections : [],
           submissions: readRawJsonRows(ss, 'ModSubmissions'),
           targets: readRawJsonRows(ss, 'ModTargets'),
+          schedules: readRawJsonRows(ss, 'ModSchedules'),
           history: readRawJsonRows(ss, 'ModHistory')
         }
       });
@@ -923,6 +929,18 @@ function mapTargetRow(item) {
   ];
 }
 
+function mapScheduleRow(item) {
+  return [
+    item.date || '',
+    item.assignedUserKey || '',
+    item.assignedUserName || '',
+    item.assignedDepartment || '',
+    item.updatedAt || '',
+    item.updatedBy || '',
+    JSON.stringify(item)
+  ];
+}
+
 function mapHistoryRow(item) {
   return [
     item.id || '',
@@ -958,34 +976,33 @@ function mapMetaRow(meta) {
 
 /**
  * Google Apps Script khusus untuk Google Spreadsheet Dashboard Utama:
- * Mengelola Users, AccessRequests, SignageScreens, SignageEvents, dan DashboardMeta.
+ * Mengelola Users, AccessRequests, SalesCalls (+ Auto-Upload Foto ke Google Drive), SignageScreens, SignageEvents, dan DashboardMeta.
  * Catatan keamanan: password hash / salt TIDAK dikirim atau disimpan ke Google Sheet.
  */
 export function generateDashboardAppsScriptCode(secretHint = ''): string {
   const cleanSecret = (secretHint || '').trim();
   const secretLiteral = cleanSecret ? sanitizeJsStringLiteral(cleanSecret) : "''";
   return `/**
- * ASTON INN MATARAM - DEDICATED GOOGLE APPS SCRIPT (DASHBOARD & USERS)
+ * ASTON INN MATARAM - DEDICATED GOOGLE APPS SCRIPT (DASHBOARD, USERS & SALES CALL)
  * =====================================================================
  * Pasang script ini di Google Spreadsheet khusus Dashboard:
  * https://docs.google.com/spreadsheets/d/1bKPdzXC_-SwzXdgQ401hHCKgcQO5R-1NnG0a0COf490/edit
  * Web App Deployment URL aktif:
  * https://script.google.com/macros/s/AKfycbw6DrITPYbQW3rGknzUlhC1h7yAkfyydah3TFoI5aH9GO6bjQ6CC-zt4ps8ix0NwCPvrA/exec
  *
- * Cara Pasang:
+ * Cara Pasang / Perbarui:
  * 1. Buka Google Spreadsheet Dashboard Anda.
  * 2. Klik Extensions -> Apps Script.
  * 3. Hapus seluruh kode bawaan di Code.gs lalu tempel kode ini.
  * 4. Jika Anda mengisi Secret Key di menu Pengguna -> Spreadsheet Dashboard,
  *    samakan nilai konstanta SCRIPT_SECRET di bawah (kosongkan jika tidak memakai secret).
- * 5. Klik Deploy -> New deployment (atau Manage deployments -> Edit -> New version):
- *    - Type: Web app
- *    - Execute as: Me
- *    - Who has access: Anyone
- * 6. Salin URL Web App (/exec) dan tempel ke Pengaturan Spreadsheet di menu Pengguna.
+ * 5. Klik Deploy -> Manage deployments -> ikon pensil (Edit) -> Version: New version -> Deploy
+ *    (atau New deployment -> Web app -> Execute as: Me -> Who has access: Anyone).
+ *    Saat diminta izin Google Drive, klik Allow agar foto Sales Call otomatis masuk ke Drive.
  */
 
 const SCRIPT_SECRET = ${secretLiteral}; // Opsional: samakan dengan Secret Key di Dashboard
+const SALES_DRIVE_FOLDER_NAME = 'Aston Inn Mataram - Sales Call Photos';
 
 const SHEET_SCHEMAS = {
   Users: [
@@ -997,6 +1014,11 @@ const SHEET_SCHEMAS = {
     'id', 'status', 'authType', 'username', 'email', 'contactEmail',
     'displayName', 'department', 'whatsappNumber', 'createdAt',
     'reviewedAt', 'reviewedBy', 'rejectReason', '_rawJson'
+  ],
+  SalesCalls: [
+    'id', 'capturedTimeWita', 'salesName', 'salesDepartment', 'clientLocation',
+    'contactPerson', 'latitude', 'longitude', 'gpsAccuracyMeters', 'gpsAddress',
+    'notes', 'driveFileId', 'driveUrl', 'photoId', 'createdAt', '_rawJson'
   ],
   SignageScreens: [
     'id', 'slug', 'propertyName', 'location', 'screenName',
@@ -1051,16 +1073,87 @@ function doPost(e) {
       });
     }
 
+    if (action === 'sync_sales_call') {
+      const callObj = (payload.call && typeof payload.call === 'object')
+        ? Object.assign({}, payload.call)
+        : null;
+      if (!callObj || !callObj.id) {
+        return jsonOut({ ok: false, error: 'Data Sales Call tidak valid.' });
+      }
+      if (!callObj.driveFileId && payload.photoBase64) {
+        const uploaded = saveSalesPhotoToDrive(
+          callObj,
+          payload.photoBase64,
+          payload.photoMimeType
+        );
+        if (uploaded) {
+          callObj.driveFileId = uploaded.driveFileId;
+          callObj.driveUrl = uploaded.driveUrl;
+        }
+      }
+      upsertRowsById(ss, 'SalesCalls', [callObj], mapSalesCallRow);
+      return jsonOut({
+        ok: true,
+        app: 'DASHBOARD',
+        spreadsheetName: ss.getName(),
+        driveFileId: callObj.driveFileId || '',
+        driveUrl: callObj.driveUrl || ''
+      });
+    }
+
+    if (action === 'delete_sales_call') {
+      const targetId = String(payload.id || '').trim();
+      if (targetId) {
+        deleteRowById(ss, 'SalesCalls', targetId);
+      }
+      if (payload.driveFileId) {
+        try {
+          DriveApp.getFileById(String(payload.driveFileId)).setTrashed(true);
+        } catch (driveErr) {}
+      }
+      return jsonOut({
+        ok: true,
+        app: 'DASHBOARD',
+        spreadsheetName: ss.getName()
+      });
+    }
+
     if (action === 'sync_all') {
       const usersList = Array.isArray(payload.users) ? payload.users : [];
       const requestsList = Array.isArray(payload.accessRequests) ? payload.accessRequests : [];
       const screensList = Array.isArray(payload.signageScreens) ? payload.signageScreens : [];
       const eventsList = Array.isArray(payload.signageEvents) ? payload.signageEvents : [];
+      const hasSalesPayload = Array.isArray(payload.salesCalls);
+      const salesListRaw = hasSalesPayload ? payload.salesCalls : [];
+      const salesPhotosById = (payload.salesPhotosById && typeof payload.salesPhotosById === 'object')
+        ? payload.salesPhotosById
+        : {};
+      const uploadedDrivePhotos = {};
+      const salesList = [];
+      for (let i = 0; i < salesListRaw.length; i++) {
+        const sc = salesListRaw[i];
+        if (!sc) continue;
+        const copy = Object.assign({}, sc);
+        if (!copy.driveFileId && salesPhotosById[copy.id]) {
+          try {
+            const uploaded = saveSalesPhotoToDrive(copy, salesPhotosById[copy.id], 'image/jpeg');
+            if (uploaded) {
+              copy.driveFileId = uploaded.driveFileId;
+              copy.driveUrl = uploaded.driveUrl;
+              uploadedDrivePhotos[copy.id] = uploaded;
+            }
+          } catch (driveErr) {}
+        }
+        salesList.push(copy);
+      }
 
       const usersCount = replaceActiveAndUpsert(ss, 'Users', usersList, mapUserRow);
       const reqCount = upsertRowsById(ss, 'AccessRequests', requestsList, mapAccessRequestRow);
       const screensCount = replaceActiveAndUpsert(ss, 'SignageScreens', screensList, mapScreenRow);
       const eventsCount = replaceActiveAndUpsert(ss, 'SignageEvents', eventsList, mapEventRow);
+      const salesCount = hasSalesPayload
+        ? replaceActiveAndUpsert(ss, 'SalesCalls', salesList, mapSalesCallRow)
+        : 0;
       const metaCount = payload.meta
         ? upsertRowsById(ss, 'DashboardMeta', [payload.meta], mapMetaRow)
         : 0;
@@ -1072,9 +1165,13 @@ function doPost(e) {
         syncedCounts: {
           Users: usersCount,
           AccessRequests: reqCount,
+          SalesCalls: salesCount,
           SignageScreens: screensCount,
           SignageEvents: eventsCount,
           DashboardMeta: metaCount
+        },
+        payload: {
+          uploadedDrivePhotos: uploadedDrivePhotos
         }
       });
     }
@@ -1087,6 +1184,7 @@ function doPost(e) {
         payload: {
           users: readRawJsonRows(ss, 'Users'),
           accessRequests: readRawJsonRows(ss, 'AccessRequests'),
+          salesCalls: readRawJsonRows(ss, 'SalesCalls'),
           signageScreens: readRawJsonRows(ss, 'SignageScreens'),
           signageEvents: readRawJsonRows(ss, 'SignageEvents')
         }
@@ -1285,6 +1383,72 @@ function mapMetaRow(meta) {
     Number(meta.totalEvents || 0),
     JSON.stringify(meta)
   ];
+}
+
+function mapSalesCallRow(item) {
+  return [
+    item.id || '',
+    item.capturedTimeWita || '',
+    item.salesName || '',
+    item.salesDepartment || '',
+    item.clientLocation || '',
+    item.contactPerson || '',
+    item.latitude !== null && item.latitude !== undefined ? item.latitude : '',
+    item.longitude !== null && item.longitude !== undefined ? item.longitude : '',
+    item.gpsAccuracyMeters !== null && item.gpsAccuracyMeters !== undefined ? item.gpsAccuracyMeters : '',
+    item.gpsAddress || '',
+    item.notes || '',
+    item.driveFileId || '',
+    item.driveUrl || '',
+    item.photoId || '',
+    item.createdAt || '',
+    JSON.stringify(item)
+  ];
+}
+
+function ensureSalesPhotosFolder() {
+  const iter = DriveApp.getFoldersByName(SALES_DRIVE_FOLDER_NAME);
+  if (iter.hasNext()) {
+    return iter.next();
+  }
+  return DriveApp.createFolder(SALES_DRIVE_FOLDER_NAME);
+}
+
+function sanitizeFilenamePart(str, fallback) {
+  const clean = String(str || '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return clean ? clean.slice(0, 32) : fallback;
+}
+
+function saveSalesPhotoToDrive(call, photoBase64, photoMimeType) {
+  if (!photoBase64) return null;
+  const folder = ensureSalesPhotosFolder();
+  const cleanBase64 = String(photoBase64).replace(/^data:[^;]+;base64,/, '').replace(/\\s+/g, '');
+  const bytes = Utilities.base64Decode(cleanBase64);
+  const mime = photoMimeType || 'image/jpeg';
+  const stamp = String(call.capturedAt || call.createdAt || new Date().toISOString()).slice(0, 16).replace(/[:T]/g, '-');
+  const fileName = 'SalesCall_' + stamp + '_' + sanitizeFilenamePart(call.salesName, 'Sales') + '_' + sanitizeFilenamePart(call.clientLocation, 'Lokasi') + '_' + sanitizeFilenamePart(call.id, 'sc') + '.jpg';
+  const blob = Utilities.newBlob(bytes, mime, fileName);
+  const file = folder.createFile(blob);
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {}
+  return {
+    driveFileId: file.getId(),
+    driveUrl: file.getUrl()
+  };
+}
+
+function deleteRowById(ss, sheetName, id) {
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() <= 1) return false;
+  const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
+  for (let i = values.length - 1; i >= 0; i--) {
+    if (String(values[i][0] || '').trim() === id) {
+      sheet.deleteRow(i + 2);
+      return true;
+    }
+  }
+  return false;
 }
 `;
 }

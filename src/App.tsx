@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
+  Briefcase,
   Check,
   ChevronDown,
   ClipboardCheck,
@@ -31,6 +32,7 @@ import {
   PWAInstallButton,
 } from './components/PWAInstallButton';
 import { RequestAccessPanel } from './components/RequestAccessPanel';
+import { SalesWorkspace } from './components/sales/SalesWorkspace';
 import { TvSignagePlayer } from './components/TvSignagePlayer';
 import { WorkOrderWorkspace } from './components/workorder/WorkOrderWorkspace';
 import { auth } from './firebase';
@@ -63,6 +65,7 @@ type TabKey =
   | 'workorder'
   | 'meal'
   | 'mod'
+  | 'sales'
   | 'it'
   | 'request-access';
 
@@ -302,6 +305,8 @@ function AdminApp() {
     hasMenuAccess('meal-hr');
   const canMod =
     hasMenuAccess('mod') || hasMenuAccess('mod-settings');
+  const canSales =
+    hasMenuAccess('sales-call') || hasMenuAccess('sales-admin');
   const canRemote = hasMenuAccess('remote');
   const canUsers = hasMenuAccess('users');
   const canIt = canSignage || canDashboardTv || canRemote || canUsers;
@@ -371,6 +376,15 @@ function AdminApp() {
         badge: modBadge > 0 ? modBadge : undefined,
       });
     }
+    if (canSales) {
+      const salesBadge = unreadByTab.sales ?? 0;
+      tabs.push({
+        id: 'sales',
+        label: appT.nav.sales,
+        icon: Briefcase,
+        badge: salesBadge > 0 ? salesBadge : undefined,
+      });
+    }
     if (canIt) {
       const itBadge = Math.max(
         unreadByTab.it ?? 0,
@@ -398,12 +412,14 @@ function AdminApp() {
     appT.nav.meal,
     appT.nav.mod,
     appT.nav.requestAccess,
+    appT.nav.sales,
     appT.nav.workorder,
     canFo,
     canIt,
     canMeal,
     canMod,
     canRequestAccess,
+    canSales,
     canUsers,
     canWorkOrder,
     pendingAccessCount,
@@ -448,6 +464,7 @@ function AdminApp() {
       'workorder',
       'meal',
       'mod',
+      'sales',
       'it',
     ]);
     const params = new URLSearchParams(window.location.search);
@@ -802,6 +819,13 @@ function AdminApp() {
 
         {activeTab === 'mod' && canMod && (
           <ModWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
+        {activeTab === 'sales' && canSales && (
+          <SalesWorkspace
             user={signedInUser}
             locale={locale}
           />

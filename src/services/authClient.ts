@@ -17,6 +17,8 @@ export type MenuPermissionKey =
   | 'meal-hr'
   | 'mod'
   | 'mod-settings'
+  | 'sales-call'
+  | 'sales-admin'
   | 'remote'
   | 'users';
 
@@ -583,6 +585,7 @@ export type NotificationCategory =
   | 'fo_offer'
   | 'meal_feedback'
   | 'mod_report'
+  | 'sales_call'
   | 'tv_alert';
 
 export type NotificationSeverity = 'info' | 'warning' | 'urgent';
@@ -593,6 +596,7 @@ export type NotificationTargetTab =
   | 'workorder'
   | 'meal'
   | 'mod'
+  | 'sales'
   | 'it';
 
 export type NotificationTargetSubTab =

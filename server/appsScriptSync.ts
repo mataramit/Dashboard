@@ -27,6 +27,8 @@ export interface AppsScriptCallResult {
   spreadsheetName?: string;
   syncedCounts?: Record<string, number>;
   payload?: Record<string, unknown>;
+  driveFileId?: string;
+  driveUrl?: string;
   error?: string;
 }
 
@@ -187,7 +189,12 @@ function extractHtmlDiagnosticMessage(rawText: string, status: number): string {
 export async function callGoogleAppsScript(options: {
   scriptUrl: string;
   scriptSecret: string;
-  action: 'ping' | 'sync_all' | 'fetch_all';
+  action:
+    | 'ping'
+    | 'sync_all'
+    | 'fetch_all'
+    | 'sync_sales_call'
+    | 'delete_sales_call';
   payload?: Record<string, unknown>;
   timeoutMs?: number;
 }): Promise<AppsScriptCallResult> {

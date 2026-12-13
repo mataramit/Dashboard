@@ -132,7 +132,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     : isMod
     ? 'Gunakan 1 file Google Spreadsheet terpisah khusus MOD Report (sheet ModSubmissions, ModTargets, ModHistory, dan ModMeta) agar laporan harian Manager on Duty tersimpan rapi tanpa memenuhi Spreadsheet lain.'
     : isDashboard
-    ? 'Gunakan 1 file Google Spreadsheet khusus Dashboard (sheet Users, AccessRequests, SignageScreens, SignageEvents, dan DashboardMeta) agar akun pengguna dan permintaan akses tersinkron otomatis tanpa PC server.'
+    ? 'Gunakan 1 file Google Spreadsheet khusus Dashboard (sheet Users, AccessRequests, SalesCalls, SignageScreens, SignageEvents, dan DashboardMeta). Foto Sales Call otomatis dibuatkan folder Google Drive bernama "Aston Inn Mataram - Sales Call Photos" dan link-nya tersimpan di sheet SalesCalls.'
     : 'Gunakan 1 file Google Spreadsheet terpisah khusus Meal & Kantin (sheet MealAttendances, MealSections, FeedbackCampaigns, FeedbackSubmissions, dan MealHistory) agar data ribuan absensi makan tetap ringan dan aman.';
 
   const scriptFilename = isFo
@@ -452,8 +452,9 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
                 Hapus isi bawaan di <code className="text-[#E7C675]">Code.gs</code>, lalu salin dan tempel kode di bawah ini. Jika Anda memakai <strong className="text-white">Secret Key</strong> di atas, isi nilai yang sama pada konstanta <code className="text-[#E7C675]">SCRIPT_SECRET</code> di baris paling atas script.
               </li>
               <li>
-                Klik <strong className="text-white">Deploy -&gt; New deployment -&gt; Web app</strong>. Pilih{' '}
-                <em>Execute as: Me</em> dan <em>Who has access: Anyone</em>, lalu klik <strong className="text-white">Deploy</strong> dan izinkan akses Spreadsheet.
+                Klik <strong className="text-white">Deploy -&gt; Manage deployments -&gt; ikon Edit -&gt; Version: New version -&gt; Deploy</strong>{' '}
+                (atau <strong className="text-white">New deployment -&gt; Web app</strong> dengan{' '}
+                <em>Execute as: Me</em> dan <em>Who has access: Anyone</em>). Jika diminta izin akses Google Spreadsheet &amp; Google Drive, klik <strong className="text-white">Allow</strong>.
               </li>
               <li>
                 Salin URL <code className="text-[#E7C675]">/exec</code> yang muncul, tempel pada kolom URL Web App di atas, klik{' '}

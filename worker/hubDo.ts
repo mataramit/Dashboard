@@ -2969,12 +2969,17 @@ export class AstonHubDO implements DurableObject {
     const slides: ActivePlaylistSlide[] = [];
     for (const ev of activeEvents) {
       for (const media of ev.mediaItems) {
+        const isVideo =
+          media.type === 'video' ||
+          (media.mimeType || '').toLowerCase().startsWith('video/') ||
+          /\.(mp4|webm|mov|m4v)$/i.test(media.originalName || '');
         slides.push({
           id: `${ev.id}-${media.id}`,
           eventId: ev.id,
           eventTitle: ev.title,
-          type: media.type,
+          type: isVideo ? 'video' : 'image',
           url: media.url,
+          ...(media.mimeType ? { mimeType: media.mimeType } : {}),
           durationSeconds: Math.max(2, Number(ev.durationSeconds) || 8),
           transitionType: ev.transitionType || 'fade',
         });
@@ -6773,6 +6778,10 @@ export class AstonHubDO implements DurableObject {
               typeof body.expectedCode === 'string'
                 ? body.expectedCode
                 : undefined,
+            activeDayOffset:
+              body.activeDayOffset !== undefined
+                ? Number(body.activeDayOffset)
+                : undefined,
             activeStartTime:
               typeof body.activeStartTime === 'string'
                 ? body.activeStartTime
@@ -7722,19 +7731,25 @@ export class AstonHubDO implements DurableObject {
           /^[a-zA-Z0-9_-]{10,120}$/.test(item.driveFileId.trim())
             ? item.driveFileId.trim()
             : gdriveMatch?.[1];
+        const origName = String(item.originalName || 'media').slice(0, 120);
+        const mimeType = String(item.mimeType || 'application/octet-stream').slice(
+          0,
+          80
+        );
+        const inferredVideo =
+          item.type === 'video' ||
+          mimeType.toLowerCase().startsWith('video/') ||
+          /\.(mp4|webm|mov|m4v)$/i.test(origName);
         cleaned.push({
           id:
             typeof item.id === 'string' && item.id.trim()
               ? item.id.trim().slice(0, 40)
               : `med-${crypto.randomUUID().slice(0, 8)}`,
-          type: item.type === 'video' ? 'video' : 'image',
+          type: inferredVideo ? 'video' : 'image',
           url: mediaUrl,
           ...(rawDriveId ? { driveFileId: rawDriveId } : {}),
-          originalName: String(item.originalName || 'media').slice(0, 120),
-          mimeType: String(item.mimeType || 'application/octet-stream').slice(
-            0,
-            80
-          ),
+          originalName: origName,
+          mimeType,
         });
       }
       return cleaned;

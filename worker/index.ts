@@ -1,3 +1,4 @@
+import { proxyGoogleDriveMedia } from '../server/gdriveMediaProxy';
 import {
   buildCrossPlatformAgentMjs,
   buildWindowsAgentBat,
@@ -339,77 +340,11 @@ async function handleUploadsGet(
   });
 }
 
-const DRIVE_FILE_ID_REGEX = /^[a-zA-Z0-9_-]{10,120}$/;
-
 async function handleGoogleDriveMediaGet(
   request: Request,
   rawFileId: string
 ): Promise<Response> {
-  const fileId = decodeURIComponent(rawFileId).trim();
-  if (!DRIVE_FILE_ID_REGEX.test(fileId)) {
-    return jsonResponse({ error: 'ID media Google Drive tidak valid.' }, 400);
-  }
-
-  const upstreamHeaders = new Headers({
-    'User-Agent': 'AstonInnMataramSignage/1.0',
-  });
-  const rangeHeader = request.headers.get('range');
-  if (rangeHeader) {
-    upstreamHeaders.set('Range', rangeHeader);
-  }
-
-  const downloadUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
-  let upstream = await fetch(downloadUrl, {
-    method: request.method === 'HEAD' ? 'HEAD' : 'GET',
-    headers: upstreamHeaders,
-    redirect: 'follow',
-  }).catch(() => null);
-
-  let contentType = upstream?.headers.get('content-type') || '';
-  if (!upstream || !upstream.ok || contentType.includes('text/html')) {
-    const lh3Url = `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=s2048`;
-    const fallbackRes = await fetch(lh3Url, {
-      method: request.method === 'HEAD' ? 'HEAD' : 'GET',
-      headers: { 'User-Agent': 'AstonInnMataramSignage/1.0' },
-      redirect: 'follow',
-    }).catch(() => null);
-
-    const fallbackType = fallbackRes?.headers.get('content-type') || '';
-    if (fallbackRes && fallbackRes.ok && !fallbackType.includes('text/html')) {
-      upstream = fallbackRes;
-      contentType = fallbackType;
-    } else {
-      return jsonResponse(
-        {
-          error:
-            'Media Google Drive tidak ditemukan atau belum dibagikan untuk publik.',
-        },
-        404
-      );
-    }
-  }
-
-  const headers = new Headers();
-  headers.set('Content-Type', contentType || 'application/octet-stream');
-  const contentLength = upstream.headers.get('content-length');
-  if (contentLength) {
-    headers.set('Content-Length', contentLength);
-  }
-  const contentRange = upstream.headers.get('content-range');
-  if (contentRange) {
-    headers.set('Content-Range', contentRange);
-  }
-  headers.set(
-    'Accept-Ranges',
-    upstream.headers.get('accept-ranges') || 'bytes'
-  );
-  headers.set('Cache-Control', 'public, max-age=86400');
-  headers.set('Access-Control-Allow-Origin', '*');
-
-  return new Response(request.method === 'HEAD' ? null : upstream.body, {
-    status: upstream.status,
-    headers,
-  });
+  return proxyGoogleDriveMedia(request, rawFileId);
 }
 
 export default {

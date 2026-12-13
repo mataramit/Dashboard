@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActivePlaylistSlide,
   PublicScreenPayload,
@@ -10,7 +10,7 @@ interface TvSignagePlayerProps {
   onExitPreview?: () => void;
 }
 
-function getTransitionClass(type: SignageTransitionType): string {
+function getImageTransitionClass(type: SignageTransitionType): string {
   switch (type) {
     case 'fade':
       return 'signage-anim-fade';
@@ -26,6 +26,54 @@ function getTransitionClass(type: SignageTransitionType): string {
   }
 }
 
+function buildPayloadSignature(data: PublicScreenPayload): string {
+  return JSON.stringify({
+    screen: data.screen
+      ? {
+          id: data.screen.id,
+          slug: data.screen.slug,
+          propertyName: data.screen.propertyName,
+          location: data.screen.location,
+          screenName: data.screen.screenName,
+          isEnabled: data.screen.isEnabled,
+          orientation: data.screen.orientation,
+          fitMode: data.screen.fitMode,
+          muteVideo: data.screen.muteVideo,
+        }
+      : null,
+    slides: data.slides.map((s) => ({
+      id: s.id,
+      type: s.type,
+      url: s.url,
+      mimeType: s.mimeType || '',
+      durationSeconds: s.durationSeconds,
+      transitionType: s.transitionType,
+    })),
+  });
+}
+
+function buildSlideMediaUrl(
+  slide: ActivePlaylistSlide,
+  retryNonce = 0
+): string {
+  const base = slide.url;
+  if (!base.startsWith('/api/signage/gdrive/')) {
+    if (retryNonce <= 0) return base;
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}v=${retryNonce}`;
+  }
+  const [pathPart, existingQuery] = base.split('?');
+  const params = new URLSearchParams(existingQuery || '');
+  params.set('type', slide.type);
+  if (slide.mimeType) {
+    params.set('mime', slide.mimeType);
+  }
+  if (retryNonce > 0) {
+    params.set('v', String(retryNonce));
+  }
+  return `${pathPart}?${params.toString()}`;
+}
+
 export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
   slug,
   onExitPreview,
@@ -33,7 +81,23 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
   const [payload, setPayload] = useState<PublicScreenPayload | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [nowClock, setNowClock] = useState(() => new Date());
+  const [videoRetryNonce, setVideoRetryNonce] = useState(0);
+  const [videoPlaybackFailed, setVideoPlaybackFailed] = useState(false);
+
+  const lastSignatureRef = useRef<string>('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const advanceGuardRef = useRef<string>('');
+  const lastVideoTimeRef = useRef<{ time: number; updatedAt: number }>({
+    time: 0,
+    updatedAt: 0,
+  });
+
+  const applyPayloadIfChanged = useCallback((data: PublicScreenPayload) => {
+    const sig = buildPayloadSignature(data);
+    if (sig === lastSignatureRef.current) return;
+    lastSignatureRef.current = sig;
+    setPayload(data);
+  }, []);
 
   const fetchPlaylist = useCallback(async () => {
     try {
@@ -43,17 +107,18 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
       );
       if (!res.ok) return;
       const data = (await res.json()) as PublicScreenPayload;
-      setPayload(data);
+      applyPayloadIfChanged(data);
     } catch {
       // Keep previous playlist cached on transient network drop
     }
-  }, [slug]);
+  }, [slug, applyPayloadIfChanged]);
 
   useEffect(() => {
     let cancelled = false;
     let source: EventSource | null = null;
     let reconnectTimer: number | null = null;
 
+    lastSignatureRef.current = '';
     fetchPlaylist();
 
     const connectSse = () => {
@@ -68,7 +133,7 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
           const data = JSON.parse(
             (evt as MessageEvent<string>).data
           ) as PublicScreenPayload;
-          setPayload(data);
+          applyPayloadIfChanged(data);
         } catch {
           // Ignore malformed event
         }
@@ -104,60 +169,193 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
       window.clearInterval(scheduleRefresh);
       window.clearInterval(clockTick);
     };
-  }, [slug, fetchPlaylist]);
+  }, [slug, fetchPlaylist, applyPayloadIfChanged]);
 
   const slides = payload?.slides || [];
-  const safeIndex = slides.length > 0 ? currentIndex % slides.length : 0;
+  const slideCount = slides.length;
+  const safeIndex = slideCount > 0 ? currentIndex % slideCount : 0;
   const activeSlide: ActivePlaylistSlide | null =
-    slides.length > 0 ? slides[safeIndex] : null;
+    slideCount > 0 ? slides[safeIndex] : null;
+  const screen = payload?.screen ?? null;
+  const muteVideo = screen?.muteVideo ?? true;
+
+  const activeSlideInstanceKey = activeSlide
+    ? `${activeSlide.id}:${safeIndex}:${activeSlide.url}:${slideCount}`
+    : '';
+
+  const activeMediaUrl = useMemo(() => {
+    if (!activeSlide) return '';
+    return buildSlideMediaUrl(activeSlide, activeSlide.type === 'video' ? videoRetryNonce : 0);
+  }, [activeSlide, videoRetryNonce]);
 
   const advanceSlide = useCallback(() => {
-    setCurrentIndex((prev) =>
-      slides.length > 0 ? (prev + 1) % slides.length : 0
-    );
-  }, [slides.length]);
+    if (slideCount <= 1) return;
+    if (advanceGuardRef.current === activeSlideInstanceKey) return;
+    advanceGuardRef.current = activeSlideInstanceKey;
+    setCurrentIndex((prev) => (prev + 1) % slideCount);
+  }, [slideCount, activeSlideInstanceKey]);
 
-  // Reset index cleanly if playlist shrinks or updates
+  // Reset retry state whenever moving to a new slide instance
   useEffect(() => {
-    if (slides.length > 0 && currentIndex >= slides.length) {
+    advanceGuardRef.current = '';
+    setVideoRetryNonce(0);
+    setVideoPlaybackFailed(false);
+    lastVideoTimeRef.current = { time: 0, updatedAt: Date.now() };
+  }, [activeSlideInstanceKey]);
+
+  // Reset index cleanly if playlist shrinks
+  useEffect(() => {
+    if (slideCount > 0 && currentIndex >= slideCount) {
       setCurrentIndex(0);
     }
-  }, [slides.length, currentIndex]);
+  }, [slideCount, currentIndex]);
 
-  // Preload next image slide & schedule photo timer
+  // Preload next slide & schedule photo duration timer
   useEffect(() => {
-    if (!activeSlide || slides.length === 0) return;
+    if (!activeSlide || slideCount === 0 || !screen?.isEnabled) return;
 
-    if (slides.length > 1) {
-      const nextSlide = slides[(safeIndex + 1) % slides.length];
-      if (nextSlide?.type === 'image') {
-        const preloader = new Image();
-        preloader.src = nextSlide.url;
+    if (slideCount > 1) {
+      const nextSlide = slides[(safeIndex + 1) % slideCount];
+      if (nextSlide) {
+        const nextUrl = buildSlideMediaUrl(nextSlide, 0);
+        if (nextSlide.type === 'image') {
+          const preloader = new Image();
+          preloader.src = nextUrl;
+        } else if (nextSlide.type === 'video' && nextUrl !== activeMediaUrl) {
+          // Warm edge/browser cache with an initial range fetch without creating a second <video> decoder
+          fetch(nextUrl, { headers: { Range: 'bytes=0-262143' } }).catch(() => {});
+        }
       }
     }
 
-    if (activeSlide.type === 'image' && slides.length > 1) {
+    if (activeSlide.type === 'image' && slideCount > 1) {
       const durationMs = Math.max(2000, activeSlide.durationSeconds * 1000);
       const timer = window.setTimeout(advanceSlide, durationMs);
       return () => window.clearTimeout(timer);
     }
-  }, [activeSlide, safeIndex, slides, advanceSlide]);
+  }, [
+    activeSlide,
+    activeSlideInstanceKey,
+    activeMediaUrl,
+    safeIndex,
+    slideCount,
+    slides,
+    screen?.isEnabled,
+    advanceSlide,
+  ]);
 
-  // Ensure video autoplays smoothly even if browser restricts unmuted playback
-  useEffect(() => {
-    if (!activeSlide || activeSlide.type !== 'video') return;
+  const attemptVideoPlay = useCallback(() => {
     const videoEl = videoRef.current;
     if (!videoEl) return;
 
-    videoEl.currentTime = 0;
-    const playPromise = videoEl.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        videoEl.muted = true;
-        videoEl.play().catch(() => {});
-      });
+    if (muteVideo) {
+      videoEl.defaultMuted = true;
+      videoEl.muted = true;
     }
-  }, [activeSlide]);
+
+    try {
+      const playResult = videoEl.play();
+      if (playResult && typeof playResult.catch === 'function') {
+        playResult.catch(() => {
+          // Browser blocked unmuted autoplay -> fallback silently to muted autoplay
+          videoEl.defaultMuted = true;
+          videoEl.muted = true;
+          try {
+            const mutedPromise = videoEl.play();
+            if (mutedPromise && typeof mutedPromise.catch === 'function') {
+              mutedPromise.catch(() => {});
+            }
+          } catch {
+            // Handled by stall watchdog
+          }
+        });
+      }
+    } catch {
+      // Handled by loadeddata/canplay/watchdog
+    }
+  }, [muteVideo]);
+
+  const handleVideoFailure = useCallback(() => {
+    if (slideCount > 1) {
+      window.setTimeout(advanceSlide, 1200);
+      return;
+    }
+    if (videoRetryNonce < 1) {
+      window.setTimeout(() => {
+        setVideoRetryNonce((n) => n + 1);
+      }, 2500);
+    } else {
+      setVideoPlaybackFailed(true);
+    }
+  }, [slideCount, advanceSlide, videoRetryNonce]);
+
+  // Periodically retry single-video standby if playback previously failed
+  useEffect(() => {
+    if (!videoPlaybackFailed || slideCount !== 1) return;
+    const retryTimer = window.setTimeout(() => {
+      setVideoPlaybackFailed(false);
+      setVideoRetryNonce((n) => n + 1);
+    }, 20000);
+    return () => window.clearTimeout(retryTimer);
+  }, [videoPlaybackFailed, slideCount]);
+
+  // Ensure video plays & recover cleanly from network stalls or unsupported TV codecs
+  useEffect(() => {
+    if (!activeSlide || activeSlide.type !== 'video' || !screen?.isEnabled || videoPlaybackFailed) {
+      return;
+    }
+
+    lastVideoTimeRef.current = { time: 0, updatedAt: Date.now() };
+    attemptVideoPlay();
+
+    const watchdog = window.setInterval(() => {
+      const videoEl = videoRef.current;
+      if (!videoEl) return;
+
+      const now = Date.now();
+      const elapsed = now - lastVideoTimeRef.current.updatedAt;
+
+      if (!videoEl.paused && videoEl.currentTime > lastVideoTimeRef.current.time + 0.05) {
+        lastVideoTimeRef.current = {
+          time: videoEl.currentTime,
+          updatedAt: now,
+        };
+      }
+
+      // Some TV browsers load audio track only (videoWidth === 0) for unsupported codecs (e.g. HEVC)
+      if (
+        videoEl.readyState >= 1 &&
+        videoEl.videoWidth === 0 &&
+        videoEl.videoHeight === 0 &&
+        elapsed > 4500
+      ) {
+        handleVideoFailure();
+        return;
+      }
+
+      // Retry play if buffered & still paused
+      if (videoEl.paused && videoEl.readyState >= 2) {
+        attemptVideoPlay();
+      }
+
+      // Skip or recover if completely stalled > 18 seconds
+      if (elapsed > 18000) {
+        handleVideoFailure();
+      }
+    }, 2000);
+
+    return () => {
+      window.clearInterval(watchdog);
+    };
+  }, [
+    activeSlide,
+    activeSlideInstanceKey,
+    videoRetryNonce,
+    videoPlaybackFailed,
+    screen?.isEnabled,
+    attemptVideoPlay,
+    handleVideoFailure,
+  ]);
 
   const handleSilentFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -176,9 +374,12 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [onExitPreview]);
 
-  const screen = payload?.screen;
   const fitClass =
     screen?.fitMode === 'contain' ? 'object-contain' : 'object-cover';
+
+  const shouldShowMedia = Boolean(
+    activeSlide && screen?.isEnabled && !(activeSlide.type === 'video' && videoPlaybackFailed)
+  );
 
   return (
     <div
@@ -197,45 +398,81 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
           Tutup Pratinjau
         </button>
       )}
-      {activeSlide && screen?.isEnabled ? (
-        <div
-          key={`${activeSlide.id}-${safeIndex}`}
-          className={`w-full h-full flex items-center justify-center bg-black ${getTransitionClass(
-            activeSlide.transitionType
-          )}`}
-        >
-          {activeSlide.type === 'video' ? (
+      {shouldShowMedia && activeSlide ? (
+        activeSlide.type === 'video' ? (
+          /* Keep hardware <video> free of CSS transform/opacity keyframes to avoid TV GPU overlay blackouts */
+          <div
+            key={`${activeSlideInstanceKey}-${videoRetryNonce}`}
+            className="relative w-full h-full bg-black overflow-hidden"
+          >
             <video
               ref={videoRef}
-              src={activeSlide.url}
+              src={activeMediaUrl}
               autoPlay
               playsInline
-              muted={screen.muteVideo}
-              loop={slides.length === 1}
-              onEnded={() => {
-                if (slides.length > 1) advanceSlide();
+              preload="auto"
+              muted={muteVideo}
+              loop={slideCount === 1}
+              onLoadedMetadata={() => {
+                attemptVideoPlay();
               }}
-              onError={() => {
-                if (slides.length > 1) {
-                  window.setTimeout(advanceSlide, 2000);
+              onLoadedData={() => {
+                attemptVideoPlay();
+              }}
+              onCanPlay={() => {
+                attemptVideoPlay();
+              }}
+              onTimeUpdate={(e) => {
+                const el = e.currentTarget;
+                if (el.currentTime > 0) {
+                  lastVideoTimeRef.current = {
+                    time: el.currentTime,
+                    updatedAt: Date.now(),
+                  };
                 }
               }}
-              className={`w-full h-full ${fitClass}`}
+              onEnded={(e) => {
+                if (slideCount > 1) {
+                  advanceSlide();
+                  return;
+                }
+                // Explicit single-video loop fallback in case TV browser ignores native `loop` on HTTP streams
+                const el = e.currentTarget;
+                if (el.readyState >= 1) {
+                  try {
+                    el.currentTime = 0;
+                  } catch {
+                    // Ignore seek errors
+                  }
+                }
+                attemptVideoPlay();
+              }}
+              onError={handleVideoFailure}
+              className={`block w-full h-full ${fitClass}`}
             />
-          ) : (
+          </div>
+        ) : (
+          <div
+            key={activeSlideInstanceKey}
+            className={`relative w-full h-full flex items-center justify-center bg-black overflow-hidden ${
+              slideCount > 1
+                ? getImageTransitionClass(activeSlide.transitionType)
+                : ''
+            }`}
+          >
             <img
-              src={activeSlide.url}
+              src={activeMediaUrl}
               alt={activeSlide.eventTitle}
               draggable={false}
               onError={() => {
-                if (slides.length > 1) {
+                if (slideCount > 1) {
                   window.setTimeout(advanceSlide, 2000);
                 }
               }}
-              className={`w-full h-full ${fitClass}`}
+              className={`block w-full h-full ${fitClass}`}
             />
-          )}
-        </div>
+          </div>
+        )
       ) : (
         /* Serene View-Only Standby Screen when no active slide or screen paused */
         <div className="w-full h-full flex flex-col items-center justify-center bg-[#0B1324] text-white px-8 text-center">

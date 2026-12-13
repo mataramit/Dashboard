@@ -10,6 +10,8 @@ export interface ModScheduleEntry {
 export interface ModActiveWindowEvaluation {
   hasWindow: boolean;
   allowed: boolean;
+  dayOffset: 0 | 1;
+  targetExecutionDate: string;
   status: 'always' | 'active' | 'before_start' | 'after_end' | 'future_date';
   label: string;
   reason: string;
@@ -24,6 +26,25 @@ export function normalizeModHHMM(raw: unknown): string {
   return trimmed;
 }
 
+export function normalizeModDayOffset(raw: unknown): 0 | 1 {
+  if (raw === 1 || raw === '1' || raw === true || raw === 'h+1' || raw === 'H+1' || raw === 'next_day') {
+    return 1;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? 1 : 0;
+}
+
+export function addDaysToYmd(yyyyMmDd: string, offsetDays: number): string {
+  const m = yyyyMmDd.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m || !offsetDays) return yyyyMmDd;
+  const utc = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Math.trunc(offsetDays));
+  const d = new Date(utc);
+  const y = d.getUTCFullYear();
+  const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${mo}-${day}`;
+}
+
 export function parseModHHMMToMinutes(hhmm: string): number {
   const match = hhmm.match(HHMM_REGEX);
   if (!match) return -1;
@@ -32,14 +53,18 @@ export function parseModHHMMToMinutes(hhmm: string): number {
 
 export function formatModActiveHoursLabel(
   activeStartTime?: string,
-  activeEndTime?: string
+  activeEndTime?: string,
+  activeDayOffset?: unknown
 ): string {
   const start = normalizeModHHMM(activeStartTime);
   const end = normalizeModHHMM(activeEndTime);
-  if (start && end) return `${start} - ${end} WITA`;
-  if (start) return `Mulai ${start} WITA`;
-  if (end) return `Hingga ${end} WITA`;
-  return 'Setiap Saat (24 Jam)';
+  const dayOffset = normalizeModDayOffset(activeDayOffset);
+  const prefix = dayOffset === 1 ? 'H+1 · ' : '';
+
+  if (start && end) return `${prefix}${start} - ${end} WITA`;
+  if (start) return `${prefix}Mulai ${start} WITA`;
+  if (end) return `${prefix}Hingga ${end} WITA`;
+  return dayOffset === 1 ? 'H+1 (Hari Berikutnya · 24 Jam)' : 'Setiap Saat (24 Jam)';
 }
 
 export function getClientWitaDateAndTime(date: Date = new Date()): {
@@ -62,42 +87,76 @@ export function getClientWitaDateAndTime(date: Date = new Date()): {
 export function evaluateModActiveWindow(params: {
   activeStartTime?: string;
   activeEndTime?: string;
+  activeDayOffset?: unknown;
   reportDate: string;
   todayWita: string;
   currentTimeShortWita: string;
 }): ModActiveWindowEvaluation {
   const start = normalizeModHHMM(params.activeStartTime);
   const end = normalizeModHHMM(params.activeEndTime);
-  const label = formatModActiveHoursLabel(start, end);
+  const dayOffset = normalizeModDayOffset(params.activeDayOffset);
+  const targetExecutionDate =
+    dayOffset > 0 ? addDaysToYmd(params.reportDate, dayOffset) : params.reportDate;
+  const label = formatModActiveHoursLabel(start, end, dayOffset);
+  const hasTimeBounds = Boolean(start || end);
+  const hasWindow = hasTimeBounds || dayOffset > 0;
 
-  if (!start && !end) {
+  if (!hasWindow) {
     return {
       hasWindow: false,
       allowed: true,
+      dayOffset: 0,
+      targetExecutionDate,
       status: 'always',
       label,
       reason: 'Checklist aktif sepanjang waktu.',
     };
   }
 
-  if (params.reportDate > params.todayWita) {
+  if (targetExecutionDate > params.todayWita) {
     return {
       hasWindow: true,
       allowed: false,
+      dayOffset,
+      targetExecutionDate,
       status: 'future_date',
       label,
-      reason: `Tanggal ${params.reportDate} belum masuk jadwal aktif (${label}).`,
+      reason:
+        dayOffset === 1
+          ? `Checklist ini dijadwalkan untuk H+1 / hari berikutnya (${targetExecutionDate}${hasTimeBounds ? ` pukul ${label.replace(/^H\+1 · /, '')}` : ''}) setelah closing hari ${params.reportDate} selesai.`
+          : `Tanggal ${targetExecutionDate} belum masuk jadwal aktif (${label}).`,
     };
   }
 
-  // Past report dates already passed their scheduled window; only enforce live clock on today's date
-  if (params.reportDate < params.todayWita) {
+  // Past target execution dates already passed their scheduled window; allow completion of backlog reports
+  if (targetExecutionDate < params.todayWita) {
     return {
       hasWindow: true,
       allowed: true,
+      dayOffset,
+      targetExecutionDate,
       status: 'active',
       label,
-      reason: `Jadwal aktif: ${label}.`,
+      reason:
+        dayOffset === 1
+          ? `Jadwal H+1 (${targetExecutionDate}, ${label}).`
+          : `Jadwal aktif: ${label}.`,
+    };
+  }
+
+  // targetExecutionDate === params.todayWita
+  if (!hasTimeBounds) {
+    return {
+      hasWindow: true,
+      allowed: true,
+      dayOffset,
+      targetExecutionDate,
+      status: 'active',
+      label,
+      reason:
+        dayOffset === 1
+          ? `Sudah masuk hari H+1 (${targetExecutionDate}) untuk laporan tanggal ${params.reportDate}.`
+          : 'Checklist aktif sepanjang waktu.',
     };
   }
 
@@ -109,11 +168,18 @@ export function evaluateModActiveWindow(params: {
     return {
       hasWindow: true,
       allowed: true,
+      dayOffset,
+      targetExecutionDate,
       status: 'active',
       label,
       reason: `Jadwal aktif: ${label}.`,
     };
   }
+
+  const dateCtx =
+    dayOffset === 1
+      ? `H+1 (${targetExecutionDate}) `
+      : '';
 
   if (startMin >= 0 && endMin >= 0) {
     const isOvernight = startMin > endMin;
@@ -125,9 +191,11 @@ export function evaluateModActiveWindow(params: {
       return {
         hasWindow: true,
         allowed: true,
+        dayOffset,
+        targetExecutionDate,
         status: 'active',
         label,
-        reason: `Sedang masuk jam aktif (${label}).`,
+        reason: `Sedang masuk jadwal aktif ${dateCtx}(${label}).`,
       };
     }
 
@@ -138,11 +206,13 @@ export function evaluateModActiveWindow(params: {
     return {
       hasWindow: true,
       allowed: false,
+      dayOffset,
+      targetExecutionDate,
       status: beforeStart ? 'before_start' : 'after_end',
       label,
       reason: beforeStart
-        ? `Belum masuk waktunya. Checklist ini hanya aktif pukul ${label} (sekarang ${params.currentTimeShortWita} WITA).`
-        : `Sudah melewati jam aktif. Checklist ini hanya aktif pukul ${label} (sekarang ${params.currentTimeShortWita} WITA).`,
+        ? `Belum masuk waktunya. Checklist ini aktif ${dateCtx}pukul ${start} - ${end} WITA (sekarang ${params.currentTimeShortWita} WITA).`
+        : `Sudah melewati jam aktif. Checklist ini hanya aktif ${dateCtx}pukul ${start} - ${end} WITA (sekarang ${params.currentTimeShortWita} WITA).`,
     };
   }
 
@@ -151,11 +221,13 @@ export function evaluateModActiveWindow(params: {
     return {
       hasWindow: true,
       allowed: isActive,
+      dayOffset,
+      targetExecutionDate,
       status: isActive ? 'active' : 'before_start',
       label,
       reason: isActive
-        ? `Sedang masuk jam aktif (${label}).`
-        : `Belum masuk waktunya. Checklist ini baru aktif ${label} (sekarang ${params.currentTimeShortWita} WITA).`,
+        ? `Sedang masuk jadwal aktif ${dateCtx}(${label}).`
+        : `Belum masuk waktunya. Checklist ini baru aktif ${dateCtx}mulai ${start} WITA (sekarang ${params.currentTimeShortWita} WITA).`,
     };
   }
 
@@ -163,10 +235,12 @@ export function evaluateModActiveWindow(params: {
   return {
     hasWindow: true,
     allowed: isActive,
+    dayOffset,
+    targetExecutionDate,
     status: isActive ? 'active' : 'after_end',
     label,
     reason: isActive
-      ? `Sedang masuk jam aktif (${label}).`
-      : `Sudah melewati batas jam aktif (${label}, sekarang ${params.currentTimeShortWita} WITA).`,
+      ? `Sedang masuk jadwal aktif ${dateCtx}(${label}).`
+      : `Sudah melewati batas jam aktif ${dateCtx}(${label}, sekarang ${params.currentTimeShortWita} WITA).`,
   };
 }

@@ -266,13 +266,14 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
           'Setelah verifikasi berhasil, daftar pertanyaan inspeksi terbuka. Pilih Yes/No, isi Remark atau teks temuan, dan unggah foto lampiran (maks. 10 MB otomatis tersimpan di Google Drive). Klik Submit untuk mencatat jam selesai (WITA) ke kolom Time pada MOD Report.',
       },
       {
-        heading: '4. Laporan Resmi, Penjadwalan & Pengaturan Admin MOD',
+        heading: '4. Laporan Resmi, Jadwal H+1 (Section 18) & Pengaturan Admin',
         detail:
-          'Buka tab MOD Report & PDF untuk melihat format tabel resmi lalu ekspor PDF, Excel, GSheet, atau Print. Admin Pengaturan MOD dapat menentukan siapa petugas MOD di setiap tanggal, mengatur Jam Aktif (WITA) tiap sub-section (mis. Dinner), mengedit Section/Sub-Section/Pertanyaan, mengatur target/QR acak, melihat History audit, dan menyinkronkan Google Spreadsheet MOD.',
+          'Buka tab MOD Report & PDF untuk melihat 1 laporan lengkap (termasuk Section 18 Handover yang dikerjakan H+1 setelah closing/occupancy fix) lalu ekspor PDF, Excel, GSheet, atau Print. Admin Pengaturan MOD dapat menetapkan jadwal petugas MOD harian, mengatur Hari Pelaksanaan (Hari H vs H+1) & Jam Aktif (WITA) tiap sub-section, mengedit Section/Sub-Section/Pertanyaan, mengatur target/QR acak, melihat History audit, dan menyinkronkan Google Spreadsheet MOD.',
       },
     ],
     notes: [
       'Selfie kamera depan cukup 1 kali per Section per hari per petugas, dan kamera belakang cukup diarahkan langsung ke area target (progress 0%–100% otomatis).',
+      'Section 18 (Handover to next MOD) default aktif di hari H+1 (hari berikutnya setelah closing) dan tetap masuk ke dalam 1 laporan tanggal MOD hari sebelumnya.',
       'Jika suatu tanggal sudah dijadwalkan untuk Staff A, user lain berizin MOD tidak dapat memproses checklist pada tanggal tersebut.',
     ],
   },
@@ -554,14 +555,14 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
           'Once verified, complete Yes/No questions, remarks, text inputs, and photo uploads (up to 10 MB saved to Google Drive), then submit to record the live WITA completion timestamp.',
       },
       {
-        heading: '4. Official Report, Roster Scheduling & Admin Settings',
+        heading: '4. Official Report, H+1 Handover & Admin Settings',
         detail:
-          'Open MOD Report & PDF to export via PDF, Excel, GSheet, or Print. MOD Settings Admins can assign who is MOD per date, configure per-sub-section Active Hours (WITA), customize Sections/Sub-Sections/Questions, configure targets/QRs, inspect History, and sync the dedicated MOD Spreadsheet.',
+          'Open MOD Report & PDF to view the unified 1-date report (including Section 18 Handover completed H+1 after closing/night audit) and export via PDF, Excel, GSheet, or Print. MOD Settings Admins can assign who is MOD per date, set Day Offset (Same Day vs Next Day H+1) and Active Hours (WITA) per sub-section, customize Sections/Sub-Sections/Questions, configure targets/QRs, inspect History, and sync the dedicated MOD Spreadsheet.',
       },
     ],
     notes: [
       'Only 1 front-camera selfie is needed per Section per day; rear-camera verification completes automatically as you point at the target.',
-      'Verification frames are processed transiently in memory and discarded immediately after completion.',
+      'Section 18 (Handover to next MOD) defaults to H+1 (Next Day after closing) while still saving into the same single MOD report.',
     ],
   },
   sales: {

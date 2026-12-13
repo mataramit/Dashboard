@@ -75,9 +75,11 @@ import {
   type ModSubSectionSubmission,
 } from '../../services/modClient';
 import {
+  addDaysToYmd,
   evaluateModActiveWindow,
   formatModActiveHoursLabel,
   getClientWitaDateAndTime,
+  normalizeModDayOffset,
   normalizeModHHMM,
 } from '../../utils/modScheduleUtils';
 import type { SupportedLocale } from '../../types/fleet';
@@ -252,6 +254,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   const [editTargetLabel, setEditTargetLabel] = useState('');
   const [editTargetDesc, setEditTargetDesc] = useState('');
   const [editExpectedCode, setEditExpectedCode] = useState('');
+  const [editActiveDayOffset, setEditActiveDayOffset] = useState<0 | 1>(0);
   const [editActiveStartTime, setEditActiveStartTime] = useState('');
   const [editActiveEndTime, setEditActiveEndTime] = useState('');
   const [editRefUrl, setEditRefUrl] = useState('');
@@ -458,15 +461,23 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   const getSubTimeEvaluation = useCallback(
     (subId: string) => {
       const t = snapshot?.targets?.[subId];
+      const tpl = subSectionMap.get(subId);
       return evaluateModActiveWindow({
-        activeStartTime: t?.activeStartTime,
-        activeEndTime: t?.activeEndTime,
+        activeStartTime: t?.activeStartTime ?? tpl?.defaultActiveStartTime,
+        activeEndTime: t?.activeEndTime ?? tpl?.defaultActiveEndTime,
+        activeDayOffset: t?.activeDayOffset ?? tpl?.defaultActiveDayOffset,
         reportDate: effectiveReportDate,
         todayWita: effectiveTodayWita,
         currentTimeShortWita: witaNow.modTimeShort,
       });
     },
-    [effectiveReportDate, effectiveTodayWita, snapshot?.targets, witaNow.modTimeShort]
+    [
+      effectiveReportDate,
+      effectiveTodayWita,
+      snapshot?.targets,
+      subSectionMap,
+      witaNow.modTimeShort,
+    ]
   );
 
   const totalSubSections = useMemo(
@@ -614,6 +625,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     setEditTargetLabel(t.targetLabel);
     setEditTargetDesc(t.targetDescription);
     setEditExpectedCode(t.expectedCode || '');
+    setEditActiveDayOffset(normalizeModDayOffset(t.activeDayOffset));
     setEditActiveStartTime(normalizeModHHMM(t.activeStartTime));
     setEditActiveEndTime(normalizeModHHMM(t.activeEndTime));
     setEditRefUrl(t.referenceImageUrl || '');
@@ -945,6 +957,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
         targetLabel: editTargetLabel.trim(),
         targetDescription: editTargetDesc.trim(),
         expectedCode: editExpectedCode.trim(),
+        activeDayOffset: editActiveDayOffset,
         activeStartTime: editActiveStartTime.trim(),
         activeEndTime: editActiveEndTime.trim(),
         referenceImageUrl: clearRefImage ? '' : editRefUrl,
@@ -1401,6 +1414,67 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       : `google:${user.email}`;
   }, [user]);
 
+  const yesterdayHPlusOnePending = useMemo(() => {
+    if (!snapshot || !effectiveTodayWita) return null;
+    const yesterdayDate = addDaysToYmd(effectiveTodayWita, -1);
+    if (!yesterdayDate || yesterdayDate === effectiveTodayWita) return null;
+    if (effectiveReportDate === yesterdayDate) return null;
+
+    const yestSchedule = (snapshot.schedules || []).find(
+      (s) => s.date === yesterdayDate
+    );
+    if (
+      yestSchedule &&
+      currentUserKey &&
+      yestSchedule.assignedUserKey.toLowerCase() !== currentUserKey.toLowerCase()
+    ) {
+      return null;
+    }
+
+    const submittedYest = new Set(
+      (snapshot.submissions || [])
+        .filter((s) => s.reportDate === yesterdayDate)
+        .map((s) => s.subSectionId)
+    );
+
+    const readySubs: ModSubSectionTemplate[] = [];
+    for (const sec of sections) {
+      for (const sub of sec.subSections) {
+        if (submittedYest.has(sub.id)) continue;
+        const t = snapshot.targets?.[sub.id];
+        const dayOffset = normalizeModDayOffset(
+          t?.activeDayOffset ?? sub.defaultActiveDayOffset
+        );
+        if (dayOffset !== 1) continue;
+        const win = evaluateModActiveWindow({
+          activeStartTime: t?.activeStartTime ?? sub.defaultActiveStartTime,
+          activeEndTime: t?.activeEndTime ?? sub.defaultActiveEndTime,
+          activeDayOffset: dayOffset,
+          reportDate: yesterdayDate,
+          todayWita: effectiveTodayWita,
+          currentTimeShortWita: witaNow.modTimeShort,
+        });
+        if (win.allowed) {
+          readySubs.push(sub);
+        }
+      }
+    }
+
+    if (readySubs.length === 0) return null;
+    return {
+      yesterdayDate,
+      firstSub: readySubs[0],
+      count: readySubs.length,
+    };
+  }, [
+    currentUserKey,
+    effectiveReportDate,
+    effectiveTodayWita,
+    sections,
+    snapshot,
+    witaNow.modTimeShort,
+  ]);
+
   const isSectionFaceVerified = useCallback(
     (sectionId: string): boolean => {
       const memKey = `${effectiveReportDate}__${sectionId}`;
@@ -1611,6 +1685,35 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       {/* ==================================================================== */}
       {snapshot && activeTab === 'checklist' && (
         <div className="print:hidden space-y-4">
+          {yesterdayHPlusOnePending && (
+            <div className="rounded-2xl border border-[#D4A853]/55 bg-[#D4A853]/15 px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Clock className="w-4 h-4 text-[#E7C675] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-bold text-white">
+                    Checklist H+1 dari Report {yesterdayHPlusOnePending.yesterdayDate} Siap Diisi ({yesterdayHPlusOnePending.count} Item)
+                  </p>
+                  <p className="text-[11px] text-amber-100/90 mt-0.5">
+                    No. {yesterdayHPlusOnePending.firstSub.no} ({yesterdayHPlusOnePending.firstSub.title}) dikerjakan hari ini setelah closing agar total occupancy hari {yesterdayHPlusOnePending.yesterdayDate} akurat dan tetap tersimpan ke dalam 1 report.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setChecklistFilter('all');
+                  setChecklistSearch('');
+                  setActiveSectionId(yesterdayHPlusOnePending.firstSub.sectionId);
+                  setActiveSubId(yesterdayHPlusOnePending.firstSub.id);
+                  void handleDateChange(yesterdayHPlusOnePending.yesterdayDate);
+                }}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold shrink-0 cursor-pointer"
+              >
+                Buka Checklist H+1 ({yesterdayHPlusOnePending.yesterdayDate})
+              </button>
+            </div>
+          )}
+
           {activeSchedule && (
             <div
               className={`rounded-2xl border px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2 ${
@@ -1826,8 +1929,13 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                     }`}
                   >
                     <Clock className="w-3.5 h-3.5" />
-                    <span>Jam Aktif: {activeTimeEval.label}</span>
+                    <span>Jadwal Aktif: {activeTimeEval.label}</span>
                   </span>
+                  {activeTimeEval.dayOffset === 1 && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-sky-200">
+                      H+1 ({activeTimeEval.targetExecutionDate}) · 1 Report tgl {effectiveReportDate}
+                    </span>
+                  )}
                   {activeTimeEval.hasWindow && (
                     <span className="text-slate-400">
                       · {activeTimeEval.allowed ? 'Masuk Waktu Checklist' : 'Belum / Di Luar Jam Aktif'}
@@ -3279,9 +3387,16 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                   {filteredSettingsSubs.map(({ secTitle, sub }) => {
                     const t = snapshot.targets?.[sub.id];
                     const selected = editingTargetSubId === sub.id;
+                    const dayOffset = normalizeModDayOffset(
+                      t?.activeDayOffset ?? sub.defaultActiveDayOffset
+                    );
                     const hoursText =
-                      t?.activeStartTime || t?.activeEndTime
-                        ? formatModActiveHoursLabel(t?.activeStartTime, t?.activeEndTime)
+                      dayOffset === 1 || t?.activeStartTime || t?.activeEndTime
+                        ? formatModActiveHoursLabel(
+                            t?.activeStartTime,
+                            t?.activeEndTime,
+                            dayOffset
+                          )
                         : '';
                     return (
                       <button
@@ -3339,25 +3454,57 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                 </div>
 
                 {/* Active Time Window Config (applies to every verification mode) */}
-                <div className="rounded-xl border border-[#254578] bg-[#081428] p-3.5 space-y-2.5">
+                <div className="rounded-xl border border-[#254578] bg-[#081428] p-3.5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-[#E7C675]">
                       <Clock className="w-4 h-4" />
-                      <span>Jam Aktif Verifikasi &amp; Checklist (WITA)</span>
+                      <span>Jadwal Hari &amp; Jam Aktif Checklist (WITA)</span>
                     </div>
-                    {(editActiveStartTime || editActiveEndTime) && (
+                    {(editActiveDayOffset === 1 || editActiveStartTime || editActiveEndTime) && (
                       <button
                         type="button"
                         onClick={() => {
+                          setEditActiveDayOffset(0);
                           setEditActiveStartTime('');
                           setEditActiveEndTime('');
                         }}
                         className="text-[11px] text-slate-300 hover:text-white underline cursor-pointer"
                       >
-                        Reset 24 Jam (Selalu Aktif)
+                        Reset (Hari H · 24 Jam)
                       </button>
                     )}
                   </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-semibold text-slate-300">
+                      Hari Pelaksanaan Checklist
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditActiveDayOffset(0)}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold text-left cursor-pointer transition-colors ${
+                          editActiveDayOffset === 0
+                            ? 'border-[#D4A853] bg-[#D4A853] text-[#081428]'
+                            : 'border-[#254578] bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+                        }`}
+                      >
+                        Hari Report (Hari H)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditActiveDayOffset(1)}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold text-left cursor-pointer transition-colors ${
+                          editActiveDayOffset === 1
+                            ? 'border-[#D4A853] bg-[#D4A853] text-[#081428]'
+                            : 'border-[#254578] bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+                        }`}
+                      >
+                        Hari Berikutnya (H+1 / Next Day)
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div className="space-y-1">
                       <label className="block text-[11px] font-semibold text-slate-300">
@@ -3383,8 +3530,7 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    Contoh: isi <span className="text-slate-200 font-mono">18:00</span> s/d{' '}
-                    <span className="text-slate-200 font-mono">22:00</span> untuk checklist Dinner. Kosongkan keduanya agar aktif sepanjang waktu (24 jam).
+                    Pilih <span className="text-slate-200 font-semibold">Hari Berikutnya (H+1 / Next Day)</span> untuk checklist yang dikerjakan keesokan harinya setelah closing (mis. Section 18 Handover to next MOD mengisi occupancy fix), sambil tetap masuk ke dalam <span className="text-slate-200 font-semibold">1 MOD Report</span> tanggal sebelumnya. Kosongkan jam agar aktif 24 jam di hari target.
                   </p>
                 </div>
 

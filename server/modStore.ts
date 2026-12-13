@@ -10,6 +10,7 @@ import {
 } from '../src/data/modTemplate.ts';
 import {
   evaluateModActiveWindow,
+  normalizeModDayOffset,
   normalizeModHHMM,
   type ModScheduleEntry,
 } from '../src/utils/modScheduleUtils.ts';
@@ -44,6 +45,7 @@ export interface ModTargetConfig {
   targetLabel: string;
   targetDescription: string;
   expectedCode?: string;
+  activeDayOffset?: 0 | 1;
   activeStartTime?: string;
   activeEndTime?: string;
   qrToken?: string;
@@ -63,6 +65,7 @@ export interface ModPublicTargetConfig {
   targetLabel: string;
   targetDescription: string;
   expectedCode?: string;
+  activeDayOffset?: 0 | 1;
   activeStartTime?: string;
   activeEndTime?: string;
   qrConfigured: boolean;
@@ -360,6 +363,13 @@ function normalizeSections(rawSections: unknown): ModSectionTemplate[] {
         ...(sanitizeShortText(rawSub.defaultExpectedCode, 80)
           ? { defaultExpectedCode: sanitizeShortText(rawSub.defaultExpectedCode, 80) }
           : {}),
+        ...(rawSub.defaultActiveDayOffset === 1 ? { defaultActiveDayOffset: 1 as const } : {}),
+        ...(normalizeModHHMM(rawSub.defaultActiveStartTime)
+          ? { defaultActiveStartTime: normalizeModHHMM(rawSub.defaultActiveStartTime) }
+          : {}),
+        ...(normalizeModHHMM(rawSub.defaultActiveEndTime)
+          ? { defaultActiveEndTime: normalizeModHHMM(rawSub.defaultActiveEndTime) }
+          : {}),
         questions,
       });
     }
@@ -399,8 +409,9 @@ function buildDefaultTargetForSub(
     targetLabel: sub.defaultTargetLabel,
     targetDescription: sub.defaultTargetDescription,
     expectedCode: sub.defaultExpectedCode || '',
-    activeStartTime: '',
-    activeEndTime: '',
+    activeDayOffset: normalizeModDayOffset(sub.defaultActiveDayOffset),
+    activeStartTime: normalizeModHHMM(sub.defaultActiveStartTime),
+    activeEndTime: normalizeModHHMM(sub.defaultActiveEndTime),
     qrToken:
       sub.defaultVerificationType === 'qr'
         ? generateModQrToken(sub.no)
@@ -524,8 +535,16 @@ export class ModStore {
             existing.expectedCode ?? def.expectedCode,
             80
           ),
-          activeStartTime: normalizeModHHMM(existing.activeStartTime),
-          activeEndTime: normalizeModHHMM(existing.activeEndTime),
+          activeDayOffset:
+            existing.activeDayOffset !== undefined
+              ? normalizeModDayOffset(existing.activeDayOffset)
+              : normalizeModDayOffset(def.activeDayOffset),
+          activeStartTime: normalizeModHHMM(
+            existing.activeStartTime ?? def.activeStartTime
+          ),
+          activeEndTime: normalizeModHHMM(
+            existing.activeEndTime ?? def.activeEndTime
+          ),
           qrToken:
             sanitizeShortText(existing.qrToken, 120) ||
             (verificationType === 'qr' ? generateModQrToken(def.subNo) : undefined),
@@ -749,6 +768,7 @@ export class ModStore {
     const windowEval = evaluateModActiveWindow({
       activeStartTime: target.activeStartTime,
       activeEndTime: target.activeEndTime,
+      activeDayOffset: target.activeDayOffset,
       reportDate,
       todayWita: nowInfo.modDate,
       currentTimeShortWita: nowInfo.modTimeShort,
@@ -832,6 +852,7 @@ export class ModStore {
         targetLabel: t.targetLabel,
         targetDescription: t.targetDescription,
         expectedCode: canManageSettings ? t.expectedCode : t.expectedCode ? t.expectedCode : '',
+        activeDayOffset: normalizeModDayOffset(t.activeDayOffset),
         activeStartTime: normalizeModHHMM(t.activeStartTime),
         activeEndTime: normalizeModHHMM(t.activeEndTime),
         qrConfigured: Boolean(t.qrToken),
@@ -1291,6 +1312,9 @@ export class ModStore {
       targetLabel,
       targetDescription,
       expectedCode,
+      activeDayOffset: 0,
+      activeStartTime: '',
+      activeEndTime: '',
       qrToken: verifType === 'qr' ? generateModQrToken(subNo) : undefined,
       qrVersion: 1,
       referenceImageUrl: '',
@@ -1626,6 +1650,7 @@ export class ModStore {
       targetLabel?: string;
       targetDescription?: string;
       expectedCode?: string;
+      activeDayOffset?: number;
       activeStartTime?: string;
       activeEndTime?: string;
       referenceImageUrl?: string;
@@ -1656,6 +1681,10 @@ export class ModStore {
         ? sanitizeShortText(patch.expectedCode, 80)
         : current.expectedCode || '';
 
+    const nextActiveDayOffset =
+      patch.activeDayOffset !== undefined
+        ? normalizeModDayOffset(patch.activeDayOffset)
+        : normalizeModDayOffset(current.activeDayOffset);
     const nextActiveStartTime =
       patch.activeStartTime !== undefined
         ? normalizeModHHMM(patch.activeStartTime)
@@ -1690,6 +1719,7 @@ export class ModStore {
       targetLabel: nextLabel,
       targetDescription: nextDesc,
       expectedCode: nextExpectedCode,
+      activeDayOffset: nextActiveDayOffset,
       activeStartTime: nextActiveStartTime,
       activeEndTime: nextActiveEndTime,
       qrToken: nextQrToken,
@@ -1703,8 +1733,12 @@ export class ModStore {
     this.state.targets[subSectionId] = updated;
 
     const hoursNote =
-      nextActiveStartTime || nextActiveEndTime
-        ? ` [Jam aktif: ${nextActiveStartTime || '00:00'} - ${nextActiveEndTime || '23:59'} WITA]`
+      nextActiveDayOffset === 1 || nextActiveStartTime || nextActiveEndTime
+        ? ` [Jadwal: ${nextActiveDayOffset === 1 ? 'H+1 · ' : ''}${
+            nextActiveStartTime || nextActiveEndTime
+              ? `${nextActiveStartTime || '00:00'} - ${nextActiveEndTime || '23:59'} WITA`
+              : '24 Jam'
+          }]`
         : '';
 
     this.pushHistory({

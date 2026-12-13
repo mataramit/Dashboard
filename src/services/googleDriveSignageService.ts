@@ -16,6 +16,8 @@ const ALLOWED_VIDEO_MIMES = new Set([
   'video/mp4',
   'video/webm',
   'video/quicktime',
+  'video/x-m4v',
+  'video/m4v',
 ]);
 
 const ALLOWED_EXTENSIONS = new Set([
@@ -27,6 +29,7 @@ const ALLOWED_EXTENSIONS = new Set([
   '.mp4',
   '.webm',
   '.mov',
+  '.m4v',
 ]);
 
 const MAX_DRIVE_UPLOAD_SIZE_BYTES = 300 * 1024 * 1024; // 300 MB per media file
@@ -76,10 +79,35 @@ function inferMediaType(mimeType: string, filename: string): 'image' | 'video' {
     return 'video';
   }
   const ext = getFileExt(filename);
-  if (ext === '.mp4' || ext === '.webm' || ext === '.mov') {
+  if (ext === '.mp4' || ext === '.webm' || ext === '.mov' || ext === '.m4v') {
     return 'video';
   }
   return 'image';
+}
+
+function inferFallbackMime(file: File): string {
+  if (file.type && file.type.trim()) return file.type.trim();
+  const ext = getFileExt(file.name || '');
+  switch (ext) {
+    case '.mp4':
+    case '.m4v':
+      return 'video/mp4';
+    case '.webm':
+      return 'video/webm';
+    case '.mov':
+      return 'video/quicktime';
+    case '.png':
+      return 'image/png';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    default:
+      return 'application/octet-stream';
+  }
 }
 
 function validateSignageFiles(files: File[]): void {
@@ -95,11 +123,12 @@ function validateSignageFiles(files: File[]): void {
         `Ukuran file "${file.name}" terlalu besar. Maksimal 300 MB per file.`
       );
     }
-    const isMimeAllowed =
-      ALLOWED_IMAGE_MIMES.has(file.type) || ALLOWED_VIDEO_MIMES.has(file.type);
     const ext = getFileExt(file.name || '');
-    const isExtAllowed = !ext || ALLOWED_EXTENSIONS.has(ext);
-    if (!isMimeAllowed || !isExtAllowed) {
+    const isExtAllowed = ALLOWED_EXTENSIONS.has(ext);
+    const isMimeAllowed = file.type
+      ? ALLOWED_IMAGE_MIMES.has(file.type) || ALLOWED_VIDEO_MIMES.has(file.type)
+      : isExtAllowed;
+    if (!isMimeAllowed || (ext && !isExtAllowed)) {
       throw new Error(
         `Format "${file.name}" tidak didukung. Gunakan foto (JPG, PNG, WEBP, GIF) atau video (MP4, WEBM, MOV).`
       );
@@ -222,7 +251,7 @@ async function uploadSingleFileResumable(
   folderId: string,
   accessToken: string
 ): Promise<SignageMediaItem> {
-  const mimeType = file.type || 'application/octet-stream';
+  const mimeType = inferFallbackMime(file);
   const safeName = (file.name || `signage-${Date.now()}`).slice(0, 140);
 
   const initRes = await fetch(

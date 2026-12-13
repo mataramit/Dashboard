@@ -29,6 +29,7 @@ export interface ModTargetConfig {
   targetLabel: string;
   targetDescription: string;
   expectedCode?: string;
+  activeDayOffset?: 0 | 1;
   activeStartTime?: string;
   activeEndTime?: string;
   qrConfigured: boolean;
@@ -417,6 +418,7 @@ export async function updateModTargetConfig(
     targetLabel?: string;
     targetDescription?: string;
     expectedCode?: string;
+    activeDayOffset?: 0 | 1;
     activeStartTime?: string;
     activeEndTime?: string;
     referenceImageUrl?: string;

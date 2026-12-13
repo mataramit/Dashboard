@@ -99,6 +99,7 @@ export interface ActivePlaylistSlide {
   eventTitle: string;
   type: 'image' | 'video';
   url: string;
+  mimeType?: string;
   durationSeconds: number;
   transitionType: SignageTransitionType;
 }

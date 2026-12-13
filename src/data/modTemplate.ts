@@ -22,6 +22,9 @@ export interface ModSubSectionTemplate {
   defaultTargetLabel: string;
   defaultTargetDescription: string;
   defaultExpectedCode?: string;
+  defaultActiveDayOffset?: 0 | 1;
+  defaultActiveStartTime?: string;
+  defaultActiveEndTime?: string;
   questions: ModQuestionTemplate[];
 }
 
@@ -1326,6 +1329,7 @@ export const MOD_SECTIONS_TEMPLATE: ModSectionTemplate[] = [
         defaultTargetLabel: 'Layar PMS / Buku Log Shift Malam Front Office',
         defaultTargetDescription:
           'Arahkan kamera belakang ke layar monitor FO / buku handover shift malam.',
+        defaultActiveDayOffset: 1,
         questions: [
           { id: 'q_54_occ_last', label: 'Occupancy last night', type: 'text' },
           { id: 'q_54_occ_fc', label: 'Occupancy forecast today', type: 'text' },

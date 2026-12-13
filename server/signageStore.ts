@@ -188,12 +188,17 @@ export function getPublicScreenPayload(slug: string): PublicScreenPayload {
   const slides: ActivePlaylistSlide[] = [];
   for (const ev of activeEvents) {
     for (const media of ev.mediaItems) {
+      const isVideo =
+        media.type === 'video' ||
+        (media.mimeType || '').toLowerCase().startsWith('video/') ||
+        /\.(mp4|webm|mov|m4v)$/i.test(media.originalName || '');
       slides.push({
         id: `${ev.id}-${media.id}`,
         eventId: ev.id,
         eventTitle: ev.title,
-        type: media.type,
+        type: isVideo ? 'video' : 'image',
         url: media.url,
+        ...(media.mimeType ? { mimeType: media.mimeType } : {}),
         durationSeconds: Math.max(2, Number(ev.durationSeconds) || 8),
         transitionType: ev.transitionType || 'fade',
       });

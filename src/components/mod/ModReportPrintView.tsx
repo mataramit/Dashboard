@@ -6,6 +6,7 @@ import {
   type ModSectionTemplate,
 } from '../../data/modTemplate';
 import type { ModSubSectionSubmission } from '../../services/modClient';
+import { getClientWitaDateAndTime } from '../../utils/modScheduleUtils';
 import { sanitizePdfText, type ReportExportPayload } from '../../utils/reportExporter';
 import { ReportExportActions } from '../reports/ReportExportActions';
 
@@ -20,6 +21,21 @@ function formatModReportDateLabel(yyyyMmDd: string): string {
   const m = yyyyMmDd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return yyyyMmDd;
   return `${Number(m[2])}/${Number(m[3])}/${m[1]}`;
+}
+
+function getSubmissionNextDayNote(
+  submission: ModSubSectionSubmission | undefined,
+  reportDate: string
+): string {
+  if (!submission?.submittedAt || !reportDate) return '';
+  try {
+    const subDate = getClientWitaDateAndTime(new Date(submission.submittedAt)).modDate;
+    if (!subDate || subDate === reportDate) return '';
+    const m = subDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? `H+1 (${m[3]}/${m[2]})` : `H+1 (${subDate})`;
+  } catch {
+    return '';
+  }
 }
 
 export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
@@ -55,7 +71,12 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
       for (const sub of sec.subSections) {
         const submission = submissionBySubId.get(sub.id);
         if (submission) secDone += 1;
-        const timeText = submission ? submission.submittedTimeWita : '-';
+        const nextDayNote = getSubmissionNextDayNote(submission, reportDate);
+        const timeText = submission
+          ? nextDayNote
+            ? `${submission.submittedTimeWita} (${nextDayNote})`
+            : submission.submittedTimeWita
+          : '-';
         const staffText = submission ? submission.staffName : '-';
         const statusText = submission ? 'DONE' : 'BELUM';
 
@@ -218,8 +239,9 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
             const submission = submissionBySubId.get(sub.id);
             const rowCount = sub.questions.length + 1;
             const displayNo = String(sub.pdfHeaderNo ?? sub.no ?? '');
+            const nextDayNote = getSubmissionNextDayNote(submission, reportDate);
             const timeLabel = submission
-              ? `${sanitizePdfText(submission.submittedTimeWita)}\nDONE`
+              ? `${sanitizePdfText(submission.submittedTimeWita)}${nextDayNote ? `\n${sanitizePdfText(nextDayNote)}` : ''}\nDONE`
               : '-';
 
             tableBody.push([
@@ -485,6 +507,11 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
                                   <div className="font-bold text-black">
                                     {submission.submittedTimeWita}
                                   </div>
+                                  {getSubmissionNextDayNote(submission, reportDate) && (
+                                    <div className="text-[8.5px] font-semibold text-[#1D4E89]">
+                                      {getSubmissionNextDayNote(submission, reportDate)}
+                                    </div>
+                                  )}
                                   <div className="text-[9px] font-bold uppercase text-emerald-700">
                                     DONE
                                   </div>

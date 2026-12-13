@@ -1120,7 +1120,7 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                         </span>
                       </div>
                       <span className="text-[11px] text-slate-400 block">
-                        File foto & video otomatis disimpan ke folder "Aston Inn Mataram - Signage Media" di Google Drive Anda.
+                        File foto, video (MP4/MOV disarankan H.264), atau kombinasi keduanya otomatis disimpan ke folder "Aston Inn Mataram - Signage Media" di Google Drive dan diputar berulang di TV.
                       </span>
                     </div>
 
@@ -1154,7 +1154,7 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                       <input
                         ref={fileInputRef}
                         type="file"
-                        accept="image/*,video/mp4,video/webm,video/quicktime"
+                        accept="image/*,video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.webm,.mov,.m4v"
                         multiple
                         onChange={handleMediaFileSelection}
                         className="hidden"
@@ -1185,7 +1185,15 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                         <div className="relative h-36 bg-[#040B16] flex items-center justify-center overflow-hidden">
                           {item.type === 'video' ? (
                             <video
-                              src={item.url}
+                              src={
+                                item.url.startsWith('/api/signage/gdrive/')
+                                  ? `${item.url}?type=video${
+                                      item.mimeType
+                                        ? `&mime=${encodeURIComponent(item.mimeType)}`
+                                        : ''
+                                    }`
+                                  : item.url
+                              }
                               muted
                               playsInline
                               preload="metadata"

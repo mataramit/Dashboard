@@ -70,6 +70,38 @@ type TabKey =
   | 'request-access';
 
 const LOCALE_STORAGE_KEY = 'aston_ui_locale_v1';
+const ACTIVE_TAB_SESSION_KEY = 'aston_active_tab_v1';
+
+const ALL_TAB_KEYS: readonly TabKey[] = [
+  'dashboard',
+  'fo',
+  'workorder',
+  'meal',
+  'mod',
+  'sales',
+  'it',
+  'request-access',
+];
+
+function loadSavedTab(): TabKey {
+  try {
+    const saved = sessionStorage.getItem(ACTIVE_TAB_SESSION_KEY);
+    if (saved && ALL_TAB_KEYS.includes(saved as TabKey)) {
+      return saved as TabKey;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'dashboard';
+}
+
+function saveActiveTab(tab: TabKey): void {
+  try {
+    sessionStorage.setItem(ACTIVE_TAB_SESSION_KEY, tab);
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 function loadSavedLocale(): SupportedLocale {
   try {
@@ -98,7 +130,7 @@ function isTvKioskPath(): boolean {
 }
 
 function AdminApp() {
-  const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
+  const [activeTab, setActiveTab] = useState<TabKey>(() => loadSavedTab());
   const [previewSlug, setPreviewSlug] = useState<string | null>(null);
   const [locale, setLocale] = useState<SupportedLocale>(() => loadSavedLocale());
   const [langMenuOpen, setLangMenuOpen] = useState(false);
@@ -106,6 +138,7 @@ function AdminApp() {
   const [authSession, setAuthSession] = useState<SessionStatusResponse | null>(
     null
   );
+  const [authInitialized, setAuthInitialized] = useState(false);
   const [wsAuthToken, setWsAuthToken] = useState<string | null>(() =>
     getInMemoryAuthToken()
   );
@@ -122,6 +155,17 @@ function AdminApp() {
   >({});
   const langMenuRef = useRef<HTMLDivElement | null>(null);
   const lastSyncedSigRef = useRef<string | null>(null);
+  const authSessionRef = useRef<SessionStatusResponse | null>(null);
+  authSessionRef.current = authSession;
+  const tabHistoryRef = useRef<TabKey[]>([activeTab]);
+  const activeTabRef = useRef<TabKey>(activeTab);
+  activeTabRef.current = activeTab;
+  const loginModalOpenRef = useRef<boolean>(loginModalOpen);
+  loginModalOpenRef.current = loginModalOpen;
+  const langMenuOpenRef = useRef<boolean>(langMenuOpen);
+  langMenuOpenRef.current = langMenuOpen;
+  const previewSlugRef = useRef<string | null>(previewSlug);
+  previewSlugRef.current = previewSlug;
 
   const appT = appTranslations[locale];
   const currentLocaleMeta =
@@ -139,19 +183,34 @@ function AdminApp() {
         const synced = await syncSessionWithBackend(idToken);
         setWsAuthToken(getInMemoryAuthToken() ?? idToken);
         setAuthSession(synced);
+        setAuthInitialized(true);
         return;
       }
       const next = await fetchAuthSession();
       setWsAuthToken(getInMemoryAuthToken());
       setAuthSession(next);
+      setAuthInitialized(true);
     } catch {
-      // Keep default public mode if session endpoint fails transiently
+      // Preserve current session on transient network error while refreshing data
+      setAuthInitialized(true);
     }
   }, []);
 
   useEffect(() => {
     let active = true;
     let unsubscribeMyAccess: (() => void) | null = null;
+
+    // Immediately verify existing HttpOnly cookie session on mount so refresh only updates data
+    void fetchAuthSession()
+      .then((cookieSession) => {
+        if (!active) return;
+        if (cookieSession.authenticated && cookieSession.user) {
+          setWsAuthToken(getInMemoryAuthToken());
+          setAuthSession(cookieSession);
+          setAuthInitialized(true);
+        }
+      })
+      .catch(() => undefined);
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       if (unsubscribeMyAccess) {
@@ -169,10 +228,15 @@ function AdminApp() {
           if (cookieSession.authenticated && cookieSession.user) {
             setWsAuthToken(getInMemoryAuthToken());
             setAuthSession(cookieSession);
+            setAuthInitialized(true);
             return;
           }
         } catch {
-          // Fallback to unauthenticated state below
+          // If network blipped during refresh while already authenticated, keep session intact
+          if (active && authSessionRef.current?.authenticated) {
+            setAuthInitialized(true);
+            return;
+          }
         }
         lastSyncedSigRef.current = null;
         setInMemoryAuthToken(null);
@@ -186,6 +250,7 @@ function AdminApp() {
             callbackUrls: [],
             user: null,
           });
+          setAuthInitialized(true);
         }
         return;
       }
@@ -207,6 +272,7 @@ function AdminApp() {
           : 'none';
         setWsAuthToken(getInMemoryAuthToken() ?? idToken);
         setAuthSession(synced);
+        setAuthInitialized(true);
 
         if (firebaseUser.emailVerified && firebaseUser.email) {
           unsubscribeMyAccess = subscribeMyUserAccess(
@@ -268,8 +334,16 @@ function AdminApp() {
       }
     });
 
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) {
+        void refreshAuthSession();
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+
     return () => {
       active = false;
+      window.removeEventListener('pageshow', handlePageShow);
       unsubscribeAuth();
       if (unsubscribeMyAccess) {
         unsubscribeMyAccess();
@@ -296,6 +370,7 @@ function AdminApp() {
     hasMenuAccess('fo') ||
     hasMenuAccess('fo-fuel') ||
     hasMenuAccess('fo-car-log') ||
+    hasMenuAccess('fo-car-checklist') ||
     hasMenuAccess('fo-offer-handle') ||
     hasMenuAccess('fo-settings');
   const canWorkOrder = hasMenuAccess('workorder');
@@ -307,9 +382,17 @@ function AdminApp() {
     hasMenuAccess('mod') || hasMenuAccess('mod-settings');
   const canSales =
     hasMenuAccess('sales-call') || hasMenuAccess('sales-admin');
+  const canItSpeedtest = hasMenuAccess('it-speedtest');
+  const canItWifi = hasMenuAccess('it-wifi');
   const canRemote = hasMenuAccess('remote');
   const canUsers = hasMenuAccess('users');
-  const canIt = canSignage || canDashboardTv || canRemote || canUsers;
+  const canIt =
+    canSignage ||
+    canDashboardTv ||
+    canItSpeedtest ||
+    canItWifi ||
+    canRemote ||
+    canUsers;
   const signedInUser = authSession?.authenticated ? authSession.user : null;
   const isRegisteredActiveUser = Boolean(
     signedInUser?.isRegistered && signedInUser?.isActive
@@ -426,11 +509,138 @@ function AdminApp() {
     unreadByTab,
   ]);
 
+  const visibleNavTabsRef = useRef(visibleNavTabs);
+  visibleNavTabsRef.current = visibleNavTabs;
+
+  const navigateToTab = useCallback(
+    (nextTab: TabKey, options?: { resetHistory?: boolean }) => {
+      setActiveTab(nextTab);
+      saveActiveTab(nextTab);
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (options?.resetHistory) {
+        tabHistoryRef.current = [nextTab];
+        try {
+          window.history.pushState(
+            { astonActive: true, tab: nextTab },
+            '',
+            currentUrl
+          );
+        } catch {
+          // Ignore history push errors
+        }
+        return;
+      }
+      const stack = tabHistoryRef.current;
+      if (stack[stack.length - 1] !== nextTab) {
+        const nextStack = [...stack, nextTab];
+        tabHistoryRef.current =
+          nextStack.length > 25
+            ? nextStack.slice(nextStack.length - 25)
+            : nextStack;
+        try {
+          window.history.pushState(
+            { astonActive: true, tab: nextTab },
+            '',
+            currentUrl
+          );
+        } catch {
+          // Ignore history push errors
+        }
+      }
+    },
+    []
+  );
+
+  // Trap Android/browser Back button inside the app: return to previous tab or stay on Dashboard
   useEffect(() => {
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    try {
+      const state = window.history.state as {
+        astonGuard?: boolean;
+        astonActive?: boolean;
+      } | null;
+      if (!state?.astonGuard && !state?.astonActive) {
+        window.history.replaceState(
+          { astonGuard: true, tab: 'dashboard' },
+          '',
+          currentUrl
+        );
+        window.history.pushState(
+          { astonActive: true, tab: activeTabRef.current },
+          '',
+          currentUrl
+        );
+      } else if (state?.astonGuard) {
+        window.history.pushState(
+          { astonActive: true, tab: activeTabRef.current },
+          '',
+          currentUrl
+        );
+      }
+    } catch {
+      // Ignore history API errors
+    }
+
+    const handlePopState = () => {
+      const urlNow = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      let targetForGuard: TabKey = activeTabRef.current;
+
+      if (loginModalOpenRef.current) {
+        setLoginModalOpen(false);
+      } else if (langMenuOpenRef.current) {
+        setLangMenuOpen(false);
+      } else if (previewSlugRef.current) {
+        setPreviewSlug(null);
+      } else if (tabHistoryRef.current.length > 1) {
+        const stack = [...tabHistoryRef.current];
+        stack.pop();
+        let nextPrev: TabKey = 'dashboard';
+        while (stack.length > 0) {
+          const candidate = stack[stack.length - 1];
+          if (visibleNavTabsRef.current.some((t) => t.id === candidate)) {
+            nextPrev = candidate;
+            break;
+          }
+          stack.pop();
+        }
+        tabHistoryRef.current = stack.length > 0 ? stack : ['dashboard'];
+        targetForGuard = nextPrev;
+        setActiveTab(nextPrev);
+        saveActiveTab(nextPrev);
+      } else {
+        targetForGuard = 'dashboard';
+        tabHistoryRef.current = ['dashboard'];
+        if (activeTabRef.current !== 'dashboard') {
+          setActiveTab('dashboard');
+          saveActiveTab('dashboard');
+        }
+      }
+
+      try {
+        window.history.pushState(
+          { astonActive: true, tab: targetForGuard },
+          '',
+          urlNow
+        );
+      } catch {
+        // Ignore history push errors
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authInitialized) return;
     if (!visibleNavTabs.some((t) => t.id === activeTab)) {
       setActiveTab('dashboard');
+      saveActiveTab('dashboard');
+      tabHistoryRef.current = ['dashboard'];
     }
-  }, [activeTab, visibleNavTabs]);
+  }, [activeTab, authInitialized, visibleNavTabs]);
 
   const handleNotificationNavigate = useCallback(
     (
@@ -438,7 +648,7 @@ function AdminApp() {
       targetSubTab?: NotificationTargetSubTab
     ) => {
       if (visibleNavTabs.some((t) => t.id === targetTab)) {
-        setActiveTab(targetTab);
+        navigateToTab(targetTab);
       }
       if (
         targetTab === 'it' &&
@@ -454,7 +664,7 @@ function AdminApp() {
         setFoRequestedSubTab({ tab: 'offer-handle', nonce: Date.now() });
       }
     },
-    [visibleNavTabs]
+    [navigateToTab, visibleNavTabs]
   );
 
   useEffect(() => {
@@ -480,7 +690,7 @@ function AdminApp() {
       params.delete('sub');
       const nextSearch = params.toString();
       window.history.replaceState(
-        {},
+        { astonActive: true, tab: tabParam },
         '',
         `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`
       );
@@ -565,7 +775,7 @@ function AdminApp() {
         (signedInUser.permissions.includes('users') &&
           signedInUser.permissions.includes('remote')))
   );
-  const showLoginInNav = !signedInUser && canRequestAccess;
+  const showLoginInNav = authInitialized && !signedInUser && canRequestAccess;
   const mobileNavCount = visibleNavTabs.length + (showLoginInNav ? 1 : 0);
   const showMobileNav = mobileNavCount > 1;
   const mobileGridClass =
@@ -602,7 +812,7 @@ function AdminApp() {
               href="#top"
               onClick={(e) => {
                 e.preventDefault();
-                setActiveTab('dashboard');
+                navigateToTab('dashboard');
               }}
               aria-label="Aston Inn Mataram - Dashboard"
               className="h-8 sm:h-9 w-[66px] min-[390px]:w-[88px] sm:w-[126px] rounded-lg bg-white overflow-hidden flex items-center justify-center shrink-0 border border-white/15"
@@ -632,7 +842,7 @@ function AdminApp() {
                 )}
                 <button
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => navigateToTab(item.id)}
                   className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 inline-flex items-center gap-1.5 ${
                     activeTab === item.id
                       ? 'border-[#D4A853] text-white'
@@ -835,6 +1045,8 @@ function AdminApp() {
           <ItWorkspace
             canSignage={canSignage}
             canDashboardTv={canDashboardTv}
+            canItSpeedtest={canItSpeedtest}
+            canItWifi={canItWifi}
             canRemote={canRemote}
             canUsers={canUsers}
             signage={signage}
@@ -842,7 +1054,7 @@ function AdminApp() {
             appT={appT}
             locale={locale}
             onChangeLocale={setLocale}
-            onNavigateDashboard={() => setActiveTab('dashboard')}
+            onNavigateDashboard={() => navigateToTab('dashboard')}
             currentUserEmail={signedInUser?.email}
             onUsersChanged={() => void refreshAuthSession()}
             pendingAccessCount={pendingAccessCount}
@@ -883,7 +1095,7 @@ function AdminApp() {
                   )}
                   <button
                     type="button"
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => navigateToTab(item.id)}
                     className={`relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors ${
                       mobileNavCount > 6 ? 'min-w-[60px] flex-1 shrink-0 px-1' : 'px-0.5'
                     } ${
@@ -916,8 +1128,12 @@ function AdminApp() {
         onSessionChange={(next) => {
           setWsAuthToken(getInMemoryAuthToken());
           setAuthSession(next);
+          setAuthInitialized(true);
         }}
-        onOpenRequestAccess={() => setActiveTab('request-access')}
+        onLoginSuccess={() => {
+          navigateToTab('dashboard', { resetHistory: true });
+        }}
+        onOpenRequestAccess={() => navigateToTab('request-access')}
       />
 
       <OfflineIndicator message={appT.pwa.offlineNotice} />

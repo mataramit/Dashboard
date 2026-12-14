@@ -153,10 +153,18 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
 
     connectSse();
 
-    // Re-evaluate date-based schedule expiration every 60 seconds
-    const scheduleRefresh = window.setInterval(() => {
-      fetchPlaylist();
-    }, 60000);
+    // Re-evaluate date and time-window schedules right after every minute boundary
+    let minuteTimeout: number | null = null;
+    const scheduleNextMinuteRefresh = () => {
+      if (cancelled) return;
+      const msToNextMinute = 60500 - (Date.now() % 60000);
+      minuteTimeout = window.setTimeout(() => {
+        if (cancelled) return;
+        fetchPlaylist();
+        scheduleNextMinuteRefresh();
+      }, msToNextMinute);
+    };
+    scheduleNextMinuteRefresh();
 
     const clockTick = window.setInterval(() => {
       setNowClock(new Date());
@@ -166,7 +174,7 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
       cancelled = true;
       source?.close();
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      window.clearInterval(scheduleRefresh);
+      if (minuteTimeout !== null) window.clearTimeout(minuteTimeout);
       window.clearInterval(clockTick);
     };
   }, [slug, fetchPlaylist, applyPayloadIfChanged]);

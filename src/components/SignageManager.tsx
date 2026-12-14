@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Calendar,
   Check,
+  Clock,
   Cloud,
   Copy,
   ExternalLink,
@@ -30,6 +31,7 @@ import {
   extractGoogleDriveFileId,
   type DriveSignageFileEntry,
 } from '../services/googleDriveSignageService';
+import { formatSignageTimeRange } from '../utils/signageScheduleUtils';
 import type {
   SignageEvent,
   SignageMediaItem,
@@ -85,6 +87,8 @@ const EMPTY_EVENT_FORM: EventInput = {
   transitionType: 'fade',
   startDate: '',
   endDate: '',
+  startTime: '',
+  endTime: '',
   isActive: true,
   mediaItems: [],
 };
@@ -248,6 +252,8 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
       transitionType: ev.transitionType,
       startDate: ev.startDate,
       endDate: ev.endDate,
+      startTime: ev.startTime || '',
+      endTime: ev.endTime || '',
       isActive: ev.isActive,
       mediaItems: [...ev.mediaItems],
     });
@@ -494,9 +500,9 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5 min-w-0 max-w-full overflow-x-hidden">
       {/* Signage Section Header & Sub-tab Switcher */}
-      <div className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-3.5 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
         <div className="min-w-0">
           <h1 className="font-display text-lg sm:text-xl font-bold text-white">
             {t.title}
@@ -572,24 +578,24 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
           {showScreenForm && (
             <form
               onSubmit={handleSubmitScreen}
-              className="bg-[#0E2242] border border-[#D4A853]/45 rounded-2xl p-4 sm:p-5 space-y-4"
+              className="bg-[#0E2242] border border-[#D4A853]/45 rounded-2xl p-3.5 sm:p-5 space-y-4 min-w-0 max-w-full overflow-hidden"
             >
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display text-base font-semibold text-white">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <h2 className="font-display text-sm sm:text-base font-semibold text-white truncate">
                   {editingScreenId ? t.editScreenTitle : t.addScreenTitle}
                 </h2>
                 <button
                   type="button"
                   onClick={() => setShowScreenForm(false)}
-                  className="text-xs text-slate-300 hover:text-white min-h-[36px] px-2"
+                  className="text-xs text-slate-300 hover:text-white min-h-[34px] px-2 shrink-0"
                 >
                   {t.cancel}
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 min-w-0">
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1">
                     {t.propertyName}
                   </label>
                   <input
@@ -600,12 +606,12 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                     }
                     placeholder="Aston Inn Mataram"
                     required
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1">
                     {t.locationLabel}
                   </label>
                   <input
@@ -616,12 +622,12 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                     }
                     placeholder={t.locationPlaceholder}
                     required
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1">
                     {t.screenNameLabel}
                   </label>
                   <input
@@ -632,14 +638,14 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                     }
                     placeholder={t.screenNamePlaceholder}
                     required
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 min-w-0">
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1">
                     {t.orientationLabel}
                   </label>
                   <select
@@ -651,15 +657,15 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                           e.target.value === 'portrait' ? 'portrait' : 'landscape',
                       }))
                     }
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white focus:outline-none focus:border-[#D4A853]"
                   >
                     <option value="landscape" className="bg-[#0E2242] text-slate-100">{t.orientationLandscape}</option>
                     <option value="portrait" className="bg-[#0E2242] text-slate-100">{t.orientationPortrait}</option>
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1">
                     {t.scaleLabel}
                   </label>
                   <select
@@ -670,7 +676,7 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                         fitMode: e.target.value === 'contain' ? 'contain' : 'cover',
                       }))
                     }
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white focus:outline-none focus:border-[#D4A853]"
                   >
                     <option value="cover" className="bg-[#0E2242] text-slate-100">{t.scaleCover}</option>
                     <option value="contain" className="bg-[#0E2242] text-slate-100">{t.scaleContain}</option>
@@ -780,7 +786,7 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                         · {assignedEventsCount} {t.activePromoSuffix}
                       </p>
 
-                      <p className="font-mono text-xs text-slate-400 truncate">
+                      <p className="font-mono text-xs text-slate-400 break-all sm:truncate">
                         Link TV: {tvUrl}
                       </p>
                     </div>
@@ -908,24 +914,24 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
           {showEventForm && (
             <form
               onSubmit={handleSubmitEvent}
-              className="bg-[#0E2242] border border-[#D4A853]/45 rounded-2xl p-4 sm:p-5 space-y-5"
+              className="bg-[#0E2242] border border-[#D4A853]/45 rounded-2xl p-3.5 sm:p-5 space-y-4 min-w-0 max-w-full overflow-hidden"
             >
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display text-base font-semibold text-white">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <h2 className="font-display text-sm sm:text-base font-semibold text-white truncate">
                   {editingEventId ? t.editEventTitle : t.newEventTitle}
                 </h2>
                 <button
                   type="button"
                   onClick={() => setShowEventForm(false)}
-                  className="text-xs text-slate-300 hover:text-white min-h-[36px] px-2"
+                  className="text-xs text-slate-300 hover:text-white min-h-[34px] px-2 shrink-0"
                 >
                   {t.cancel}
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="md:col-span-1">
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5 min-w-0">
+                <div className="col-span-2 min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1">
                     {t.eventNameLabel}
                   </label>
                   <input
@@ -936,13 +942,13 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                     }
                     placeholder={t.eventNamePlaceholder}
                     required
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    {t.durationSecLabel}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1 truncate">
+                    Durasi Foto (dtk)
                   </label>
                   <input
                     type="number"
@@ -958,13 +964,13 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                         ),
                       }))
                     }
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white tabular-nums focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white tabular-nums focus:outline-none focus:border-[#D4A853]"
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    {t.transitionLabel}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1 truncate">
+                    Transisi
                   </label>
                   <select
                     value={eventForm.transitionType}
@@ -974,7 +980,7 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                         transitionType: e.target.value as SignageTransitionType,
                       }))
                     }
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white focus:outline-none focus:border-[#D4A853]"
                   >
                     {(
                       Object.keys(t.transitions) as SignageTransitionType[]
@@ -987,10 +993,10 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    {t.startDateLabel}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5 min-w-0">
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1 truncate">
+                    Tgl Mulai
                   </label>
                   <input
                     type="date"
@@ -998,13 +1004,13 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                     onChange={(e) =>
                       setEventForm((p) => ({ ...p, startDate: e.target.value }))
                     }
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    {t.endDateLabel}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1 truncate">
+                    Tgl Selesai
                   </label>
                   <input
                     type="date"
@@ -1012,27 +1018,53 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                     onChange={(e) =>
                       setEventForm((p) => ({ ...p, endDate: e.target.value }))
                     }
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
                   />
                 </div>
 
-                <div className="flex items-end pb-2">
-                  <label className="inline-flex items-center gap-2.5 text-xs font-medium text-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={eventForm.isActive}
-                      onChange={(e) =>
-                        setEventForm((p) => ({ ...p, isActive: e.target.checked }))
-                      }
-                      className="w-4 h-4 accent-[#D4A853]"
-                    />
-                    <span>{t.showLiveLabel}</span>
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1 truncate">
+                    Jam Mulai (WITA)
                   </label>
+                  <input
+                    type="time"
+                    value={eventForm.startTime}
+                    onChange={(e) =>
+                      setEventForm((p) => ({ ...p, startTime: e.target.value }))
+                    }
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-medium text-slate-300 mb-1 truncate">
+                    Jam Selesai (WITA)
+                  </label>
+                  <input
+                    type="time"
+                    value={eventForm.endTime}
+                    onChange={(e) =>
+                      setEventForm((p) => ({ ...p, endTime: e.target.value }))
+                    }
+                    className="w-full min-w-0 max-w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                  />
                 </div>
               </div>
 
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={eventForm.isActive}
+                  onChange={(e) =>
+                    setEventForm((p) => ({ ...p, isActive: e.target.checked }))
+                  }
+                  className="w-4 h-4 accent-[#D4A853] shrink-0"
+                />
+                <span>{t.showLiveLabel}</span>
+              </label>
+
               {/* Screen Assignment Checkboxes */}
-              <div className="space-y-2">
+              <div className="space-y-2 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-slate-300">
                     {t.assignScreensLabel} ({eventForm.screenIds.length})
@@ -1067,13 +1099,13 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                     {t.noScreensWarning}
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 min-w-0">
                     {screens.map((scr) => {
                       const checked = eventForm.screenIds.includes(scr.id);
                       return (
                         <label
                           key={scr.id}
-                          className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
+                          className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border text-xs cursor-pointer transition-colors min-w-0 ${
                             checked
                               ? 'border-[#D4A853] bg-[#D4A853]/15 text-white font-medium'
                               : 'border-[#254578] bg-[#132B52] text-slate-300 hover:text-white'
@@ -1096,43 +1128,38 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
               </div>
 
               {/* Multi-file Upload Foto & Video via Google Drive */}
-              <div className="space-y-3">
-                <div className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3.5 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-medium text-slate-200">
-                          {t.mediaListTitle} ({eventForm.mediaItems.length})
+              <div className="space-y-3 min-w-0">
+                <div className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3 space-y-2.5 min-w-0">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="text-xs font-medium text-slate-200">
+                        {t.mediaListTitle} ({eventForm.mediaItems.length})
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
+                          driveConnected
+                            ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                            : 'border-[#254578] bg-[#132B52] text-slate-300'
+                        }`}
+                      >
+                        <Cloud className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>
+                          {driveConnected
+                            ? 'Drive Terhubung'
+                            : 'Google Drive'}
                         </span>
-                        <span
-                          className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
-                            driveConnected
-                              ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
-                              : 'border-[#254578] bg-[#132B52] text-slate-300'
-                          }`}
-                        >
-                          <Cloud className="w-3 h-3 shrink-0" aria-hidden="true" />
-                          <span>
-                            {driveConnected
-                              ? 'Google Drive Terhubung'
-                              : 'Penyimpanan Google Drive'}
-                          </span>
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-slate-400 block">
-                        File foto, video (MP4/MOV disarankan H.264), atau kombinasi keduanya otomatis disimpan ke folder "Aston Inn Mataram - Signage Media" di Google Drive dan diputar berulang di TV.
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
                       {!driveConnected && onConnectDrive && (
                         <button
                           type="button"
                           disabled={connectingDrive}
                           onClick={handleConnectDriveClick}
-                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-slate-100 hover:bg-[#193768] disabled:opacity-60 whitespace-nowrap"
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-slate-100 hover:bg-[#193768] disabled:opacity-60"
                         >
-                          <Cloud className="w-3.5 h-3.5 text-[#E7C675]" aria-hidden="true" />
+                          <Cloud className="w-3.5 h-3.5 text-[#E7C675] shrink-0" aria-hidden="true" />
                           <span>
                             {connectingDrive ? 'Menghubungkan...' : 'Hubungkan Drive'}
                           </span>
@@ -1144,10 +1171,10 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                           type="button"
                           disabled={uploadingMedia}
                           onClick={handleOpenDrivePicker}
-                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-slate-100 hover:bg-[#193768] disabled:opacity-60 whitespace-nowrap"
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-slate-100 hover:bg-[#193768] disabled:opacity-60"
                         >
-                          <FolderOpen className="w-3.5 h-3.5 text-[#E7C675]" aria-hidden="true" />
-                          <span>Pilih dari Drive</span>
+                          <FolderOpen className="w-3.5 h-3.5 text-[#E7C675] shrink-0" aria-hidden="true" />
+                          <span>Pilih Drive</span>
                         </button>
                       )}
 
@@ -1164,11 +1191,11 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                         type="button"
                         disabled={uploadingMedia}
                         onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-1.5 rounded-xl border border-[#D4A853]/50 bg-[#D4A853] text-xs font-bold text-[#081428] hover:bg-[#E2BA6A] disabled:opacity-60 whitespace-nowrap"
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#D4A853]/50 bg-[#D4A853] text-xs font-bold text-[#081428] hover:bg-[#E2BA6A] disabled:opacity-60"
                       >
-                        <Upload className="w-4 h-4" aria-hidden="true" />
+                        <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         <span>
-                          {uploadingMedia ? t.uploading : 'Unggah ke Google Drive'}
+                          {uploadingMedia ? t.uploading : 'Unggah Media'}
                         </span>
                       </button>
                     </div>
@@ -1301,20 +1328,24 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                 const statusInfo =
                   status === 'live'
                     ? { label: t.statusScheduleLive, cls: 'text-emerald-300' }
+                    : status === 'outside-hours'
+                    ? { label: 'Di Luar Jam Tayang', cls: 'text-sky-300' }
                     : status === 'scheduled'
                     ? { label: t.statusScheduleScheduled, cls: 'text-[#E7C675]' }
                     : status === 'expired'
                     ? { label: t.statusScheduleExpired, cls: 'text-slate-400' }
                     : { label: t.statusSchedulePaused, cls: 'text-slate-400' };
 
+                const hasTimeWindow = Boolean(ev.startTime || ev.endTime);
+
                 return (
                   <div
                     key={ev.id}
-                    className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-[#132B52]/50 transition-colors"
+                    className="p-3.5 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 hover:bg-[#132B52]/50 transition-colors min-w-0"
                   >
                     <div className="space-y-1.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                        <h3 className="font-display text-base font-semibold text-white">
+                        <h3 className="font-display text-sm sm:text-base font-semibold text-white break-words">
                           {ev.title}
                         </h3>
                         <span className="text-slate-500" aria-hidden="true">·</span>
@@ -1325,21 +1356,26 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
 
                       <p className="text-xs text-slate-300 tabular-nums">
                         {photoCount} {t.photosWord} · {videoCount} {t.videosWord} ·{' '}
-                        {t.photoDurationPrefix} {ev.durationSeconds} {t.secondsWord} ·{' '}
-                        {t.transitionPrefix} {t.transitions[ev.transitionType]}
+                        {ev.durationSeconds} {t.secondsWord} ·{' '}
+                        {t.transitions[ev.transitionType]}
                       </p>
 
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 min-w-0">
                         <span className="inline-flex items-center gap-1">
-                          <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
+                          <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           {ev.startDate || ev.endDate
                             ? `${ev.startDate || t.dateNow} ${t.dateUntil} ${
                                 ev.endDate || t.dateForever
                               }`
                             : t.unlimitedSchedule}
                         </span>
-                        <span className="text-slate-500" aria-hidden="true">·</span>
-                        <span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          {hasTimeWindow
+                            ? formatSignageTimeRange(ev.startTime, ev.endTime)
+                            : '24 Jam'}
+                        </span>
+                        <span className="truncate max-w-full">
                           {t.screenPrefix}{' '}
                           {targetNames.length > 0
                             ? targetNames.join(', ')

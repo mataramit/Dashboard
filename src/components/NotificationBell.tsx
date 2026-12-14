@@ -197,7 +197,7 @@ function getCategoryLabel(category: NotificationCategory): string {
     case 'access_request':
       return 'Akses Pengguna';
     case 'work_order':
-      return 'Work Order';
+      return 'WO';
     case 'fo_offer':
       return 'FO Offer Handle';
     case 'meal_feedback':
@@ -205,7 +205,7 @@ function getCategoryLabel(category: NotificationCategory): string {
     case 'mod_report':
       return 'Inspeksi MOD';
     case 'sales_call':
-      return 'Sales Call';
+      return 'Sales · Sales Call';
     case 'tv_alert':
       return 'TV Armada';
   }

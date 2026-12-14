@@ -1,18 +1,37 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Monitor, ScreenShare, ShieldCheck, Tv, Users } from 'lucide-react';
+import {
+  Gauge,
+  Monitor,
+  ScreenShare,
+  ShieldCheck,
+  Tv,
+  Users,
+  Wifi,
+} from 'lucide-react';
 import AstonRemoteDesk from '../../aston-remote/AstonRemoteDesk';
 import type { AppTranslation } from '../../i18n/appTranslations';
 import type { useSignageAdmin } from '../../hooks/useSignageAdmin';
 import type { SupportedLocale } from '../../types/fleet';
 import { DashboardTvWorkspace } from '../displaygrid/DashboardTvWorkspace';
+import { FeatureManualButton } from '../FeatureManualButton';
 import { SignageManager } from '../SignageManager';
+import { SpeedtestPanel } from '../SpeedtestPanel';
 import { UsersManager } from '../UsersManager';
+import { WifiAnalyzerPanel } from './WifiAnalyzerPanel';
 
-export type ItSubTab = 'signage' | 'dashboard-tv' | 'remote' | 'users';
+export type ItSubTab =
+  | 'signage'
+  | 'dashboard-tv'
+  | 'it-speedtest'
+  | 'it-wifi'
+  | 'remote'
+  | 'users';
 
 interface ItWorkspaceProps {
   canSignage: boolean;
   canDashboardTv: boolean;
+  canItSpeedtest: boolean;
+  canItWifi: boolean;
   canRemote: boolean;
   canUsers: boolean;
   signage: ReturnType<typeof useSignageAdmin>;
@@ -30,6 +49,8 @@ interface ItWorkspaceProps {
 export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
   canSignage,
   canDashboardTv,
+  canItSpeedtest,
+  canItWifi,
   canRemote,
   canUsers,
   signage,
@@ -60,6 +81,20 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
         icon: Monitor,
       });
     }
+    if (canItSpeedtest) {
+      list.push({
+        id: 'it-speedtest',
+        label: 'Speedtest',
+        icon: Gauge,
+      });
+    }
+    if (canItWifi) {
+      list.push({
+        id: 'it-wifi',
+        label: 'WiFi Signal',
+        icon: Wifi,
+      });
+    }
     if (canRemote) {
       list.push({ id: 'remote', label: appT.nav.remote, icon: ScreenShare });
     }
@@ -78,6 +113,8 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
     appT.nav.signage,
     appT.nav.users,
     canDashboardTv,
+    canItSpeedtest,
+    canItWifi,
     canRemote,
     canSignage,
     canUsers,
@@ -87,6 +124,8 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
   const [subTab, setSubTab] = useState<ItSubTab>(() => {
     if (canSignage) return 'signage';
     if (canDashboardTv) return 'dashboard-tv';
+    if (canItSpeedtest) return 'it-speedtest';
+    if (canItWifi) return 'it-wifi';
     if (canRemote) return 'remote';
     return 'users';
   });
@@ -110,16 +149,16 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
   }, [requestedSubTab, visibleSubTabs]);
 
   return (
-    <div className="space-y-4 sm:space-y-5">
+    <div className="space-y-4 sm:space-y-5 min-w-0 max-w-full">
       {/* Compact Unified IT Navigation Header */}
-      <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-3.5 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-3.5 sm:p-5 space-y-3 overflow-hidden">
+        <div className="flex items-center justify-between gap-2.5 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-[#132B52] border border-[#254578] text-[#E7C675] flex items-center justify-center shrink-0">
               <ShieldCheck className="w-4 h-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-display text-sm sm:text-base font-bold text-white leading-tight">
+              <h1 className="font-display text-sm sm:text-base font-bold text-white leading-tight truncate">
                 Menu IT &amp; Sistem
               </h1>
               <p className="text-[11px] sm:text-xs text-slate-300 truncate">
@@ -128,47 +167,54 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
             </div>
           </div>
 
-          {visibleSubTabs.length > 1 && (
-            <div
-              role="tablist"
-              aria-label="Sub-menu IT"
-              className="flex items-center gap-1.5 overflow-x-auto max-w-full [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
-            >
-              {visibleSubTabs.map((tab) => {
-                const Icon = tab.icon;
-                const active = subTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setSubTab(tab.id)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border cursor-pointer ${
-                      active
-                        ? 'bg-[#D4A853] border-[#D4A853] text-[#081428]'
-                        : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768] hover:text-white'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{tab.label}</span>
-                    {typeof tab.badge === 'number' && tab.badge > 0 && (
-                      <span
-                        className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none ${
-                          active
-                            ? 'bg-[#081428] text-[#E7C675]'
-                            : 'bg-[#D4A853] text-[#081428]'
-                        }`}
-                      >
-                        {tab.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <FeatureManualButton
+            feature="it"
+            locale={locale}
+            compactMobile
+            className="!min-h-[36px] !min-w-[36px] !px-2.5"
+          />
         </div>
+
+        {visibleSubTabs.length > 1 && (
+          <div
+            role="tablist"
+            aria-label="Sub-menu IT"
+            className="grid grid-cols-2 min-[420px]:grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5 max-w-full"
+          >
+            {visibleSubTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = subTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSubTab(tab.id)}
+                  className={`min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap min-w-0 border cursor-pointer ${
+                    active
+                      ? 'bg-[#D4A853] border-[#D4A853] text-[#081428]'
+                      : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768] hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{tab.label}</span>
+                  {typeof tab.badge === 'number' && tab.badge > 0 && (
+                    <span
+                      className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none shrink-0 ${
+                        active
+                          ? 'bg-[#081428] text-[#E7C675]'
+                          : 'bg-[#D4A853] text-[#081428]'
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {subTab === 'signage' && canSignage && (
@@ -202,6 +248,14 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
         />
       )}
 
+      {subTab === 'it-speedtest' && canItSpeedtest && (
+        <SpeedtestPanel locale={locale} />
+      )}
+
+      {subTab === 'it-wifi' && canItWifi && (
+        <WifiAnalyzerPanel locale={locale} />
+      )}
+
       {subTab === 'remote' && canRemote && (
         <AstonRemoteDesk
           onNavigateDashboard={onNavigateDashboard}
@@ -219,3 +273,4 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
     </div>
   );
 };
+

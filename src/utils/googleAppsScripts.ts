@@ -34,6 +34,20 @@ const SHEET_SCHEMAS = {
     'id', 'submittedAt', 'vehicleName', 'plateNumber', 'direction',
     'department', 'driverName', 'previousKm', 'currentKm', 'notes', '_rawJson'
   ],
+  CarChecklists: [
+    'id', 'Timestamp', 'Date', 'Time Check', 'Plat Number', 'Car Type:',
+    'Last Service (KM)', 'Next Service (KM)', 'Actual KM', 'Replacement', 'Fuel Meter',
+    'Body Check (Inside)', 'Body Check (Outside)',
+    'Water (Accu)', 'Water (Radiator)', 'Water (Washer Glass)',
+    'Oil (Engine)', 'Oil (Power Steering)', 'Oil (Break)',
+    'Tire Condition (Wheel)', 'Tire Condition (Spare Wheel)',
+    'Lamp (Main Lamp)', 'Lamp (Sign Lamp L&R)', 'Lamp (Break Lamp)', 'Lamp (Fog Lamp)',
+    'Accessories / Doc (STNK)', 'Accessories / Doc (KM Report)', 'Accessories / Doc (Tape Radio)',
+    'Accessories / Doc (Air Freshener)', 'Accessories / Doc (Triangle)', 'Accessories / Doc (Umbrella)',
+    'Accessories / Doc (Kanebo)', 'Accessories / Doc (Sapu)', 'Accessories / Doc (Trash)',
+    'Tool Kit (Hydrolic & Key)', 'Tool Kit (Kunci Pas 10)', 'Tool Kit (Kunci Pas 12)',
+    'Tool Kit (Box)', 'Tool Kit (Obeng + / -)', 'Note', 'Picture', 'Inspector', '_rawJson'
+  ],
   OfferHandles: [
     'id', 'createdAt', 'updatedAt', 'roomNumber', 'guestName',
     'category', 'department', 'priority', 'status', 'detail',
@@ -89,6 +103,7 @@ function doPost(e) {
       const syncedCounts = {
         FuelLogs: upsertRows(ss, 'FuelLogs', payload.fuelLogs || [], mapFuelRow),
         CarLogs: upsertRows(ss, 'CarLogs', payload.carLogs || [], mapCarRow),
+        CarChecklists: upsertRows(ss, 'CarChecklists', payload.carChecklists || [], mapCarChecklistRow),
         OfferHandles: upsertRows(ss, 'OfferHandles', payload.offerHandles || [], mapOfferRow),
         WorkOrders: upsertRows(ss, 'WorkOrders', payload.workOrders || [], mapWorkOrderRow),
         FoHistory: upsertRows(ss, 'FoHistory', payload.history || [], mapHistoryRow),
@@ -112,6 +127,7 @@ function doPost(e) {
           settings: settingsList.length > 0 ? settingsList[0] : null,
           fuelLogs: readRawJsonRows(ss, 'FuelLogs'),
           carLogs: readRawJsonRows(ss, 'CarLogs'),
+          carChecklists: readRawJsonRows(ss, 'CarChecklists'),
           offerHandles: readRawJsonRows(ss, 'OfferHandles'),
           workOrders: readRawJsonRows(ss, 'WorkOrders'),
           history: readRawJsonRows(ss, 'FoHistory')
@@ -241,6 +257,57 @@ function mapCarRow(item) {
     Number(item.previousKm || 0),
     Number(item.currentKm || 0),
     item.notes || '',
+    JSON.stringify(item)
+  ];
+}
+
+function mapCarChecklistRow(item) {
+  const it = item.items || {};
+  const d = item.checkDate ? String(item.checkDate).split('-') : [];
+  const csvDate = d.length === 3 ? (Number(d[1]) + '/' + Number(d[2]) + '/' + d[0]) : (item.checkDate || '');
+  return [
+    item.id || '',
+    item.submittedAt || '',
+    csvDate,
+    item.timeCheck || '',
+    item.plateNumber || '',
+    item.carType || '',
+    Number(item.lastServiceKm || 0),
+    Number(item.nextServiceKm || 0),
+    Number(item.actualKm || 0),
+    item.replacement || '',
+    item.fuelMeter || '',
+    it.bodyInside || 'Good',
+    it.bodyOutside || 'Good',
+    it.waterAccu || 'Good',
+    it.waterRadiator || 'Good',
+    it.waterWasherGlass || 'Good',
+    it.oilEngine || 'Good',
+    it.oilPowerSteering || 'Good',
+    it.oilBreak || 'Good',
+    it.tireWheel || 'Good',
+    it.tireSpareWheel || 'Good',
+    it.lampMain || 'Good',
+    it.lampSignLR || 'Good',
+    it.lampBreak || 'Good',
+    it.lampFog || 'Good',
+    it.accStnk || 'Good',
+    it.accKmReport || 'Good',
+    it.accTapeRadio || 'Good',
+    it.accAirFreshener || 'Good',
+    it.accTriangle || 'Good',
+    it.accUmbrella || 'Good',
+    it.accKanebo || 'Good',
+    it.accSapu || 'Good',
+    it.accTrash || 'Good',
+    it.toolHydrolicKey || 'Good',
+    it.toolKunciPas10 || 'Good',
+    it.toolKunciPas12 || 'Good',
+    it.toolBox || 'Good',
+    it.toolObeng || 'Good',
+    item.note || '',
+    item.pictureDriveUrl || '',
+    item.inspectorName || '',
     JSON.stringify(item)
   ];
 }

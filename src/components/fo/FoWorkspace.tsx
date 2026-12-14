@@ -6,6 +6,7 @@ import {
   Car,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   ClipboardList,
   Clock,
   ExternalLink,
@@ -63,12 +64,16 @@ import { FeatureManualButton } from '../FeatureManualButton';
 import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 import {
   OperationalReportPrintView,
+  type ReportModuleKey,
   type ReportModuleOption,
 } from '../reports/OperationalReportPrintView';
+
+import { FoCarChecklistPanel } from './FoCarChecklistPanel';
 
 export type FoSubTab =
   | 'fuel'
   | 'car-log'
+  | 'car-checklist'
   | 'offer-handle'
   | 'reports'
   | 'history'
@@ -138,6 +143,7 @@ const HISTORY_FILTER_OPTIONS: Array<{
   { key: 'all', label: 'Semua' },
   { key: 'fuel', label: 'Isi BBM' },
   { key: 'car_log', label: 'Car Log' },
+  { key: 'car_checklist', label: 'Car Checklist' },
   { key: 'offer_handle', label: 'Offer Handle' },
   { key: 'settings', label: 'Pengaturan' },
 ];
@@ -149,6 +155,9 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
   requestedSubTab = null,
 }) => {
   const [subTab, setSubTab] = useState<FoSubTab>(initialTab);
+  const [reportDefaultModule, setReportDefaultModule] = useState<
+    ReportModuleKey | undefined
+  >(undefined);
   const [state, setState] = useState<FoStateResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -246,10 +255,14 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
   const hasLegacyFo = userPerms.includes('fo');
   const canFuel = hasLegacyFo || userPerms.includes('fo-fuel');
   const canCarLog = hasLegacyFo || userPerms.includes('fo-car-log');
+  const canCarChecklist =
+    hasLegacyFo ||
+    userPerms.includes('fo-car-log') ||
+    userPerms.includes('fo-car-checklist');
   const canOfferHandle = hasLegacyFo || userPerms.includes('fo-offer-handle');
   const canFoSettings = hasLegacyFo || userPerms.includes('fo-settings');
   const canWorkOrder = userPerms.includes('workorder');
-  const canReports = canFuel || canCarLog || canOfferHandle;
+  const canReports = canFuel || canCarLog || canCarChecklist || canOfferHandle;
 
   useEffect(() => {
     setSubTab(initialTab);
@@ -1113,11 +1126,12 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
     const allowed = new Set<FoHistoryCategory>();
     if (canFuel) allowed.add('fuel');
     if (canCarLog) allowed.add('car_log');
+    if (canCarChecklist) allowed.add('car_checklist');
     if (canOfferHandle) allowed.add('offer_handle');
     if (canWorkOrder) allowed.add('work_order');
     if (canFoSettings) allowed.add('settings');
     return allowed;
-  }, [canCarLog, canFoSettings, canFuel, canOfferHandle, canWorkOrder]);
+  }, [canCarChecklist, canCarLog, canFoSettings, canFuel, canOfferHandle, canWorkOrder]);
 
   const visibleHistoryFilterOptions = useMemo(
     () =>
@@ -1170,6 +1184,13 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
     if (canCarLog) {
       tabs.push({ id: 'car-log', label: 'Car Log', icon: Car });
     }
+    if (canCarChecklist) {
+      tabs.push({
+        id: 'car-checklist',
+        label: 'Car Checklist',
+        icon: ClipboardCheck,
+      });
+    }
     if (canOfferHandle) {
       tabs.push({
         id: 'offer-handle',
@@ -1183,7 +1204,13 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
     if (canReports) {
       tabs.push({ id: 'reports', label: 'Cetak Laporan', icon: FileSpreadsheet });
     }
-    if (canFuel || canCarLog || canOfferHandle || canFoSettings) {
+    if (
+      canFuel ||
+      canCarLog ||
+      canCarChecklist ||
+      canOfferHandle ||
+      canFoSettings
+    ) {
       tabs.push({ id: 'history', label: 'History', icon: HistoryIcon });
     }
     if (canFoSettings) {
@@ -1192,6 +1219,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
     tabs.push({ id: 'manual', label: 'Manual', icon: BookOpen });
     return tabs;
   }, [
+    canCarChecklist,
     canCarLog,
     canFoSettings,
     canFuel,
@@ -1209,11 +1237,13 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
   const availableReportModules = useMemo<ReportModuleOption[]>(() => {
     const mods: ReportModuleOption[] = [];
     if (canFuel) mods.push({ key: 'fuel', label: 'Isi Bahan Bakar (BBM)' });
-    if (canCarLog) mods.push({ key: 'car_log', label: 'Car Log Kendaraan' });
+    if (canCarLog) mods.push({ key: 'car_log', label: 'Car Log' });
+    if (canCarChecklist)
+      mods.push({ key: 'car_checklist', label: 'Car Checklist' });
     if (canOfferHandle) mods.push({ key: 'offer_handle', label: 'Offer Handle FO' });
-    if (canWorkOrder) mods.push({ key: 'work_order', label: 'Work Order' });
+    if (canWorkOrder) mods.push({ key: 'work_order', label: 'WO' });
     return mods;
-  }, [canCarLog, canFuel, canOfferHandle, canWorkOrder]);
+  }, [canCarChecklist, canCarLog, canFuel, canOfferHandle, canWorkOrder]);
 
   return (
     <div className="space-y-5">
@@ -1924,6 +1954,27 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
         </div>
       )}
 
+      {/* TAB 2B: CAR CHECKLIST */}
+      {subTab === 'car-checklist' && (
+        <FoCarChecklistPanel
+          vehicles={settings?.vehicles ?? []}
+          checklists={state?.carChecklists ?? []}
+          operatorName={user?.name || 'Staf'}
+          onStateUpdated={(next) => {
+            setState(next);
+            setDraftSettings(structuredClone(next.settings));
+          }}
+          onOpenReportsTab={
+            canReports
+              ? () => {
+                  setReportDefaultModule('car_checklist');
+                  setSubTab('reports');
+                }
+              : undefined
+          }
+        />
+      )}
+
       {/* TAB 3: OFFER HANDLE */}
       {subTab === 'offer-handle' && (
         <div className="space-y-5">
@@ -2274,9 +2325,13 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
       {/* TAB 3B: CETAK LAPORAN PER TANGGAL */}
       {subTab === 'reports' && (
         <OperationalReportPrintView
+          key={reportDefaultModule || 'auto'}
           availableModules={availableReportModules}
+          defaultModule={reportDefaultModule}
           fuelLogs={state?.fuelLogs ?? []}
           carLogs={state?.carLogs ?? []}
+          carChecklists={state?.carChecklists ?? []}
+          vehicles={settings?.vehicles ?? []}
           offerHandles={state?.offerHandles ?? []}
           workOrders={state?.workOrders ?? []}
           operatorName={user?.name || 'Staf'}
@@ -2934,8 +2989,8 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
                 body: 'Pilih kendaraan maka KM terakhir, jenis BBM, dan harga/liter terisi otomatis. Masukkan ODO KM saat ini dan total rupiah agar jumlah liter otomatis dihitung. Tarik koordinat GPS dan unggah foto struk BBM langsung ke folder Google Drive.',
               },
               {
-                title: '3. Car Log (Keluar / Masuk Hotel)',
-                body: 'Nama pengguna dan departemen terisi otomatis dari akun yang login. Staf cukup memilih kendaraan, mengisi KM sekarang, memilih status OUT atau IN, lalu tekan Submit—jam & tanggal otomatis tercatat sesuai waktu submit.',
+                title: '3. Car Log & Car Checklist',
+                body: 'Car Log mencatat keluar/masuk hotel per KM secara otomatis. Pada tab Car Checklist, pilih Plat Number dari setup IT, isi Actual KM & Fuel Meter, lalu tekan tombol cepat Set Semua Good dan ubah hanya bagian Poor/Add sebelum ekspor CSV/Excel/PDF.',
               },
               {
                 title: '4. Offer Handle Internal FO + Pesan Suara',
@@ -2947,7 +3002,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
               },
               {
                 title: '6. History & Cetak Laporan per Tanggal',
-                body: 'Seluruh aktivitas BBM, Car Log, Offer Handle, hingga pengaturan terekam di History, dan laporan dapat dicetak berdasarkan rentang tanggal melalui tab Cetak Laporan.',
+                body: 'Seluruh aktivitas BBM, Car Log, Car Checklist, Offer Handle, hingga pengaturan terekam di History, dan laporan dapat dicetak berdasarkan rentang tanggal melalui tab Cetak Laporan.',
               },
             ].map((item) => (
               <div

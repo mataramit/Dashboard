@@ -22,37 +22,21 @@ import type {
   SignageTransitionType,
 } from '../types';
 
+import {
+  evaluateSignageEventSchedule,
+  isSignageEventCurrentlyActive,
+  type SignageEventScheduleStatus,
+} from '../utils/signageScheduleUtils';
+
 export function isEventScheduledNow(event: SignageEvent, nowMs = Date.now()): boolean {
-  if (!event.isActive || event.mediaItems.length === 0) return false;
-  if (event.startDate) {
-    const startMs = Date.parse(event.startDate);
-    if (!Number.isNaN(startMs) && nowMs < startMs) return false;
-  }
-  if (event.endDate) {
-    const rawEnd =
-      event.endDate.length === 10 ? `${event.endDate}T23:59:59` : event.endDate;
-    const endMs = Date.parse(rawEnd);
-    if (!Number.isNaN(endMs) && nowMs > endMs) return false;
-  }
-  return true;
+  return isSignageEventCurrentlyActive(event, nowMs);
 }
 
 export function getEventScheduleStatus(
   event: SignageEvent,
   nowMs = Date.now()
-): 'live' | 'scheduled' | 'expired' | 'paused' {
-  if (!event.isActive) return 'paused';
-  if (event.startDate) {
-    const startMs = Date.parse(event.startDate);
-    if (!Number.isNaN(startMs) && nowMs < startMs) return 'scheduled';
-  }
-  if (event.endDate) {
-    const rawEnd =
-      event.endDate.length === 10 ? `${event.endDate}T23:59:59` : event.endDate;
-    const endMs = Date.parse(rawEnd);
-    if (!Number.isNaN(endMs) && nowMs > endMs) return 'expired';
-  }
-  return event.mediaItems.length > 0 ? 'live' : 'paused';
+): SignageEventScheduleStatus {
+  return evaluateSignageEventSchedule(event, nowMs);
 }
 
 export interface ScreenInput {
@@ -72,6 +56,8 @@ export interface EventInput {
   transitionType: SignageTransitionType;
   startDate: string;
   endDate: string;
+  startTime: string;
+  endTime: string;
   isActive: boolean;
   mediaItems: SignageMediaItem[];
 }

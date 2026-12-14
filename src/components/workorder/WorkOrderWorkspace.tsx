@@ -464,7 +464,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
             </div>
             <div className="min-w-0">
               <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
-                Work Order Antar Departemen
+                WO Antar Departemen
               </h1>
               <p className="text-xs text-slate-300 truncate">
                 Pembuat Order: <strong className="text-white">{user?.name || 'Staf'}</strong>
@@ -480,7 +480,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
               type="button"
               onClick={() => void loadOrders()}
               disabled={loading}
-              aria-label="Muat ulang Work Order"
+              aria-label="Muat ulang WO"
               className="min-h-[40px] min-w-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-slate-200 hover:bg-[#193768] inline-flex items-center justify-center"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -489,7 +489,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
         </div>
 
         {/* Sub-Tabs */}
-        <div role="tablist" aria-label="Sub-menu Work Order" className="flex items-center gap-1.5">
+        <div role="tablist" aria-label="Sub-menu WO" className="flex items-center gap-1.5">
           <button
             type="button"
             role="tab"
@@ -502,7 +502,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
             }`}
           >
             <Wrench className="w-3.5 h-3.5" />
-            <span>Buat &amp; Daftar Work Order</span>
+            <span>Buat &amp; Daftar WO</span>
           </button>
 
           <button
@@ -1054,7 +1054,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
 
       {subTab === 'reports' && (
         <OperationalReportPrintView
-          availableModules={[{ key: 'work_order', label: 'Work Order' }]}
+          availableModules={[{ key: 'work_order', label: 'WO' }]}
           defaultModule="work_order"
           hideModuleSelector
           workOrders={workOrders}

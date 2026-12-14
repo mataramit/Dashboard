@@ -3,9 +3,13 @@ import { authFetch } from './authClient';
 export type OfferHandleStatus = 'pending' | 'in_progress' | 'done';
 export type WorkOrderStatus = 'pending' | 'in_progress' | 'done';
 export type CarLogDirection = 'IN' | 'OUT';
+export type FoCarChecklistValue = 'Good' | 'Poor' | 'Add';
+export type FoFuelMeterLevel = 'E' | '1/4' | '1/2' | '3/4' | 'F';
+export type FoCarCheckTimeSlot = 'Morning' | 'Afternoon' | 'Night';
 export type FoHistoryCategory =
   | 'fuel'
   | 'car_log'
+  | 'car_checklist'
   | 'offer_handle'
   | 'work_order'
   | 'settings';
@@ -143,6 +147,60 @@ export interface FoCarLog {
   submittedAt: string;
 }
 
+export interface FoCarChecklistItems {
+  bodyInside: FoCarChecklistValue;
+  bodyOutside: FoCarChecklistValue;
+  waterAccu: FoCarChecklistValue;
+  waterRadiator: FoCarChecklistValue;
+  waterWasherGlass: FoCarChecklistValue;
+  oilEngine: FoCarChecklistValue;
+  oilPowerSteering: FoCarChecklistValue;
+  oilBreak: FoCarChecklistValue;
+  tireWheel: FoCarChecklistValue;
+  tireSpareWheel: FoCarChecklistValue;
+  lampMain: FoCarChecklistValue;
+  lampSignLR: FoCarChecklistValue;
+  lampBreak: FoCarChecklistValue;
+  lampFog: FoCarChecklistValue;
+  accStnk: FoCarChecklistValue;
+  accKmReport: FoCarChecklistValue;
+  accTapeRadio: FoCarChecklistValue;
+  accAirFreshener: FoCarChecklistValue;
+  accTriangle: FoCarChecklistValue;
+  accUmbrella: FoCarChecklistValue;
+  accKanebo: FoCarChecklistValue;
+  accSapu: FoCarChecklistValue;
+  accTrash: FoCarChecklistValue;
+  toolHydrolicKey: FoCarChecklistValue;
+  toolKunciPas10: FoCarChecklistValue;
+  toolKunciPas12: FoCarChecklistValue;
+  toolBox: FoCarChecklistValue;
+  toolObeng: FoCarChecklistValue;
+}
+
+export interface FoCarChecklist {
+  id: string;
+  vehicleId: string;
+  plateNumber: string;
+  carType: string;
+  checkDate: string;
+  timeCheck: FoCarCheckTimeSlot;
+  lastServiceKm: number;
+  nextServiceKm: number;
+  actualKm: number;
+  replacement: string;
+  fuelMeter: FoFuelMeterLevel;
+  items: FoCarChecklistItems;
+  note?: string;
+  pictureDriveFileId?: string;
+  pictureDriveUrl?: string;
+  pictureFileName?: string;
+  inspectorKey: string;
+  inspectorName: string;
+  inspectorDepartment: string;
+  submittedAt: string;
+}
+
 export interface FoOfferAck {
   userKey: string;
   userName: string;
@@ -208,6 +266,7 @@ export interface FoStateResponse {
   settings: FoSettings;
   fuelLogs: FoFuelLog[];
   carLogs: FoCarLog[];
+  carChecklists?: FoCarChecklist[];
   offerHandles: FoOfferHandle[];
   workOrders?: FoWorkOrder[];
   history: FoHistoryEntry[];
@@ -462,6 +521,48 @@ export async function createCarLog(payload: {
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Gagal menyimpan Car Log.');
+  }
+  return data.state as FoStateResponse;
+}
+
+export async function createCarChecklist(payload: {
+  vehicleId: string;
+  checkDate?: string;
+  timeCheck?: FoCarCheckTimeSlot;
+  lastServiceKm?: number;
+  nextServiceKm?: number;
+  actualKm: number;
+  replacement?: string;
+  fuelMeter?: FoFuelMeterLevel;
+  items: FoCarChecklistItems;
+  note?: string;
+  pictureDriveFileId?: string;
+  pictureDriveUrl?: string;
+  pictureFileName?: string;
+}): Promise<{ state: FoStateResponse; checklist: FoCarChecklist }> {
+  const res = await authFetch('/api/fo/car-checklists', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyimpan Car Checklist.');
+  }
+  return {
+    state: data.state as FoStateResponse,
+    checklist: data.checklist as FoCarChecklist,
+  };
+}
+
+export async function deleteCarChecklist(id: string): Promise<FoStateResponse> {
+  const res = await authFetch(
+    `/api/fo/car-checklists/${encodeURIComponent(id)}`,
+    { method: 'DELETE' }
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menghapus Car Checklist.');
   }
   return data.state as FoStateResponse;
 }

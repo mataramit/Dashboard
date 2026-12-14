@@ -81,6 +81,8 @@ export interface SignageEvent {
   transitionType: SignageTransitionType;
   startDate: string;
   endDate: string;
+  startTime?: string;
+  endTime?: string;
   isActive: boolean;
   mediaItems: SignageMediaItem[];
   createdAt: string;

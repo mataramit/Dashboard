@@ -73,6 +73,7 @@ const DEFAULT_DEPARTMENTS = [
 const FO_SUB_PERMISSIONS: MenuPermissionKey[] = [
   'fo-fuel',
   'fo-car-log',
+  'fo-car-checklist',
   'fo-offer-handle',
   'fo-settings',
 ];
@@ -122,16 +123,6 @@ const MENU_OPTIONS: Array<{
   desc: string;
 }> = [
   {
-    key: 'signage',
-    label: 'Signage',
-    desc: 'Kelola layar TV & promo media',
-  },
-  {
-    key: 'dashboard-tv',
-    label: 'TV',
-    desc: 'Kelola armada Google TV',
-  },
-  {
     key: 'fo-fuel',
     label: 'FO · BBM',
     desc: 'Isi bahan bakar & struk Drive',
@@ -140,6 +131,11 @@ const MENU_OPTIONS: Array<{
     key: 'fo-car-log',
     label: 'FO · Car Log',
     desc: 'Keluar/masuk kendaraan hotel',
+  },
+  {
+    key: 'fo-car-checklist',
+    label: 'FO · Car Checklist',
+    desc: 'Inspeksi harian & kondisi mobil operasional',
   },
   {
     key: 'fo-offer-handle',
@@ -153,8 +149,8 @@ const MENU_OPTIONS: Array<{
   },
   {
     key: 'workorder',
-    label: 'Work Order',
-    desc: 'Buat & update order antar departemen',
+    label: 'WO',
+    desc: 'Buat & update WO antar departemen',
   },
   {
     key: 'meal',
@@ -183,22 +179,42 @@ const MENU_OPTIONS: Array<{
   },
   {
     key: 'sales-call',
-    label: 'Sales Call · Kunjungan',
+    label: 'Sales · Sales Call',
     desc: 'Input kunjungan, foto geotag watermark & riwayat sendiri',
   },
   {
     key: 'sales-admin',
-    label: 'Sales Call · Admin',
-    desc: 'Lihat semua kunjungan sales, notifikasi, hapus & ekspor laporan',
+    label: 'Sales · Admin',
+    desc: 'Lihat semua kunjungan Sales Call, notifikasi, hapus & ekspor laporan',
+  },
+  {
+    key: 'signage',
+    label: 'IT · Signage',
+    desc: 'Kelola layar TV & promo media',
+  },
+  {
+    key: 'dashboard-tv',
+    label: 'IT · TV',
+    desc: 'Kelola armada Google TV',
+  },
+  {
+    key: 'it-speedtest',
+    label: 'IT · Speedtest',
+    desc: 'Uji Ping, Download & Upload server pilihan',
+  },
+  {
+    key: 'it-wifi',
+    label: 'IT · WiFi Signal',
+    desc: 'Scan kekuatan sinyal dBm & channel WiFi',
   },
   {
     key: 'remote',
-    label: 'Remote',
+    label: 'IT · Remote',
     desc: 'Akses remote layar & transfer file',
   },
   {
     key: 'users',
-    label: 'Pengguna',
+    label: 'IT · Pengguna',
     desc: 'Kelola akun, dept & hak akses',
   },
 ];

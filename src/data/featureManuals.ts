@@ -1,13 +1,16 @@
 import {
   Briefcase,
   ClipboardList,
+  Gauge,
   Languages,
   Monitor,
   ScreenShare,
+  ServerCog,
   ShieldCheck,
   Tv,
   Users,
   Utensils,
+  Wifi,
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
@@ -15,6 +18,9 @@ import type { SupportedLocale } from '../types/fleet';
 
 export type ManualFeatureKey =
   | 'dashboard'
+  | 'it'
+  | 'it-speedtest'
+  | 'it-wifi'
   | 'signage'
   | 'dashboard-tv'
   | 'fo'
@@ -57,43 +63,131 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
           'Pilih Bahasa 1 dan Bahasa 2, lalu ketuk Mulai Bicara. Setelah berhenti berbicara 2 detik, hasil terjemahan langsung dibacakan dan mikrofon otomatis berganti mendengarkan lawan bicara.',
       },
       {
-        heading: '3. Host Berbagi Layar & Agent Kendali OS',
+        heading: '3. Converter File ke PDF Offline',
         detail:
-          'Setiap perangkat di Dashboard mendapat 9-digit ID Perangkat & sandi. Agar tim IT bisa menggerakkan mouse dan mengetik langsung di sistem Windows/Mac/Linux perangkat ini, jalankan Agent Kendali OS (.bat / .mjs) yang bisa diunduh langsung pada kartu Host di bawah.',
+          'Gunakan menu File ke PDF untuk menggabungkan gambar, Excel/CSV, atau DOCX menjadi 1 dokumen PDF langsung di perangkat.',
+      },
+      {
+        heading: '4. Host Remote PC',
+        detail:
+          'Buka tab Remote PC untuk melihat 9-digit ID Perangkat dan kata sandi sementara, atau mengunduh Agent Kendali OS agar PC bisa dikendalikan oleh tim IT.',
       },
     ],
     notes: [
+      'Menu Speedtest dan WiFi Signal kini berada di dalam menu IT dengan izin akses terpisah.',
       'Untuk memasang ke layar utama HP, gunakan tombol Pasang / Install App atau menu bagikan pada browser.',
+    ],
+  },
+  it: {
+    key: 'it',
+    title: 'Manual Menu IT',
+    subtitle: 'Pusat perangkat kerja IT: Signage, Google TV, Speedtest, WiFi Signal, Remote PC, dan Pengguna.',
+    icon: ServerCog,
+    steps: [
+      {
+        heading: '1. Hak Akses Khusus per Sub-Menu IT',
+        detail:
+          'Setiap sub-menu di dalam IT (Signage, TV, Speedtest, WiFi Signal, Remote PC, dan Pengguna) memiliki izin masing-masing yang dapat diatur di menu Pengguna.',
+      },
+      {
+        heading: '2. Signage & Manajemen Google TV',
+        detail:
+          'Kelola layar Digital Signage lobi/restoran beserta jadwal event dan pantau atau reset unit Google TV kamar secara terpusat.',
+      },
+      {
+        heading: '3. Diagnostik Jaringan (Speedtest & WiFi Signal)',
+        detail:
+          'Uji kecepatan internet menuju Singapore atau server terdekat melalui Speedtest, serta ukur RSSI dBm dan kepadatan channel Wi-Fi melalui WiFi Signal.',
+      },
+      {
+        heading: '4. Kendali Jarak Jauh & Manajemen Akun',
+        detail:
+          'Gunakan Remote PC untuk membantu staf kantor dari jarak jauh dan Pengguna untuk mengatur departemen serta izin akses menu.',
+      },
+    ],
+  },
+  'it-speedtest': {
+    key: 'it-speedtest',
+    title: 'Manual Speedtest (Menu IT)',
+    subtitle: 'Uji kecepatan Ping, Jitter, Download, dan Upload secara real-time tanpa menyimpan riwayat.',
+    icon: Gauge,
+    steps: [
+      {
+        heading: '1. Server Default & Rekomendasi Singapore',
+        detail:
+          'Saat dibuka, sistem otomatis mencari server terdekat dengan latensi terendah. Server Singapore ditandai sebagai Rekomendasi untuk benchmark koneksi internasional hotel.',
+      },
+      {
+        heading: '2. Pilih Server Manual Jika Diperlukan',
+        detail:
+          'Ketuk tombol ganti server untuk memilih endpoint pengujian lain sesuai kebutuhan pengecekan ISP atau rute trafik.',
+      },
+      {
+        heading: '3. Mulai Pengujian Langsung',
+        detail:
+          'Tekan Mulai Test untuk menjalankan pengukuran Ping, Jitter, Download, dan Upload secara berurutan dengan jarum meteran langsung.',
+      },
+    ],
+    notes: [
+      'Sesuai kebutuhan operasional, hasil Speedtest hanya tampil di layar saat pengukuran dan tidak disimpan ke database maupun riwayat.',
+    ],
+  },
+  'it-wifi': {
+    key: 'it-wifi',
+    title: 'Manual WiFi Signal Analyzer',
+    subtitle: 'Pengukuran sinyal dan kestabilan koneksi otomatis di browser tanpa install file tambahan.',
+    icon: Wifi,
+    steps: [
+      {
+        heading: '1. Otomatis Aktif Saat Dibuka',
+        detail:
+          'Begitu menu WiFi Signal dibuka, sistem langsung mengukur estimasi kekuatan sinyal (dBm eq.), Ping (RTT), Jitter, Downlink, dan kestabilan koneksi secara real-time tanpa perlu install aplikasi atau agen apa pun.',
+      },
+      {
+        heading: '2. Tab Meter & Grafik Real-Time',
+        detail:
+          'Pantau jarum meteran, nilai Max / Min / Rata-rata, tombol Clear reset statistik, serta grafik kestabilan sinyal dari waktu ke waktu sambil berjalan mengecek area kamar atau lobi.',
+      },
+      {
+        heading: '3. Tab Kualitas & Detail Link',
+        detail:
+          'Menampilkan indikator kepadatan jaringan dari jitter dan packet drop secara otomatis beserta rincian koneksi IP, server POP, dan panduan standar kekuatan dBm.',
+      },
+    ],
+    notes: [
+      'Langsung bekerja otomatis di semua browser HP dan laptop tanpa instalasi.',
     ],
   },
   signage: {
     key: 'signage',
     title: 'Manual Digital Signage',
-    subtitle: 'Kelola layar TV lobi/restoran beserta jadwal slide foto dan video promo live.',
+    subtitle: 'Kelola layar TV lobi/restoran beserta jadwal tanggal, jam tayang harian, dan slide foto/video live.',
     icon: Tv,
     steps: [
       {
-        heading: '1. Daftarkan Screen TV',
+        heading: '1. Daftarkan Screen & Salin Link TV (/tv/...)',
         detail:
-          'Pada tab Screen & Link TV, klik Tambah Screen lalu isi Nama Properti, Lokasi, Nama Screen, orientasi (Landscape/Portrait), dan mode skala gambar.',
+          'Pada tab Screen & Link TV, klik Tambah Screen lalu atur Lokasi, Nama Screen, orientasi, dan mode skala. Salin Link TV untuk dibuka di browser Smart TV tanpa login, atau pakai Pratinjau TV.',
       },
       {
-        heading: '2. Salin Link TV (/tv/...)',
+        heading: '2. Buat Event & Upload Foto/Video ke Drive',
         detail:
-          'Salin tautan khusus setiap screen dan buka di browser Google TV / Smart TV hotel tanpa perlu login, atau tekan Pratinjau TV untuk menguji langsung.',
+          'Di tab Event & Promo, unggah foto (JPG, PNG, WEBP, GIF), video (MP4 H.264 / MOV / WEBM), atau kombinasi keduanya. Slide berputar otomatis dan mengulang dari awal tanpa henti (loop).',
       },
       {
-        heading: '3. Buat Event / Promo & Upload Media',
+        heading: '3. Jadwal Tanggal & Jam Tayang Harian (WITA)',
         detail:
-          'Buka tab Event & Promo lalu klik Buat Event / Promo. Unggah foto (JPG, PNG, WEBP, GIF) atau video (MP4, WEBM, MOV maks. 150 MB), atur durasi foto, transisi, dan tanggal tayang.',
+          'Isi Tgl Mulai/Selesai dan Jam Mulai/Selesai (opsional). Contoh: Event A tgl 1–10 jam 08:00–14:00, lalu Event B tgl 5–10 jam 14:00–22:00 di TV yang sama; pada pukul 14:00 tampilan otomatis berganti ke Event B.',
       },
       {
-        heading: '4. Pilih Screen Tujuan & Tayangkan Live',
+        heading: '4. Jam Bertemu / Overlap Slide Bergantian',
         detail:
-          'Centang screen yang menampilkan promo lalu klik Simpan & Tayangkan Live. Layar TV yang terhubung langsung memperbarui tampilan secara real-time.',
+          'Jika dua event punya jam yang bertemu (contoh: Event A 08:00–16:00 dan Event B 14:00–23:59 pada TV yang sama), maka selama pukul 14:00–16:00 slide Event A dan Event B otomatis tampil bergantian.',
       },
     ],
     notes: [
+      'Kosongkan kolom tanggal atau jam jika event ingin tayang terus 24 jam tanpa batas.',
+      'Untuk video di browser Smart TV, disarankan format MP4 codec H.264 agar tidak layar hitam.',
       'Di preview development (ais-dev), gunakan tombol Pratinjau TV karena membuka tab /tv terpisah dibatasi proxy preview.',
     ],
   },
@@ -128,13 +222,13 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
   fo: {
     key: 'fo',
     title: 'Manual Menu FO',
-    subtitle: 'Isi Bahan Bakar (GPS + Struk Google Drive), Car Log, Offer Handle tim FO, Cetak Laporan, Pengaturan & Spreadsheet.',
+    subtitle: 'Isi Bahan Bakar, Car Log, Car Checklist (28 Item), Offer Handle tim FO, Cetak Laporan & Spreadsheet.',
     icon: ClipboardList,
     steps: [
       {
-        heading: '1. Atur Kendaraan, BBM & Spreadsheet FO (Pengaturan)',
+        heading: '1. Atur Kendaraan, Plat & Spreadsheet FO (Pengaturan)',
         detail:
-          'Buka Pengaturan di menu FO untuk mendaftarkan jenis & harga BBM, kendaraan beserta KM awal, master data, Gateway WhatsApp, serta URL Google Apps Script Spreadsheet FO agar seluruh data FO otomatis tersimpan di Google Spreadsheet terpisah.',
+          'Buka Pengaturan di menu FO untuk mendaftarkan jenis & harga BBM, kendaraan beserta Plat Number & KM awal, master data, Gateway WhatsApp, serta URL Google Apps Script Spreadsheet FO agar seluruh data FO termasuk Car Checklist tersimpan di Google Spreadsheet terpisah.',
       },
       {
         heading: '2. Isi Bahan Bakar + GPS & Struk Google Drive',
@@ -142,32 +236,32 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
           'Pilih kendaraan maka KM terakhir, jenis BBM, dan harga/liter terisi otomatis. Masukkan ODO saat ini & nominal beli agar liter terhitung otomatis, tarik koordinat GPS, lalu unggah foto struk ke Google Drive.',
       },
       {
-        heading: '3. Car Log & Offer Handle Tim FO',
+        heading: '3. Car Log & Car Checklist',
         detail:
-          'Di Car Log, nama dan departemen staf terisi otomatis sesuai akun login—cukup pilih kendaraan, masukkan KM sekarang, dan status OUT/IN. Di Offer Handle, tim FO dapat mencatat permintaan tamu (suara/teks), klik Acknowledge (reset 02:00 WITA), lalu update Proses hingga Done bersama tim FO.',
+          'Car Log mencatat status OUT/IN dan KM otomatis. Pada tab Car Checklist, pilih Plat Number dari setup IT (Car Type, Last/Next Service otomatis terisi), pilih Time Check & Fuel Meter, lalu tekan Set Semua Good dan cukup ubah item yang Poor atau Add sebelum menyimpan.',
       },
       {
-        heading: '4. Cetak Laporan Periode & History FO',
+        heading: '4. Offer Handle, Form Resmi Car Checklist & History FO',
         detail:
-          'Buka tab Cetak Laporan di menu FO untuk memfilter BBM, Car Log, atau Offer Handle dari tanggal sekian ke tanggal sekian lalu mencetaknya. Seluruh aktivitas juga terekam di tab History dan tersinkron ke Spreadsheet FO.',
+          'Tim FO mengelola Offer Handle (reset Acknowledge 02:00 WITA). Pada Cetak Laporan Car Checklist tersedia formulir resmi M/A/N lengkap dengan diagram Walk Around Check mobil untuk PDF & Print, serta ekspor CSV/Excel 40 kolom + Rekap Tanggal per Plat.',
       },
     ],
   },
   workorder: {
     key: 'workorder',
-    title: 'Manual Work Order',
+    title: 'Manual WO (Work Order)',
     subtitle: 'Permintaan kerja antar departemen dengan kirim WhatsApp ke Admin Dept & cetak laporan periode.',
     icon: Wrench,
     steps: [
       {
-        heading: '1. Buat Work Order & Pilih Departemen Tujuan',
+        heading: '1. Buat WO & Pilih Departemen Tujuan',
         detail:
           'Pilih departemen tujuan, kategori, prioritas, serta kamar/area opsional, lalu ketik atau rekam suara detail pekerjaan. Identitas pembuat order terisi otomatis dari akun login.',
       },
       {
         heading: '2. Kirim WhatsApp ke Admin Departemen',
         detail:
-          'Saat Work Order dikirim, pembuat order mendapat tombol WhatsApp 1-klik ke Admin Departemen terkait (atau dikirim otomatis oleh server jika Gateway WA aktif di Pengaturan FO).',
+          'Saat WO dikirim, pembuat order mendapat tombol WhatsApp 1-klik ke Admin Departemen terkait (atau dikirim otomatis oleh server jika Gateway WA aktif di Pengaturan FO).',
       },
       {
         heading: '3. Update Status Khusus Departemen Terkait',
@@ -175,9 +269,9 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
           'Hanya staf atau Admin Departemen dari departemen tujuan yang bisa mengubah status Pending, Diproses, hingga Selesai beserta catatan penyelesaian.',
       },
       {
-        heading: '4. Cetak Laporan Work Order per Tanggal',
+        heading: '4. Cetak Laporan WO per Tanggal',
         detail:
-          'Buka sub-tab Cetak Laporan untuk memilih rentang tanggal awal dan akhir lalu mencetak rekap Work Order.',
+          'Buka sub-tab Cetak Laporan untuk memilih rentang tanggal awal dan akhir lalu mencetak rekap WO.',
       },
     ],
   },
@@ -279,14 +373,14 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
   },
   sales: {
     key: 'sales',
-    title: 'Manual Sales Call (Kunjungan & Foto Geotag)',
-    subtitle: 'Catat kunjungan sales dengan nama user otomatis, lokasi sales call, serta foto kamera ber-watermark GPS, nama lokasi & jam WITA.',
+    title: 'Manual Sales · Sales Call (Kunjungan & Foto Geotag)',
+    subtitle: 'Akses sub-menu Sales Call di dalam menu Sales untuk mencatat kunjungan, lokasi, serta foto kamera ber-watermark GPS & jam WITA.',
     icon: Briefcase,
     steps: [
       {
-        heading: '1. Nama Sales Otomatis & Lokasi Sales Call',
+        heading: '1. Buka Menu Sales > Sales Call',
         detail:
-          'Buka menu Sales Call setelah login. Kolom Nama Sales otomatis terisi sesuai nama akun yang sedang login dan tidak dapat dipalsukan. Isi Lokasi Sales Call (misalnya nama instansi, kantor, atau perusahaan) serta PIC dan catatan kunjungan bila perlu.',
+          'Buka menu Sales lalu pilih sub-menu Sales Call setelah login. Kolom Nama Sales otomatis terisi sesuai nama akun yang sedang login dan tidak dapat dipalsukan. Isi Lokasi Sales Call (misalnya nama instansi, kantor, atau perusahaan) serta PIC dan catatan kunjungan bila perlu.',
       },
       {
         heading: '2. Ambil Koordinat GPS & Nama Area',
@@ -356,38 +450,129 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
           'Pick Language 1 and Language 2, then tap Start Speaking. After a 2-second silence pause, the reply is translated, spoken aloud, and listening switches automatically.',
       },
       {
-        heading: '3. Screen Share Host & OS Control Agent',
+        heading: '3. Offline File to PDF Converter',
         detail:
-          'Every device opening Dashboard receives a 9-digit Device ID and passcode. To allow IT technicians to move the OS cursor and type into any desktop app, run the downloaded OS Control Agent (.bat / .mjs) from the host card below.',
+          'Use File to PDF to merge images, Excel/CSV, or DOCX into one PDF directly inside your browser.',
       },
+      {
+        heading: '4. Remote PC Host Card',
+        detail:
+          'Open the Remote PC tab to view your 9-digit Device ID and temporary passcode or download the OS Control Agent for IT support.',
+      },
+    ],
+    notes: [
+      'Speedtest and WiFi Signal live inside the IT menu with separate per-tool access permissions.',
+    ],
+  },
+  it: {
+    key: 'it',
+    title: 'IT Menu Manual',
+    subtitle: 'Centralized IT tools: Signage, Google TV, Speedtest, WiFi Signal, Remote PC, and User permissions.',
+    icon: ServerCog,
+    steps: [
+      {
+        heading: '1. Granular Per-Tool Permissions',
+        detail:
+          'Each sub-menu inside IT (Signage, TV, Speedtest, WiFi Signal, Remote PC, and Users) can be granted individually in the Users menu.',
+      },
+      {
+        heading: '2. Signage & Google TV Fleet',
+        detail:
+          'Manage lobby/restaurant Digital Signage slides and schedules or inspect and reset guest room Google TVs.',
+      },
+      {
+        heading: '3. Network Diagnostics (Speedtest & WiFi Signal)',
+        detail:
+          'Benchmark internet throughput toward Singapore or the nearest server with Speedtest, and inspect RSSI dBm and channel congestion with WiFi Signal.',
+      },
+      {
+        heading: '4. Remote Support & Account Control',
+        detail:
+          'Assist staff devices through Remote PC and manage departmental user roles in Users.',
+      },
+    ],
+  },
+  'it-speedtest': {
+    key: 'it-speedtest',
+    title: 'Speedtest Manual (IT Menu)',
+    subtitle: 'Measure live Ping, Jitter, Download, and Upload speeds without saving history.',
+    icon: Gauge,
+    steps: [
+      {
+        heading: '1. Nearest Default & Singapore Recommended',
+        detail:
+          'On open, the test automatically picks the lowest-latency nearby server while marking Singapore as Recommended for international route checks.',
+      },
+      {
+        heading: '2. Switch Servers Manually',
+        detail:
+          'Pick any listed server anytime to compare ISP routes or target endpoints.',
+      },
+      {
+        heading: '3. Run Live Throughput Test',
+        detail:
+          'Tap Start Test to run real-time Ping, Jitter, Download, and Upload measurements on the live gauge.',
+      },
+    ],
+    notes: [
+      'Results are shown live only and are never saved to any database or history list.',
+    ],
+  },
+  'it-wifi': {
+    key: 'it-wifi',
+    title: 'WiFi Signal Analyzer Manual',
+    subtitle: 'Automatic browser signal & stability meter with zero installation.',
+    icon: Wifi,
+    steps: [
+      {
+        heading: '1. Automatic Live Measurement',
+        detail:
+          'As soon as WiFi Signal opens, the analyzer immediately measures estimated signal strength (dBm eq.), RTT latency, jitter, downlink speed, and link stability in real time without installing any agent.',
+      },
+      {
+        heading: '2. Meter & Real-Time Graph Tabs',
+        detail:
+          'Track the analog gauge, Max/Min/Average readouts, Clear reset control, and live stability history graph while walking through hotel rooms or lobbies.',
+      },
+      {
+        heading: '3. Quality & Detail Tabs',
+        detail:
+          'Displays automatic link congestion analysis via jitter and packet drops along with full connection telemetry and dBm threshold guidelines.',
+      },
+    ],
+    notes: [
+      'Works automatically on phones and laptops without installing any extra files.',
     ],
   },
   signage: {
     key: 'signage',
     title: 'Digital Signage Manual',
-    subtitle: 'Manage lobby/restaurant TV screens and live photo/video promo playlists.',
+    subtitle: 'Manage lobby/restaurant TV screens, date/hour schedules, and looping photo/video playlists.',
     icon: Tv,
     steps: [
       {
-        heading: '1. Register TV Screens',
+        heading: '1. Register TV Screens & Links (/tv/...)',
         detail:
-          'In Screens & TV Links, click Add Screen and configure Property, Location, Screen Name, orientation, and media fit mode.',
+          'In Screens & TV Links, add each display with Location, Screen Name, orientation, and fit mode. Copy its login-free /tv/ URL to open on any Smart TV browser.',
       },
       {
-        heading: '2. Copy Direct TV Links (/tv/...)',
+        heading: '2. Upload Mixed Photo & Video Slides',
         detail:
-          'Copy each screen URL to open login-free on any Smart TV browser, or click Preview TV to test locally.',
+          'In Events & Promos, upload photos, videos (MP4 H.264 recommended), or mixed slides to Google Drive. Active slides loop continuously from end back to start.',
       },
       {
-        heading: '3. Create Events & Upload Media',
+        heading: '3. Date & Daily Time-of-Day Scheduling (WITA)',
         detail:
-          'Switch to Events & Promos, click Create Event / Promo, upload images or videos (up to 150 MB), and adjust duration, transition, and schedule dates.',
+          'Set optional Start/End Dates and Start/End Times. For example, Event A on days 1–10 at 08:00–14:00 and Event B on days 5–10 at 14:00–22:00 switch automatically at 14:00.',
       },
       {
-        heading: '4. Assign Screens & Go Live',
+        heading: '4. Overlapping Windows Alternate Slides',
         detail:
-          'Check target screens and click Save & Go Live. Connected displays update automatically in real time.',
+          'If two active events overlap (e.g., Event A 08:00–16:00 and Event B 14:00–23:59 on the same TV), their slides automatically alternate from 14:00 to 16:00.',
       },
+    ],
+    notes: [
+      'Leave dates or hours empty to keep an event active 24/7 with no expiration.',
     ],
   },
   'dashboard-tv': {
@@ -421,13 +606,13 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
   fo: {
     key: 'fo',
     title: 'FO Operations Manual',
-    subtitle: 'Fuel refills (GPS + Drive receipt), Car Log, FO-team Offer Handle, Printable Reports & Spreadsheet Sync.',
+    subtitle: 'Fuel refills, Car Log, 28-item Car Checklist, FO-team Offer Handle, Printable Reports & Spreadsheet Sync.',
     icon: ClipboardList,
     steps: [
       {
-        heading: '1. Configure Vehicles, Fuel Prices & FO Spreadsheet',
+        heading: '1. Configure Vehicles, Plate Numbers & FO Spreadsheet',
         detail:
-          'Open FO Settings first to configure fuel types and IDR/liter prices, fleet vehicles with initial odometer KM, master lists, WhatsApp Gateway, and a dedicated FO Google Apps Script Web App URL for separate Spreadsheet storage.',
+          'Open FO Settings first to configure fuel types, fleet vehicles with Plat Numbers and initial odometer KM, master lists, WhatsApp Gateway, and a dedicated FO Google Apps Script Web App URL.',
       },
       {
         heading: '2. Fuel Refill with Geotagging & Google Drive',
@@ -435,25 +620,25 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
           'Select a vehicle to auto-load last KM, fuel type, and price/liter. Enter current odometer and total IDR amount for automatic liter calculation, capture GPS location, and upload the receipt photo to Google Drive.',
       },
       {
-        heading: '3. Car Log & FO-Team Offer Handle',
+        heading: '3. Car Log & Fast 28-Item Car Checklist',
         detail:
-          'Car Log auto-fills your name and department—just pick the vehicle, enter current KM, and choose OUT or IN. Offer Handle lets FO staff record guest requests (voice or text), Acknowledge daily after 02:00 AM WITA, and advance status together to Done.',
+          'Car Log records OUT/IN movements automatically. In Car Checklist, select any IT-configured Plat Number (auto-filling Car Type & service KM), pick Time Check & Fuel Meter, tap Set All Good, and only toggle Poor or Add items before saving.',
       },
       {
-        heading: '4. Printable Date-Range Reports & Audit History',
+        heading: '4. Offer Handle, Official Car Checklist Form & Reports',
         detail:
-          'Open Print Report inside FO to filter Fuel, Car Log, or Offer Handle by start/end date and print cleanly. Every action is logged in History and synced to the FO Spreadsheet.',
+          'Manage FO Offer Handles (daily 02:00 AM WITA Acknowledge reset) and export Car Checklist reports as the official M/A/N form with the Walk Around Check car diagram via PDF & Print, or 40-column Excel/CSV/Google Sheet.',
       },
     ],
   },
   workorder: {
     key: 'workorder',
-    title: 'Work Order Manual',
+    title: 'WO (Work Order) Manual',
     subtitle: 'Cross-department work orders with creator WhatsApp alerts and department-locked status updates.',
     icon: Wrench,
     steps: [
       {
-        heading: '1. Create Work Order & Pick Target Department',
+        heading: '1. Create WO & Pick Target Department',
         detail:
           'Select the target department, category, priority, optional room/area, and enter or voice-record the work detail. Your creator name, department, and WhatsApp number are attached automatically.',
       },
@@ -468,9 +653,9 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
           'Only staff or admins belonging to the target department can advance status from Pending to In Progress and Done with optional completion notes.',
       },
       {
-        heading: '4. Print Date-Range Work Order Reports',
+        heading: '4. Print Date-Range WO Reports',
         detail:
-          'Switch to the Print Report sub-tab to pick a start and end date and print the Work Order summary.',
+          'Switch to the Print Report sub-tab to pick a start and end date and print the WO summary.',
       },
     ],
   },
@@ -567,14 +752,14 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
   },
   sales: {
     key: 'sales',
-    title: 'Sales Call Manual (Field Visit & Geotagged Photo)',
-    subtitle: 'Log sales calls with auto-filled user name, client location input, and camera photos watermarked with GPS, place name & WITA timestamp.',
+    title: 'Sales · Sales Call Manual (Field Visit & Geotagged Photo)',
+    subtitle: 'Open Sales Call inside the Sales menu to log visits with auto-filled user name, client location, and watermarked camera photos.',
     icon: Briefcase,
     steps: [
       {
-        heading: '1. Auto-Filled Sales Rep & Visit Location',
+        heading: '1. Open Menu Sales > Sales Call',
         detail:
-          'Open Sales Call while signed in. Your Sales Name fills automatically from your logged-in profile. Enter the Sales Call Location (company, office, or client site) plus optional PIC contact and notes.',
+          'Open the Sales menu and select the Sales Call sub-menu while signed in. Your Sales Name fills automatically from your logged-in profile. Enter the Sales Call Location (company, office, or client site) plus optional PIC contact and notes.',
       },
       {
         heading: '2. Capture GPS Geotag & Resolved Area Name',

@@ -128,7 +128,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     : `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu Meal & Kantin)`;
 
   const subtitle = isFo
-    ? 'Gunakan 1 file Google Spreadsheet khusus FO (sheet FuelLogs, CarLogs, OfferHandles, WorkOrders, FoHistory, dan FoSettings) agar kapasitas penyimpanan tidak bercampur dengan Menu Meal atau MOD.'
+    ? 'Gunakan 1 file Google Spreadsheet khusus FO (sheet FuelLogs, CarLogs, CarChecklists, OfferHandles, WorkOrders, FoHistory, dan FoSettings) agar kapasitas penyimpanan tidak bercampur dengan Menu Meal atau MOD.'
     : isMod
     ? 'Gunakan 1 file Google Spreadsheet terpisah khusus MOD Report (sheet ModSubmissions, ModTargets, ModHistory, dan ModMeta) agar laporan harian Manager on Duty tersimpan rapi tanpa memenuhi Spreadsheet lain.'
     : isDashboard

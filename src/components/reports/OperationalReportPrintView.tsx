@@ -4,17 +4,29 @@ import {
   getWitaDateString,
   getWitaMonthStartDateString,
   isWithinWitaDateRange,
+  type FoCarChecklist,
   type FoCarLog,
   type FoFuelLog,
   type FoOfferHandle,
+  type FoVehicle,
   type FoWorkOrder,
 } from '../../services/foClient';
 import type { ReportExportPayload } from '../../utils/reportExporter';
+import {
+  ALL_CAR_CHECKLIST_COLUMNS,
+  buildPlateDateMatrix,
+  carChecklistToCsvRow40,
+} from '../fo/FoCarChecklistPanel';
+import {
+  buildCarChecklistOfficialPdf,
+  CarChecklistSheetReport,
+} from '../fo/CarChecklistSheetReport';
 import { ReportExportActions } from './ReportExportActions';
 
 export type ReportModuleKey =
   | 'fuel'
   | 'car_log'
+  | 'car_checklist'
   | 'offer_handle'
   | 'work_order';
 
@@ -28,6 +40,8 @@ interface OperationalReportPrintViewProps {
   defaultModule?: ReportModuleKey;
   fuelLogs?: FoFuelLog[];
   carLogs?: FoCarLog[];
+  carChecklists?: FoCarChecklist[];
+  vehicles?: FoVehicle[];
   offerHandles?: FoOfferHandle[];
   workOrders?: FoWorkOrder[];
   operatorName?: string;
@@ -78,6 +92,8 @@ export const OperationalReportPrintView: React.FC<
   defaultModule,
   fuelLogs = [],
   carLogs = [],
+  carChecklists = [],
+  vehicles = [],
   offerHandles = [],
   workOrders = [],
   operatorName = 'Staf',
@@ -155,6 +171,28 @@ export const OperationalReportPrintView: React.FC<
         );
       }),
     [carLogs, normalizedRange.end, normalizedRange.start, queryLower]
+  );
+
+  const filteredCarChecklists = useMemo(
+    () =>
+      carChecklists.filter((item) => {
+        const d = item.checkDate || getWitaDateString(item.submittedAt);
+        if (normalizedRange.start && d < normalizedRange.start) return false;
+        if (normalizedRange.end && d > normalizedRange.end) return false;
+        if (!queryLower) return true;
+        return (
+          item.plateNumber.toLowerCase().includes(queryLower) ||
+          item.carType.toLowerCase().includes(queryLower) ||
+          item.inspectorName.toLowerCase().includes(queryLower) ||
+          (item.note || '').toLowerCase().includes(queryLower)
+        );
+      }),
+    [carChecklists, normalizedRange.end, normalizedRange.start, queryLower]
+  );
+
+  const checklistPlateMatrix = useMemo(
+    () => buildPlateDateMatrix(filteredCarChecklists, vehicles),
+    [filteredCarChecklists, vehicles]
   );
 
   const filteredOffers = useMemo(
@@ -251,6 +289,20 @@ export const OperationalReportPrintView: React.FC<
         { label: 'Masuk Hotel (IN)', value: `${inCount}` },
       ];
     }
+    if (activeModule === 'car_checklist') {
+      let poorTotal = 0;
+      let addTotal = 0;
+      for (const row of filteredCarChecklists) {
+        const vals = Object.values(row.items);
+        poorTotal += vals.filter((v) => v === 'Poor').length;
+        addTotal += vals.filter((v) => v === 'Add').length;
+      }
+      return [
+        { label: 'Total Checklist', value: `${filteredCarChecklists.length}x` },
+        { label: 'Temuan Poor', value: `${poorTotal}` },
+        { label: 'Perlu Add', value: `${addTotal}` },
+      ];
+    }
     const list =
       activeModule === 'offer_handle' ? filteredOffers : filteredWorkOrders;
     const pending = list.filter((i) => i.status === 'pending').length;
@@ -263,6 +315,7 @@ export const OperationalReportPrintView: React.FC<
     ];
   }, [
     activeModule,
+    filteredCarChecklists,
     filteredCarLogs,
     filteredFuel,
     filteredOffers,
@@ -356,6 +409,48 @@ export const OperationalReportPrintView: React.FC<
       };
     }
 
+    if (activeModule === 'car_checklist') {
+      const maxDates = Math.max(
+        1,
+        ...checklistPlateMatrix.columns.map((col) => col.length)
+      );
+      const matrixRows: Array<Array<string | number>> = [];
+      for (let i = 0; i < maxDates; i++) {
+        matrixRows.push(
+          checklistPlateMatrix.plates.map(
+            (_, colIdx) => checklistPlateMatrix.columns[colIdx]?.[i] ?? ''
+          )
+        );
+      }
+
+      return {
+        title: `Laporan ${activeLabel}`,
+        subtitle: `Aston Inn Mataram (${rangeText})`,
+        fileBaseName: `CAR_CHECKLIST_${normalizedRange.start}_to_${normalizedRange.end}`,
+        metaLines,
+        summaryMetrics: summaryCards,
+        pdfOrientation: 'portrait',
+        buildCustomPdf: (doc) =>
+          buildCarChecklistOfficialPdf(doc, filteredCarChecklists),
+        sheets: [
+          {
+            name: 'Car Checklist',
+            columns: ALL_CAR_CHECKLIST_COLUMNS,
+            rows: filteredCarChecklists.map((row) => carChecklistToCsvRow40(row)),
+          },
+          ...(checklistPlateMatrix.plates.length > 0
+            ? [
+                {
+                  name: 'Rekap Tanggal per Plat',
+                  columns: checklistPlateMatrix.plates,
+                  rows: matrixRows,
+                },
+              ]
+            : []),
+        ],
+      };
+    }
+
     if (activeModule === 'offer_handle') {
       return {
         title: `Laporan ${activeLabel}`,
@@ -396,12 +491,12 @@ export const OperationalReportPrintView: React.FC<
     return {
       title: `Laporan ${activeLabel}`,
       subtitle: `Aston Inn Mataram (${rangeText})`,
-      fileBaseName: `Laporan_Work_Order_${normalizedRange.start}_to_${normalizedRange.end}`,
+      fileBaseName: `Laporan_WO_${normalizedRange.start}_to_${normalizedRange.end}`,
       metaLines,
       summaryMetrics: summaryCards,
       sheets: [
         {
-          name: 'Work Order',
+          name: 'WO',
           columns: [
             'Tanggal',
             'Kamar / Lokasi',
@@ -436,6 +531,9 @@ export const OperationalReportPrintView: React.FC<
   }, [
     activeLabel,
     activeModule,
+    checklistPlateMatrix.columns,
+    checklistPlateMatrix.plates,
+    filteredCarChecklists,
     filteredCarLogs,
     filteredFuel,
     filteredOffers,
@@ -580,9 +678,19 @@ export const OperationalReportPrintView: React.FC<
       </section>
 
       {/* Printable Report Sheet */}
-      <section className="bg-[#0E2242] print:bg-white border border-[#1E3A63] print:border-slate-300 rounded-2xl print:rounded-none overflow-hidden print:text-slate-900">
-        {/* Letterhead */}
-        <div className="px-4 sm:px-6 py-4 border-b border-[#1E3A63] print:border-slate-300 bg-[#071122] print:bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <section
+        className={`bg-[#0E2242] print:bg-white border border-[#1E3A63] rounded-2xl print:rounded-none overflow-hidden print:text-slate-900 ${
+          activeModule === 'car_checklist'
+            ? 'print:border-0'
+            : 'print:border-slate-300'
+        }`}
+      >
+        {/* Letterhead (hidden on print for Car Checklist because the official form includes its own Aston header) */}
+        <div
+          className={`px-4 sm:px-6 py-4 border-b border-[#1E3A63] print:border-slate-300 bg-[#071122] print:bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+            activeModule === 'car_checklist' ? 'print:hidden' : ''
+          }`}
+        >
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-[#E7C675] print:text-slate-600">
               Aston Inn Mataram — Laporan Operasional
@@ -607,7 +715,11 @@ export const OperationalReportPrintView: React.FC<
         </div>
 
         {/* Summary KPI Strip */}
-        <div className="grid grid-cols-3 border-b border-[#1E3A63] print:border-slate-300 divide-x divide-[#1E3A63] print:divide-slate-300">
+        <div
+          className={`grid grid-cols-3 border-b border-[#1E3A63] print:border-slate-300 divide-x divide-[#1E3A63] print:divide-slate-300 ${
+            activeModule === 'car_checklist' ? 'print:hidden' : ''
+          }`}
+        >
           {summaryCards.map((card) => (
             <div key={card.label} className="px-4 py-3">
               <p className="text-[11px] text-slate-400 print:text-slate-600">
@@ -746,6 +858,35 @@ export const OperationalReportPrintView: React.FC<
             </table>
           )}
 
+          {activeModule === 'car_checklist' && (
+            <div className="space-y-3">
+              {checklistPlateMatrix.plates.length > 0 && (
+                <div className="print:hidden grid grid-cols-2 sm:grid-cols-4 gap-2 px-3 pt-3 sm:px-4">
+                  {checklistPlateMatrix.plates.map((plate, idx) => {
+                    const dates = checklistPlateMatrix.columns[idx] ?? [];
+                    return (
+                      <div
+                        key={plate}
+                        className="rounded-xl border border-[#1E3A63] bg-[#071122] px-3 py-2"
+                      >
+                        <div className="text-[11px] font-bold text-[#E7C675]">
+                          {plate}
+                        </div>
+                        <div className="text-[11px] text-slate-300 tabular-nums">
+                          {dates.length > 0
+                            ? `Terakhir: ${dates[0]} (${dates.length}x)`
+                            : 'Belum dicek'}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <CarChecklistSheetReport checklists={filteredCarChecklists} />
+            </div>
+          )}
+
           {activeModule === 'offer_handle' && (
             <table className="w-full text-left border-collapse text-xs">
               <thead>
@@ -828,7 +969,7 @@ export const OperationalReportPrintView: React.FC<
                       colSpan={7}
                       className="py-6 px-4 text-center text-slate-400 print:text-slate-500"
                     >
-                      Tidak ada Work Order pada rentang tanggal ini.
+                      Tidak ada WO pada rentang tanggal ini.
                     </td>
                   </tr>
                 ) : (

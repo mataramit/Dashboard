@@ -939,18 +939,18 @@ export const SalesWorkspace: React.FC<SalesWorkspaceProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-5 min-w-0">
-      {/* Header & Sub-Tabs */}
+      {/* Header Menu Sales & Sub-Menu Sales Call */}
       <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-3.5 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2">
               <Briefcase className="w-4 h-4 text-[#E7C675] shrink-0" aria-hidden="true" />
               <h2 className="font-display text-base sm:text-xl font-bold text-white truncate">
-                Sales Call
+                Menu Sales
               </h2>
             </div>
             <p className="text-xs sm:text-sm text-slate-300">
-              Catat kunjungan sales langsung dari HP dengan nama user otomatis, lokasi kunjungan, foto selfie (kamera depan) ber-geotagging, area GPS, dan stempel waktu.
+              Sub-menu Sales Call: catat kunjungan sales langsung dari HP dengan nama user otomatis, lokasi kunjungan, foto selfie ber-geotagging, area GPS, dan stempel waktu.
             </p>
           </div>
 
@@ -968,34 +968,53 @@ export const SalesWorkspace: React.FC<SalesWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Sub-Tab Selector */}
-        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#071122] border border-[#1E3A63] max-w-full">
-          <button
-            type="button"
-            onClick={() => setSubTab('capture')}
-            className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              subTab === 'capture'
-                ? 'bg-[#D4A853] text-[#081428]'
-                : 'text-slate-300 hover:text-white'
-            }`}
+        {/* Sub-Menu Sales + Sub-Tab Sales Call */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div
+            role="tablist"
+            aria-label="Sub-menu Sales"
+            className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#071122] border border-[#1E3A63]"
           >
-            <Camera className="w-3.5 h-3.5 shrink-0" />
-            <span>Kunjungan &amp; Foto</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('history')}
-            className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              subTab === 'history'
-                ? 'bg-[#D4A853] text-[#081428]'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <HistoryIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              Riwayat &amp; Laporan ({calls.length})
-            </span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              onClick={() => setSubTab('capture')}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 bg-[#D4A853] text-[#081428] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Briefcase className="w-3.5 h-3.5 shrink-0" />
+              <span>Sales Call</span>
+            </button>
+          </div>
+
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#071122] border border-[#1E3A63] max-w-full">
+            <button
+              type="button"
+              onClick={() => setSubTab('capture')}
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'capture'
+                  ? 'bg-[#193768] text-[#E7C675] border border-[#D4A853]/50'
+                  : 'text-slate-300 hover:text-white border border-transparent'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span>Kunjungan &amp; Foto</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('history')}
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'history'
+                  ? 'bg-[#193768] text-[#E7C675] border border-[#D4A853]/50'
+                  : 'text-slate-300 hover:text-white border border-transparent'
+              }`}
+            >
+              <HistoryIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Riwayat &amp; Laporan ({calls.length})
+              </span>
+            </button>
+          </div>
         </div>
       </section>
 

@@ -27,7 +27,7 @@ export interface ReportExportPayload {
   summaryMetrics?: ReportSummaryMetric[];
   sheets: ReportSheetTab[];
   pdfOrientation?: 'portrait' | 'landscape';
-  buildCustomPdf?: (doc: JsPdfType, autoTable: AutoTableFn) => void;
+  buildCustomPdf?: (doc: JsPdfType, autoTable: AutoTableFn) => void | Promise<void>;
 }
 
 export interface ExportedGoogleSheetResult {
@@ -157,7 +157,7 @@ export async function downloadReportAsPdf(
   });
 
   if (payload.buildCustomPdf) {
-    payload.buildCustomPdf(doc, autoTable as AutoTableFn);
+    await payload.buildCustomPdf(doc, autoTable as AutoTableFn);
   } else {
     const pageW = doc.internal.pageSize.getWidth();
     const marginX = 12;

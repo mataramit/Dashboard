@@ -28,7 +28,6 @@ import {
   logoutAuthSession,
   signInWithFirebaseGoogle,
   updateMyProfile,
-  type MenuPermissionKey,
   type SessionStatusResponse,
 } from '../services/authClient';
 
@@ -37,31 +36,12 @@ interface LoginModalProps {
   onClose: () => void;
   session: SessionStatusResponse | null;
   onSessionChange: (nextSession: SessionStatusResponse) => void;
+  onLoginSuccess?: (nextSession: SessionStatusResponse) => void;
   onOpenRequestAccess?: () => void;
 }
 
 type LoginTabMode = 'staff' | 'admin';
 type AccountTabMode = 'overview' | 'profile' | 'password';
-
-const MENU_LABELS: Record<MenuPermissionKey, string> = {
-  signage: 'Signage',
-  'dashboard-tv': 'TV',
-  fo: 'FO (Semua)',
-  'fo-fuel': 'FO · BBM',
-  'fo-car-log': 'FO · Car Log',
-  'fo-offer-handle': 'FO · Offer Handle',
-  'fo-settings': 'FO · Pengaturan',
-  workorder: 'Work Order',
-  meal: 'Meal · Karyawan',
-  'meal-canteen': 'Meal · Ibu Kantin',
-  'meal-hr': 'Meal · HR',
-  mod: 'MOD',
-  'mod-settings': 'MOD · Pengaturan',
-  'sales-call': 'Sales Call · Kunjungan',
-  'sales-admin': 'Sales Call · Admin & Laporan',
-  remote: 'Remote',
-  users: 'Pengguna',
-};
 
 const FALLBACK_DEPARTMENTS = [
   'Front Office',
@@ -126,6 +106,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onClose,
   session,
   onSessionChange,
+  onLoginSuccess,
   onOpenRequestAccess,
 }) => {
   const [loginMode, setLoginMode] = useState<LoginTabMode>('staff');
@@ -227,6 +208,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       const updated = await loginWithStaffCredentials(cleanUsername, password);
       onSessionChange(updated);
       setPassword('');
+      onLoginSuccess?.(updated);
       onClose();
     } catch (err) {
       setErrorMsg(
@@ -246,9 +228,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     try {
       const updated = await signInWithFirebaseGoogle();
       onSessionChange(updated);
-      if (updated.user?.isRegistered && updated.user?.isActive) {
-        onClose();
-      }
+      onLoginSuccess?.(updated);
+      onClose();
     } catch (err) {
       setErrorMsg(formatFirebaseAuthError(err));
     } finally {
@@ -557,8 +538,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Access status */}
-                  {!user.isRegistered || !user.isActive ? (
+                  {/* Access status (shown only if pending/inactive; permissions list hidden on login) */}
+                  {(!user.isRegistered || !user.isActive) && (
                     <div className="rounded-xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs sm:text-sm text-amber-200 space-y-2.5">
                       <div className="space-y-1">
                         <p className="font-semibold">Akses Menu Belum Aktif</p>
@@ -581,26 +562,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                           <span>Ajukan Request Access</span>
                         </button>
                       )}
-                    </div>
-                  ) : (
-                    <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3.5 space-y-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
-                        <UserCheck className="w-4 h-4 text-emerald-300 shrink-0" />
-                        <span>Menu Diizinkan</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <span className="text-xs px-2.5 py-1 rounded-lg bg-[#132B52] border border-[#254578] text-slate-200 font-medium">
-                          Dashboard
-                        </span>
-                        {user.permissions.map((perm) => (
-                          <span
-                            key={perm}
-                            className="text-xs px-2.5 py-1 rounded-lg bg-[#132B52] border border-[#D4A853]/40 text-[#E7C675] font-semibold"
-                          >
-                            {MENU_LABELS[perm]}
-                          </span>
-                        ))}
-                      </div>
                     </div>
                   )}
                 </>

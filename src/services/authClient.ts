@@ -9,6 +9,7 @@ export type MenuPermissionKey =
   | 'fo'
   | 'fo-fuel'
   | 'fo-car-log'
+  | 'fo-car-checklist'
   | 'fo-offer-handle'
   | 'fo-settings'
   | 'workorder'
@@ -19,6 +20,8 @@ export type MenuPermissionKey =
   | 'mod-settings'
   | 'sales-call'
   | 'sales-admin'
+  | 'it-speedtest'
+  | 'it-wifi'
   | 'remote'
   | 'users';
 
@@ -47,6 +50,7 @@ export interface SessionStatusResponse {
   googleOAuthConfigured: boolean;
   callbackUrls: string[];
   pendingAccessRequestsCount?: number;
+  token?: string;
   user: AuthUserSession | null;
 }
 
@@ -198,10 +202,14 @@ export async function fetchAuthSession(): Promise<SessionStatusResponse> {
   }
   const data = (await res.json()) as SessionStatusResponse;
   if (data.authenticated && data.user) {
+    if (typeof data.token === 'string' && data.token) {
+      setInMemoryAuthToken(data.token);
+    }
     setActiveAuthMode(
       data.user.authType ?? (data.user.username ? 'staff' : 'google')
     );
   } else {
+    setInMemoryAuthToken(null);
     setActiveAuthMode(null);
   }
   return data;
@@ -243,7 +251,7 @@ export async function signInWithFirebaseGoogle(): Promise<SessionStatusResponse>
     setInMemoryDriveAccessToken(oauthCredential.accessToken);
   }
   if (credential.user.emailVerified) {
-    await ensureOwnerOrRecordLogin(credential.user);
+    await ensureOwnerOrRecordLogin(credential.user).catch(() => undefined);
   }
   const idToken = await credential.user.getIdToken();
   return syncSessionWithBackend(idToken);

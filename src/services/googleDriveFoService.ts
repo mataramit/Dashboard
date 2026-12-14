@@ -5,6 +5,7 @@ import {
 } from './googleDriveSignageService';
 
 const DRIVE_FO_FOLDER_NAME = 'Aston Inn Mataram - Struk BBM';
+const DRIVE_CAR_CHECKLIST_FOLDER_NAME = 'Aston Inn Mataram - Car Checklist';
 const DRIVE_FILES_ENDPOINT = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_ENDPOINT = 'https://www.googleapis.com/upload/drive/v3/files';
 
@@ -70,9 +71,13 @@ function validateReceiptFile(file: File): void {
   }
 }
 
-async function ensureFoReceiptFolder(accessToken: string): Promise<string> {
+async function ensureFoFolderByName(
+  accessToken: string,
+  folderName: string,
+  label: string
+): Promise<string> {
   const query = encodeURIComponent(
-    `mimeType='application/vnd.google-apps.folder' and name='${DRIVE_FO_FOLDER_NAME}' and trashed=false`
+    `mimeType='application/vnd.google-apps.folder' and name='${folderName}' and trashed=false`
   );
   const searchRes = await fetch(
     `${DRIVE_FILES_ENDPOINT}?q=${query}&fields=files(id,name)&pageSize=5`,
@@ -85,7 +90,7 @@ async function ensureFoReceiptFolder(accessToken: string): Promise<string> {
     throw new Error(
       await parseDriveErrorMessage(
         searchRes,
-        'Gagal membuka folder struk BBM di Google Drive.'
+        `Gagal membuka folder ${label} di Google Drive.`
       )
     );
   }
@@ -102,7 +107,7 @@ async function ensureFoReceiptFolder(accessToken: string): Promise<string> {
       'Content-Type': 'application/json; charset=UTF-8',
     },
     body: JSON.stringify({
-      name: DRIVE_FO_FOLDER_NAME,
+      name: folderName,
       mimeType: 'application/vnd.google-apps.folder',
     }),
   });
@@ -113,34 +118,27 @@ async function ensureFoReceiptFolder(accessToken: string): Promise<string> {
     throw new Error(
       await parseDriveErrorMessage(
         createRes,
-        'Gagal membuat folder Struk BBM di Google Drive.'
+        `Gagal membuat folder ${label} di Google Drive.`
       )
     );
   }
   const created = (await createRes.json()) as { id?: string };
   if (!created.id) {
-    throw new Error('Google Drive tidak mengembalikan ID folder struk BBM.');
+    throw new Error(`Google Drive tidak mengembalikan ID folder ${label}.`);
   }
   return created.id;
 }
 
-export async function uploadFuelReceiptToGoogleDrive(
+async function uploadFoImageToFolder(
   file: File,
   accessToken: string,
-  meta?: { vehicleName?: string }
+  folderName: string,
+  label: string,
+  safeName: string
 ): Promise<UploadedFuelReceiptResult> {
   validateReceiptFile(file);
-  const folderId = await ensureFoReceiptFolder(accessToken);
-
+  const folderId = await ensureFoFolderByName(accessToken, folderName, label);
   const mimeType = file.type || 'image/jpeg';
-  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-  const prefix = meta?.vehicleName
-    ? meta.vehicleName.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 24)
-    : 'BBM';
-  const safeName = `Struk-${prefix}-${stamp}-${file.name || 'receipt.jpg'}`.slice(
-    0,
-    140
-  );
 
   const initRes = await fetch(
     `${DRIVE_UPLOAD_ENDPOINT}?uploadType=resumable&fields=id,name,mimeType`,
@@ -166,7 +164,7 @@ export async function uploadFuelReceiptToGoogleDrive(
     throw new Error(
       await parseDriveErrorMessage(
         initRes,
-        'Gagal memulai upload foto struk BBM ke Google Drive.'
+        `Gagal memulai upload foto ${label} ke Google Drive.`
       )
     );
   }
@@ -187,7 +185,7 @@ export async function uploadFuelReceiptToGoogleDrive(
     throw new Error(
       await parseDriveErrorMessage(
         uploadRes,
-        'Gagal mengunggah foto struk BBM ke Google Drive.'
+        `Gagal mengunggah foto ${label} ke Google Drive.`
       )
     );
   }
@@ -197,7 +195,7 @@ export async function uploadFuelReceiptToGoogleDrive(
     name?: string;
   };
   if (!uploaded.id) {
-    throw new Error('Upload struk berhasil tetapi ID file tidak ditemukan.');
+    throw new Error(`Upload ${label} berhasil tetapi ID file tidak ditemukan.`);
   }
 
   await ensureGoogleDriveFilePublic(uploaded.id, accessToken);
@@ -207,4 +205,47 @@ export async function uploadFuelReceiptToGoogleDrive(
     fileName: (uploaded.name || safeName).slice(0, 140),
     previewUrl: buildSignageDriveUrl(uploaded.id),
   };
+}
+
+export async function uploadFuelReceiptToGoogleDrive(
+  file: File,
+  accessToken: string,
+  meta?: { vehicleName?: string }
+): Promise<UploadedFuelReceiptResult> {
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+  const prefix = meta?.vehicleName
+    ? meta.vehicleName.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 24)
+    : 'BBM';
+  const safeName = `Struk-${prefix}-${stamp}-${file.name || 'receipt.jpg'}`.slice(
+    0,
+    140
+  );
+  return uploadFoImageToFolder(
+    file,
+    accessToken,
+    DRIVE_FO_FOLDER_NAME,
+    'struk BBM',
+    safeName
+  );
+}
+
+export async function uploadCarChecklistPhotoToGoogleDrive(
+  file: File,
+  accessToken: string,
+  meta?: { plateNumber?: string; carType?: string }
+): Promise<UploadedFuelReceiptResult> {
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+  const rawTag = meta?.plateNumber || meta?.carType || 'Vehicle';
+  const prefix = rawTag.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 24);
+  const safeName = `CarCheck-${prefix}-${stamp}-${file.name || 'photo.jpg'}`.slice(
+    0,
+    140
+  );
+  return uploadFoImageToFolder(
+    file,
+    accessToken,
+    DRIVE_CAR_CHECKLIST_FOLDER_NAME,
+    'Car Checklist',
+    safeName
+  );
 }

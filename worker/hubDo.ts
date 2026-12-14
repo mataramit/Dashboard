@@ -40,6 +40,11 @@ import {
   hashPasswordPbkdf2,
   verifyPasswordPbkdf2,
 } from '../server/passwordHash';
+import {
+  isSignageEventCurrentlyActive,
+  normalizeSignageDate,
+  normalizeSignageHHMM,
+} from '../src/utils/signageScheduleUtils';
 import type {
   ActivePlaylistSlide,
   PublicScreenPayload,
@@ -61,6 +66,7 @@ import {
   FIREBASE_DATABASE_ID,
   FIREBASE_PROJECT_ID,
   hashPasscodeWeb,
+  isHttpsRequest,
   parseCookieHeader,
   passesCsrfCheck,
   randomHex,
@@ -95,6 +101,12 @@ import {
   type WebPushMessagePayload,
   type WebPushSendResult,
 } from '../server/webPush';
+import {
+  buildWifiCrossPlatformAgentMjs,
+  buildWifiWindowsAgentBat,
+  sanitizeWifiSnapshotPayload,
+  type WifiScanSnapshot,
+} from '../server/wifiAgentTemplates';
 import type {
   Env,
   MenuPermissionKey,
@@ -113,6 +125,7 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'fo',
   'fo-fuel',
   'fo-car-log',
+  'fo-car-checklist',
   'fo-offer-handle',
   'fo-settings',
   'workorder',
@@ -123,6 +136,8 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'mod-settings',
   'sales-call',
   'sales-admin',
+  'it-speedtest',
+  'it-wifi',
   'remote',
   'users',
 ];
@@ -434,19 +449,7 @@ function sanitizeTransition(val?: string): SignageTransitionType {
 }
 
 function isEventCurrentlyActive(event: SignageEvent, nowMs: number): boolean {
-  if (!event.isActive) return false;
-  if (event.mediaItems.length === 0) return false;
-  if (event.startDate) {
-    const startMs = Date.parse(event.startDate);
-    if (!Number.isNaN(startMs) && nowMs < startMs) return false;
-  }
-  if (event.endDate) {
-    const rawEnd =
-      event.endDate.length === 10 ? `${event.endDate}T23:59:59` : event.endDate;
-    const endMs = Date.parse(rawEnd);
-    if (!Number.isNaN(endMs) && nowMs > endMs) return false;
-  }
-  return true;
+  return isSignageEventCurrentlyActive(event, nowMs);
 }
 
 function normalizeDeskId(raw: unknown): string {
@@ -521,6 +524,17 @@ export class AstonHubDO implements DurableObject {
   private remoteSessions = new Map<string, ActiveRemoteSession>();
   private oauthStates = new Map<string, OAuthStateEntry>();
   private oauthExchangeCodes = new Map<string, OAuthExchangeEntry>();
+  private wifiRelays = new Map<
+    string,
+    {
+      code: string;
+      secret: string;
+      ownerKey: string;
+      createdAt: number;
+      updatedAt: number;
+      snapshot: WifiScanSnapshot | null;
+    }
+  >();
 
   private fleetSseClients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private signageSseClients = new Map<
@@ -3779,24 +3793,49 @@ export class AstonHubDO implements DurableObject {
       const canSeeUsers = Boolean(
         user?.isRegistered && user?.isActive && user.permissions.includes('users')
       );
-      return jsonResponse({
-        authenticated: Boolean(user),
-        firebaseAuthEnabled:
-          Boolean(FIREBASE_PROJECT_ID) &&
-          FIREBASE_PROJECT_ID !== 'remixed-project-id',
-        googleOAuthConfigured:
-          (Boolean(FIREBASE_PROJECT_ID) &&
-            FIREBASE_PROJECT_ID !== 'remixed-project-id') ||
-          this.isGoogleOAuthConfigured(),
-        callbackUrls: this.getCallbackUrls(request),
-        user,
-        ...(canSeeUsers
-          ? {
-              pendingAccessRequestsCount:
-                this.getPendingAccessRequestsCount(),
-            }
-          : {}),
-      });
+      const refreshedToken =
+        payload && user
+          ? await signSessionToken(
+              {
+                ...payload,
+                exp: Date.now() + SESSION_TTL_MS,
+              },
+              this.getSessionSecret()
+            )
+          : undefined;
+      return jsonResponse(
+        {
+          authenticated: Boolean(user),
+          firebaseAuthEnabled:
+            Boolean(FIREBASE_PROJECT_ID) &&
+            FIREBASE_PROJECT_ID !== 'remixed-project-id',
+          googleOAuthConfigured:
+            (Boolean(FIREBASE_PROJECT_ID) &&
+              FIREBASE_PROJECT_ID !== 'remixed-project-id') ||
+            this.isGoogleOAuthConfigured(),
+          callbackUrls: this.getCallbackUrls(request),
+          ...(refreshedToken ? { token: refreshedToken } : {}),
+          user,
+          ...(canSeeUsers
+            ? {
+                pendingAccessRequestsCount:
+                  this.getPendingAccessRequestsCount(),
+              }
+            : {}),
+        },
+        200,
+        {
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          ...(refreshedToken
+            ? {
+                'Set-Cookie': buildSessionSetCookieHeader(
+                  refreshedToken,
+                  isHttpsRequest(request)
+                ),
+              }
+            : {}),
+        }
+      );
     }
 
     if (pathname === '/api/auth/firebase-session' && method === 'POST') {
@@ -3874,7 +3913,12 @@ export class AstonHubDO implements DurableObject {
           user,
         },
         200,
-        { 'Set-Cookie': buildSessionSetCookieHeader(sessionToken) }
+        {
+          'Set-Cookie': buildSessionSetCookieHeader(
+            sessionToken,
+            isHttpsRequest(request)
+          ),
+        }
       );
     }
 
@@ -4049,7 +4093,7 @@ export class AstonHubDO implements DurableObject {
         return renderPopup(
           `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Berhasil — Aston Inn Mataram - Dashboard</title></head><body style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#faf8f4;color:#14213d;text-align:center;padding:24px;"><div style="background:#fff;border:1px solid #e8e3d9;border-radius:16px;padding:24px 28px;max-width:360px;box-shadow:0 10px 25px rgba(15,23,42,.08);"><h2 style="margin:0 0 8px;font-size:18px;">Login Google Berhasil</h2><p style="margin:0;font-size:13px;color:#475569;">Jendela ini akan tertutup otomatis...</p></div><script>(function(){var msg=${payloadScript};try{if(window.opener&&!window.opener.closed){window.opener.postMessage(msg,'*');}}catch(e){}setTimeout(function(){window.close();},350);})();</script></body></html>`,
           200,
-          buildSessionSetCookieHeader(sessionToken)
+          buildSessionSetCookieHeader(sessionToken, isHttpsRequest(request))
         );
       } catch (err) {
         const message =
@@ -4105,7 +4149,12 @@ export class AstonHubDO implements DurableObject {
           user,
         },
         200,
-        { 'Set-Cookie': buildSessionSetCookieHeader(entry.token) }
+        {
+          'Set-Cookie': buildSessionSetCookieHeader(
+            entry.token,
+            isHttpsRequest(request)
+          ),
+        }
       );
     }
 
@@ -4167,13 +4216,18 @@ export class AstonHubDO implements DurableObject {
           user,
         },
         200,
-        { 'Set-Cookie': buildSessionSetCookieHeader(sessionToken) }
+        {
+          'Set-Cookie': buildSessionSetCookieHeader(
+            sessionToken,
+            isHttpsRequest(request)
+          ),
+        }
       );
     }
 
     if (pathname === '/api/auth/logout' && method === 'POST') {
       return jsonResponse({ ok: true }, 200, {
-        'Set-Cookie': buildSessionClearCookieHeader(),
+        'Set-Cookie': buildSessionClearCookieHeader(isHttpsRequest(request)),
       });
     }
 
@@ -5045,6 +5099,7 @@ export class AstonHubDO implements DurableObject {
         'fo',
         'fo-fuel',
         'fo-car-log',
+        'fo-car-checklist',
         'fo-offer-handle',
         'fo-settings',
       ]);
@@ -5240,6 +5295,69 @@ export class AstonHubDO implements DurableObject {
       }
     }
 
+    if (pathname === '/api/fo/car-checklists' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, [
+          'fo',
+          'fo-car-log',
+          'fo-car-checklist',
+        ]);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const checklist = this.foStore.createCarChecklist(
+          body as Parameters<FoStore['createCarChecklist']>[0],
+          this.toFoActor(authUser)
+        );
+        this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
+        return jsonResponse(
+          { ok: true, checklist, state: this.foStore.getSnapshot() },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan Car Checklist.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/fo/car-checklists/') &&
+      method === 'DELETE'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, [
+          'fo',
+          'fo-car-log',
+          'fo-car-checklist',
+        ]);
+      if (errorResponse || !authUser) return errorResponse!;
+      const id = decodeURIComponent(
+        pathname.slice('/api/fo/car-checklists/'.length)
+      ).trim();
+      const removed = this.foStore.deleteCarChecklist(
+        id,
+        this.toFoActor(authUser)
+      );
+      if (!removed) {
+        return jsonResponse(
+          { error: 'Car Checklist tidak ditemukan.' },
+          404
+        );
+      }
+      this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
+      return jsonResponse({ ok: true, state: this.foStore.getSnapshot() });
+    }
+
     if (pathname === '/api/fo/offers' && method === 'POST') {
       const { user: authUser, errorResponse } =
         await this.requireAnyMenuPermission(request, ['fo', 'fo-offer-handle']);
@@ -5310,6 +5428,144 @@ export class AstonHubDO implements DurableObject {
       }
       this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, state: this.foStore.getSnapshot() });
+    }
+
+    // ------------------------------------------------------------------------
+    // IT Wi-Fi Signal & Channel Scanner + Live Relay Agent API
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/it/wifi-scan' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'it-wifi'
+      );
+      if (errorResponse) return errorResponse;
+      return jsonResponse({
+        ok: true,
+        available: false,
+        source: 'host-os',
+        osPlatform: 'Cloudflare Worker',
+        scannedAt: new Date().toISOString(),
+        reason:
+          'Cloudflare Edge tidak memiliki adaptor Wi-Fi fisik. Jalankan Agen Wi-Fi Scanner pada laptop Windows/Mac/Linux atau HP Termux untuk memantau kekuatan sinyal dBm & channel real-time.',
+        connected: null,
+        accessPoints: [],
+      });
+    }
+
+    if (pathname === '/api/it/wifi-relay/session' && method === 'POST') {
+      const { user: authUser, errorResponse } = await this.requireMenuPermission(
+        request,
+        'it-wifi'
+      );
+      if (errorResponse || !authUser) return errorResponse!;
+      const relay = this.getOrCreateWifiRelay(authUser);
+      const origin = this.resolveRequestOrigin(request);
+      return jsonResponse({
+        ok: true,
+        code: relay.code,
+        secret: relay.secret,
+        pushUrl: `${origin}/api/it/wifi-relay/push`,
+        updatedAt: relay.updatedAt,
+      });
+    }
+
+    if (
+      pathname.startsWith('/api/it/wifi-relay/agent/') &&
+      method === 'GET'
+    ) {
+      const { user: authUser, errorResponse } = await this.requireMenuPermission(
+        request,
+        'it-wifi'
+      );
+      if (errorResponse || !authUser) return errorResponse!;
+      const relay = this.getOrCreateWifiRelay(authUser);
+      const origin = this.resolveRequestOrigin(request);
+      const pushUrl = `${origin}/api/it/wifi-relay/push`;
+      const platform = pathname
+        .slice('/api/it/wifi-relay/agent/'.length)
+        .toLowerCase();
+
+      if (platform === 'windows') {
+        const bat = buildWifiWindowsAgentBat({
+          relayPushUrl: pushUrl,
+          relayCode: relay.code,
+          relaySecret: relay.secret,
+        });
+        return new Response(bat, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition':
+              'attachment; filename="Aston-WiFi-Scanner.bat"',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      const mjs = buildWifiCrossPlatformAgentMjs({
+        relayPushUrl: pushUrl,
+        relayCode: relay.code,
+        relaySecret: relay.secret,
+      });
+      return new Response(mjs, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Content-Disposition':
+            'attachment; filename="aston-wifi-scanner.mjs"',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    if (pathname === '/api/it/wifi-relay/push' && method === 'POST') {
+      const body = (await request.json().catch(() => null)) as
+        | { code?: unknown; secret?: unknown; snapshot?: unknown }
+        | null;
+      const code = String(body?.code || '').trim().toUpperCase();
+      const secret = String(body?.secret || '').trim();
+      const relay = code ? this.wifiRelays.get(code) : undefined;
+      if (!relay || !secret || relay.secret !== secret) {
+        return jsonResponse(
+          { error: 'Kode atau secret relay tidak valid.' },
+          401
+        );
+      }
+      const sanitized = sanitizeWifiSnapshotPayload(
+        body?.snapshot,
+        'agent-push'
+      );
+      if (!sanitized) {
+        return jsonResponse(
+          { error: 'Format data Wi-Fi tidak valid.' },
+          400
+        );
+      }
+      relay.snapshot = sanitized;
+      relay.updatedAt = Date.now();
+      return jsonResponse({ ok: true, updatedAt: relay.updatedAt });
+    }
+
+    if (pathname === '/api/it/wifi-relay/latest' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'it-wifi'
+      );
+      if (errorResponse) return errorResponse;
+      const code = (url.searchParams.get('code') || '').trim().toUpperCase();
+      const relay = code ? this.wifiRelays.get(code) : undefined;
+      if (!relay) {
+        return jsonResponse(
+          { error: 'Sesi relay Wi-Fi tidak ditemukan.' },
+          404
+        );
+      }
+      return jsonResponse({
+        ok: true,
+        code: relay.code,
+        updatedAt: relay.updatedAt,
+        snapshot: relay.snapshot,
+      });
     }
 
     // ------------------------------------------------------------------------
@@ -7768,6 +8024,8 @@ export class AstonHubDO implements DurableObject {
         transitionType?: SignageTransitionType;
         startDate?: string;
         endDate?: string;
+        startTime?: string;
+        endTime?: string;
         isActive?: boolean;
         mediaItems?: SignageMediaItem[];
       };
@@ -7797,8 +8055,10 @@ export class AstonHubDO implements DurableObject {
           Math.max(2, Number(body.durationSeconds) || 8)
         ),
         transitionType: sanitizeTransition(body.transitionType),
-        startDate: String(body.startDate || '').slice(0, 32),
-        endDate: String(body.endDate || '').slice(0, 32),
+        startDate: normalizeSignageDate(body.startDate),
+        endDate: normalizeSignageDate(body.endDate),
+        startTime: normalizeSignageHHMM(body.startTime),
+        endTime: normalizeSignageHHMM(body.endTime),
         isActive: body.isActive ?? true,
         mediaItems,
         createdAt: now,
@@ -7834,6 +8094,8 @@ export class AstonHubDO implements DurableObject {
         transitionType: SignageTransitionType;
         startDate: string;
         endDate: string;
+        startTime: string;
+        endTime: string;
         isActive: boolean;
         mediaItems: SignageMediaItem[];
       }>;
@@ -7876,12 +8138,20 @@ export class AstonHubDO implements DurableObject {
             : existing.transitionType,
         startDate:
           body.startDate !== undefined
-            ? String(body.startDate).slice(0, 32)
+            ? normalizeSignageDate(body.startDate)
             : existing.startDate,
         endDate:
           body.endDate !== undefined
-            ? String(body.endDate).slice(0, 32)
+            ? normalizeSignageDate(body.endDate)
             : existing.endDate,
+        startTime:
+          body.startTime !== undefined
+            ? normalizeSignageHHMM(body.startTime)
+            : existing.startTime || '',
+        endTime:
+          body.endTime !== undefined
+            ? normalizeSignageHHMM(body.endTime)
+            : existing.endTime || '',
         isActive:
           body.isActive !== undefined
             ? Boolean(body.isActive)
@@ -8771,5 +9041,40 @@ export class AstonHubDO implements DurableObject {
     }
 
     return jsonResponse({ error: 'Endpoint tidak ditemukan.' }, 404);
+  }
+
+  private getOrCreateWifiRelay(user: ResolvedSessionUser) {
+    const cutoff = Date.now() - 4 * 60 * 60 * 1000;
+    for (const [k, v] of this.wifiRelays.entries()) {
+      if (v.updatedAt < cutoff) this.wifiRelays.delete(k);
+    }
+    while (this.wifiRelays.size > 60) {
+      const oldest = this.wifiRelays.keys().next().value;
+      if (!oldest) break;
+      this.wifiRelays.delete(oldest);
+    }
+    const ownerKey = (user.email || user.username || 'it').toLowerCase();
+    for (const entry of this.wifiRelays.values()) {
+      if (entry.ownerKey === ownerKey) {
+        entry.updatedAt = Date.now();
+        return entry;
+      }
+    }
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += chars[Math.floor(Math.random() * chars.length)];
+    }
+    const secret = randomHex(18);
+    const created = {
+      code,
+      secret,
+      ownerKey,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      snapshot: null,
+    };
+    this.wifiRelays.set(code, created);
+    return created;
   }
 }

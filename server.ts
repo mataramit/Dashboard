@@ -87,6 +87,13 @@ import {
   type WebPushSendResult,
 } from './server/webPush.ts';
 import { attachAstonRemote } from './server/astonRemoteServer.ts';
+import {
+  buildWifiCrossPlatformAgentMjs,
+  buildWifiWindowsAgentBat,
+  sanitizeWifiSnapshotPayload,
+  scanHostOsWifi,
+  type WifiScanSnapshot,
+} from './server/wifiScanner.ts';
 import type { SignageMediaItem, SignageTransitionType } from './src/types';
 
 const execFileAsync = promisify(execFile);
@@ -671,8 +678,28 @@ const SESSION_COOKIE_NAME = 'aston_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const OAUTH_EXCHANGE_TTL_MS = 2 * 60 * 1000;
-const SESSION_SECRET =
-  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+function resolveNodeSessionSecret(): string {
+  const fromEnv = (process.env.SESSION_SECRET || '').trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const dataDir = path.resolve(process.cwd(), 'data');
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    const secretFile = path.join(dataDir, '.session_secret');
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = resolveNodeSessionSecret();
 
 interface FirebaseAppletConfig {
   projectId?: string;
@@ -1096,18 +1123,49 @@ async function extractSessionAuthWithFirebaseFallback(req: express.Request): Pro
   return { payload: null, viaCookie: false };
 }
 
-function setSessionCookie(res: express.Response, token: string): void {
+function isRequestHttps(req: express.Request): boolean {
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string') {
+    return proto.split(',')[0].trim().toLowerCase() === 'https';
+  }
+  return req.secure || req.protocol === 'https';
+}
+
+function setSessionCookie(
+  res: express.Response,
+  token: string,
+  req?: express.Request
+): void {
   const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const isHttps = req ? isRequestHttps(req) : true;
+  if (isHttps) {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSec}`
+    );
+    return;
+  }
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSec}`
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`
   );
 }
 
-function clearSessionCookie(res: express.Response): void {
+function clearSessionCookie(
+  res: express.Response,
+  req?: express.Request
+): void {
+  const isHttps = req ? isRequestHttps(req) : true;
+  if (isHttps) {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+    );
+    return;
+  }
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
   );
 }
 
@@ -1335,6 +1393,119 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Stateless Speedtest endpoints (zero storage/logging)
+  const SPEEDTEST_MAX_BYTES = 25 * 1024 * 1024;
+  const speedtestChunk = (() => {
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    let state = 0x9e3779b9;
+    for (let i = 0; i < buf.length; i++) {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      buf[i] = state & 0xff;
+    }
+    return buf;
+  })();
+
+  app.get('/api/speedtest/ping', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({
+      ok: true,
+      runtime: 'node',
+      serverTime: Date.now(),
+      colo: null,
+      city: null,
+      country: null,
+      asn: null,
+      isp: null,
+      clientIp:
+        (req.headers['x-forwarded-for'] as string | undefined)
+          ?.split(',')[0]
+          ?.trim() ||
+        req.ip ||
+        null,
+    });
+  });
+
+  app.get('/api/speedtest/download', (req, res) => {
+    const requested = Number(req.query.bytes);
+    const totalBytes = Number.isFinite(requested)
+      ? Math.max(0, Math.min(SPEEDTEST_MAX_BYTES, Math.floor(requested)))
+      : 4 * 1024 * 1024;
+
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(totalBytes));
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('Pragma', 'no-cache');
+
+    if (totalBytes === 0) {
+      res.status(200).end();
+      return;
+    }
+
+    let remaining = totalBytes;
+    let aborted = false;
+    req.on('close', () => {
+      aborted = true;
+    });
+
+    const writeMore = () => {
+      while (!aborted && remaining > 0) {
+        const nextLen = Math.min(remaining, speedtestChunk.length);
+        const slice =
+          nextLen === speedtestChunk.length
+            ? speedtestChunk
+            : speedtestChunk.subarray(0, nextLen);
+        remaining -= nextLen;
+        const ok = res.write(slice);
+        if (!ok) {
+          res.once('drain', writeMore);
+          return;
+        }
+      }
+      if (!aborted && remaining <= 0) {
+        res.end();
+      }
+    };
+
+    writeMore();
+  });
+
+  app.post('/api/speedtest/upload', (req, res) => {
+    let receivedBytes = 0;
+    let settled = false;
+
+    const finish = (status: number, body: Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.status(status).json(body);
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      receivedBytes += chunk.length;
+      if (receivedBytes > SPEEDTEST_MAX_BYTES) {
+        req.pause();
+        finish(413, { error: 'Ukuran payload melebihi batas 25 MB.' });
+      }
+    });
+
+    req.on('end', () => {
+      finish(200, {
+        ok: true,
+        receivedBytes,
+        serverTime: Date.now(),
+      });
+    });
+
+    req.on('error', () => {
+      finish(400, { error: 'Koneksi upload terputus.' });
+    });
+  });
+
   const dashboardSignageSyncProvider = {
     getSignage: getSignageSnapshotForSync,
     restoreSignage: restoreSignageFromSync,
@@ -1361,16 +1532,28 @@ async function startServer() {
   // Firebase Authentication & Users Access Control API
   // ============================================================================
   app.get('/api/auth/session', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const { payload } = await extractSessionAuthWithFirebaseFallback(req);
     const user = payload ? resolveSessionUser(payload) : null;
     const canSeeUsers = Boolean(
       user?.isRegistered && user?.isActive && user.permissions.includes('users')
     );
+    const refreshedToken =
+      payload && user
+        ? signSessionToken({
+            ...payload,
+            exp: Date.now() + SESSION_TTL_MS,
+          })
+        : undefined;
+    if (refreshedToken) {
+      setSessionCookie(res, refreshedToken, req);
+    }
     res.json({
       authenticated: Boolean(user),
       firebaseAuthEnabled: Boolean(firebaseAdminAuth),
       googleOAuthConfigured: Boolean(firebaseAdminAuth) || isGoogleOAuthConfigured(),
       callbackUrls: getCallbackUrls(req),
+      ...(refreshedToken ? { token: refreshedToken } : {}),
       user,
       ...(canSeeUsers
         ? {
@@ -1432,7 +1615,7 @@ async function startServer() {
         exp: Date.now() + SESSION_TTL_MS,
       });
 
-      setSessionCookie(res, sessionToken);
+      setSessionCookie(res, sessionToken, req);
       const user = resolveSessionUser({
         email: cleanEmail,
         name: displayName,
@@ -1586,7 +1769,7 @@ async function startServer() {
         exp: Date.now() + SESSION_TTL_MS,
       });
 
-      setSessionCookie(res, sessionToken);
+      setSessionCookie(res, sessionToken, req);
 
       const exchangeCode = crypto.randomBytes(24).toString('hex');
       oauthExchangeCodes.set(exchangeCode, {
@@ -1654,7 +1837,7 @@ async function startServer() {
       return;
     }
 
-    setSessionCookie(res, entry.token);
+    setSessionCookie(res, entry.token, req);
     const user = resolveSessionUser(payload);
 
     res.json({
@@ -1697,7 +1880,7 @@ async function startServer() {
       exp: Date.now() + SESSION_TTL_MS,
     };
     const sessionToken = signSessionToken(tokenPayload);
-    setSessionCookie(res, sessionToken);
+    setSessionCookie(res, sessionToken, req);
     const user = resolveSessionUser(tokenPayload);
 
     res.json({
@@ -1710,8 +1893,8 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
-    clearSessionCookie(res);
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(res, req);
     res.json({ ok: true });
   });
 
@@ -2459,12 +2642,18 @@ async function startServer() {
     'fo',
     'fo-fuel',
     'fo-car-log',
+    'fo-car-checklist',
     'fo-offer-handle',
     'fo-settings',
   ]);
   const foOfferGuard = requireAnyMenuPermission(['fo', 'fo-offer-handle']);
   const foFuelGuard = requireAnyMenuPermission(['fo', 'fo-fuel']);
   const foCarLogGuard = requireAnyMenuPermission(['fo', 'fo-car-log']);
+  const foCarChecklistGuard = requireAnyMenuPermission([
+    'fo',
+    'fo-car-log',
+    'fo-car-checklist',
+  ]);
   const foSettingsGuard = requireAnyMenuPermission(['fo', 'fo-settings']);
 
   app.get('/api/fo/offers', foOfferGuard, (_req, res) => {
@@ -2627,6 +2816,36 @@ async function startServer() {
     }
   });
 
+  app.post('/api/fo/car-checklists', foCarChecklistGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const checklist = foStore.createCarChecklist(
+        req.body ?? {},
+        toFoActor(authUser)
+      );
+      void foStore.autoSyncToGoogleSheetsIfEnabled();
+      res.status(201).json({ ok: true, checklist, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan Car Checklist.',
+      });
+    }
+  });
+
+  app.delete('/api/fo/car-checklists/:id', foCarChecklistGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const removed = foStore.deleteCarChecklist(
+      String(req.params.id || '').trim(),
+      toFoActor(authUser)
+    );
+    if (!removed) {
+      res.status(404).json({ error: 'Car Checklist tidak ditemukan.' });
+      return;
+    }
+    void foStore.autoSyncToGoogleSheetsIfEnabled();
+    res.json({ ok: true, state: foStore.getSnapshot() });
+  });
+
   app.post('/api/fo/offers', foOfferGuard, (req, res) => {
     const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
     const actor = toFoActor(authUser);
@@ -2673,6 +2892,167 @@ async function startServer() {
     }
     void foStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, state: foStore.getSnapshot() });
+  });
+
+  // ============================================================================
+  // IT Wi-Fi Signal & Channel Scanner + Live Relay Agent API
+  // ============================================================================
+  const wifiScannerGuard = requireMenuPermission('it-wifi');
+  const wifiRelays = new Map<
+    string,
+    {
+      code: string;
+      secret: string;
+      ownerKey: string;
+      createdAt: number;
+      updatedAt: number;
+      snapshot: WifiScanSnapshot | null;
+    }
+  >();
+
+  const pruneWifiRelays = () => {
+    const cutoff = Date.now() - 4 * 60 * 60 * 1000;
+    for (const [k, v] of wifiRelays.entries()) {
+      if (v.updatedAt < cutoff) wifiRelays.delete(k);
+    }
+    while (wifiRelays.size > 60) {
+      const oldest = wifiRelays.keys().next().value;
+      if (!oldest) break;
+      wifiRelays.delete(oldest);
+    }
+  };
+
+  const getOrCreateRelayForUser = (user: ResolvedSessionUser) => {
+    pruneWifiRelays();
+    const ownerKey = (user.email || user.username || 'it').toLowerCase();
+    for (const entry of wifiRelays.values()) {
+      if (entry.ownerKey === ownerKey) {
+        entry.updatedAt = Date.now();
+        return entry;
+      }
+    }
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += chars[Math.floor(Math.random() * chars.length)];
+    }
+    const secret = crypto.randomBytes(18).toString('hex');
+    const created = {
+      code,
+      secret,
+      ownerKey,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      snapshot: null,
+    };
+    wifiRelays.set(code, created);
+    return created;
+  };
+
+  const resolvePublicOrigin = (req: express.Request): string => {
+    const proto =
+      (req.headers['x-forwarded-proto'] as string | undefined)
+        ?.split(',')[0]
+        ?.trim() || req.protocol;
+    const host =
+      (req.headers['x-forwarded-host'] as string | undefined)
+        ?.split(',')[0]
+        ?.trim() || req.get('host');
+    return `${proto}://${host}`;
+  };
+
+  app.get('/api/it/wifi-scan', wifiScannerGuard, async (_req, res) => {
+    const result = await scanHostOsWifi();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/it/wifi-relay/session', wifiScannerGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const relay = getOrCreateRelayForUser(authUser);
+    const origin = resolvePublicOrigin(req);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      code: relay.code,
+      secret: relay.secret,
+      pushUrl: `${origin}/api/it/wifi-relay/push`,
+      updatedAt: relay.updatedAt,
+    });
+  });
+
+  app.get('/api/it/wifi-relay/agent/:platform', wifiScannerGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const relay = getOrCreateRelayForUser(authUser);
+    const origin = resolvePublicOrigin(req);
+    const pushUrl = `${origin}/api/it/wifi-relay/push`;
+    const platform = String(req.params.platform || '').toLowerCase();
+
+    if (platform === 'windows') {
+      const bat = buildWifiWindowsAgentBat({
+        relayPushUrl: pushUrl,
+        relayCode: relay.code,
+        relaySecret: relay.secret,
+      });
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="Aston-WiFi-Scanner.bat"'
+      );
+      res.send(bat);
+      return;
+    }
+
+    const mjs = buildWifiCrossPlatformAgentMjs({
+      relayPushUrl: pushUrl,
+      relayCode: relay.code,
+      relaySecret: relay.secret,
+    });
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="aston-wifi-scanner.mjs"'
+    );
+    res.send(mjs);
+  });
+
+  app.post('/api/it/wifi-relay/push', (req, res) => {
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const secret = String(req.body?.secret || '').trim();
+    const relay = code ? wifiRelays.get(code) : undefined;
+    if (!relay || !secret || relay.secret !== secret) {
+      res.status(401).json({ error: 'Kode atau secret relay tidak valid.' });
+      return;
+    }
+    const sanitized = sanitizeWifiSnapshotPayload(
+      req.body?.snapshot,
+      'agent-push'
+    );
+    if (!sanitized) {
+      res.status(400).json({ error: 'Format data Wi-Fi tidak valid.' });
+      return;
+    }
+    relay.snapshot = sanitized;
+    relay.updatedAt = Date.now();
+    res.json({ ok: true, updatedAt: relay.updatedAt });
+  });
+
+  app.get('/api/it/wifi-relay/latest', wifiScannerGuard, (req, res) => {
+    const code = String(req.query?.code || '').trim().toUpperCase();
+    const relay = code ? wifiRelays.get(code) : undefined;
+    res.setHeader('Cache-Control', 'no-store');
+    if (!relay) {
+      res.status(404).json({ error: 'Sesi relay Wi-Fi tidak ditemukan.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      code: relay.code,
+      updatedAt: relay.updatedAt,
+      snapshot: relay.snapshot,
+    });
   });
 
   // ============================================================================
@@ -5117,6 +5497,8 @@ async function startServer() {
       transitionType?: SignageTransitionType;
       startDate?: string;
       endDate?: string;
+      startTime?: string;
+      endTime?: string;
       isActive?: boolean;
       mediaItems?: SignageMediaItem[];
     };
@@ -5144,6 +5526,8 @@ async function startServer() {
       transitionType: body.transitionType || 'fade',
       startDate: String(body.startDate || '').slice(0, 32),
       endDate: String(body.endDate || '').slice(0, 32),
+      startTime: String(body.startTime || '').slice(0, 8),
+      endTime: String(body.endTime || '').slice(0, 8),
       isActive: body.isActive ?? true,
       mediaItems,
     });
@@ -5160,6 +5544,8 @@ async function startServer() {
       transitionType: SignageTransitionType;
       startDate: string;
       endDate: string;
+      startTime: string;
+      endTime: string;
       isActive: boolean;
       mediaItems: SignageMediaItem[];
     }>;
@@ -5189,6 +5575,12 @@ async function startServer() {
     }
     if (body.endDate !== undefined) {
       patch.endDate = String(body.endDate).slice(0, 32);
+    }
+    if (body.startTime !== undefined) {
+      patch.startTime = String(body.startTime).slice(0, 8);
+    }
+    if (body.endTime !== undefined) {
+      patch.endTime = String(body.endTime).slice(0, 8);
     }
     if (body.isActive !== undefined) {
       patch.isActive = Boolean(body.isActive);

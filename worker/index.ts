@@ -347,6 +347,124 @@ async function handleGoogleDriveMediaGet(
   return proxyGoogleDriveMedia(request, rawFileId);
 }
 
+const SPEEDTEST_MAX_BYTES = 25 * 1024 * 1024;
+const SPEEDTEST_CHUNK_BYTES = 64 * 1024;
+let speedtestChunkCache: Uint8Array | null = null;
+
+function getSpeedtestRandomChunk(): Uint8Array {
+  if (speedtestChunkCache) return speedtestChunkCache;
+  const buf = new Uint8Array(SPEEDTEST_CHUNK_BYTES);
+  let state = 0x9e3779b9;
+  for (let i = 0; i < buf.length; i++) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    buf[i] = state & 0xff;
+  }
+  speedtestChunkCache = buf;
+  return buf;
+}
+
+function handleSpeedtestPing(request: Request): Response {
+  const cf = (request as Request & { cf?: Record<string, unknown> }).cf;
+  const payload = {
+    ok: true,
+    runtime: 'cloudflare-workers',
+    serverTime: Date.now(),
+    colo: typeof cf?.colo === 'string' ? cf.colo : null,
+    city: typeof cf?.city === 'string' ? cf.city : null,
+    country: typeof cf?.country === 'string' ? cf.country : null,
+    asn: typeof cf?.asn === 'number' ? cf.asn : null,
+    isp: typeof cf?.asOrganization === 'string' ? cf.asOrganization : null,
+    clientIp:
+      request.headers.get('cf-connecting-ip') ||
+      request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      null,
+  };
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      Pragma: 'no-cache',
+      Expires: '0',
+    },
+  });
+}
+
+function handleSpeedtestDownload(url: URL): Response {
+  const requested = Number(url.searchParams.get('bytes'));
+  const totalBytes = Number.isFinite(requested)
+    ? Math.max(0, Math.min(SPEEDTEST_MAX_BYTES, Math.floor(requested)))
+    : 4 * 1024 * 1024;
+
+  const chunk = getSpeedtestRandomChunk();
+  let remaining = totalBytes;
+
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (remaining <= 0) {
+        controller.close();
+        return;
+      }
+      const nextSize = Math.min(remaining, chunk.byteLength);
+      controller.enqueue(nextSize === chunk.byteLength ? chunk : chunk.subarray(0, nextSize));
+      remaining -= nextSize;
+    },
+  });
+
+  return new Response(totalBytes === 0 ? new Uint8Array(0) : stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(totalBytes),
+      'Cache-Control': 'no-store, no-transform',
+      Pragma: 'no-cache',
+    },
+  });
+}
+
+async function handleSpeedtestUpload(request: Request): Promise<Response> {
+  let receivedBytes = 0;
+  if (request.body) {
+    const reader = request.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        receivedBytes += value.byteLength;
+        if (receivedBytes > SPEEDTEST_MAX_BYTES) {
+          await reader.cancel().catch(() => {});
+          return new Response(
+            JSON.stringify({ error: 'Ukuran payload melebihi batas 25 MB.' }),
+            {
+              status: 413,
+              headers: {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store',
+              },
+            }
+          );
+        }
+      }
+    }
+  }
+  return new Response(
+    JSON.stringify({
+      ok: true,
+      receivedBytes,
+      serverTime: Date.now(),
+    }),
+    {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+      },
+    }
+  );
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const rawUrl = new URL(request.url);
@@ -365,12 +483,21 @@ export default {
         : new Request(url.toString(), request);
     const method = request.method.toUpperCase();
 
-    // 1. Edge Stateless Health & PMS Check
+    // 1. Edge Stateless Health, PMS & Speedtest Check
     if (pathname === '/api/health' && method === 'GET') {
       return jsonResponse({ ok: true, runtime: 'cloudflare-workers' });
     }
     if (pathname === '/api/pms-status' && method === 'GET') {
       return handlePmsStatus();
+    }
+    if (pathname === '/api/speedtest/ping' && (method === 'GET' || method === 'HEAD')) {
+      return handleSpeedtestPing(routedRequest);
+    }
+    if (pathname === '/api/speedtest/download' && method === 'GET') {
+      return handleSpeedtestDownload(url);
+    }
+    if (pathname === '/api/speedtest/upload' && method === 'POST') {
+      return handleSpeedtestUpload(routedRequest);
     }
 
     // 2. Edge Stateless Translation / Voice / TTS

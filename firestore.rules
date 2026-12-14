@@ -91,13 +91,14 @@ service cloud.firestore {
         && data.isOwner is bool
         && data.isOwner == (userEmail == 'mataramit@astonhotelsinternational.com')
         && data.permissions is list
-        && data.permissions.size() <= 17
+        && data.permissions.size() <= 20
         && data.permissions.hasOnly([
           'signage',
           'dashboard-tv',
           'fo',
           'fo-fuel',
           'fo-car-log',
+          'fo-car-checklist',
           'fo-offer-handle',
           'fo-settings',
           'workorder',
@@ -108,6 +109,8 @@ service cloud.firestore {
           'mod-settings',
           'sales-call',
           'sales-admin',
+          'it-speedtest',
+          'it-wifi',
           'remote',
           'users'
         ])

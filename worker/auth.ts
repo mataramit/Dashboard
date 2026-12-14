@@ -131,15 +131,38 @@ export function parseCookieHeader(
   return result;
 }
 
-export function buildSessionSetCookieHeader(token: string): string {
-  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
-  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(
-    token
-  )}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSec}`;
+export function isHttpsRequest(request: Request): boolean {
+  const forwarded = request.headers.get('x-forwarded-proto');
+  if (forwarded) {
+    return forwarded.split(',')[0].trim().toLowerCase() === 'https';
+  }
+  try {
+    return new URL(request.url).protocol === 'https:';
+  } catch {
+    return true;
+  }
 }
 
-export function buildSessionClearCookieHeader(): string {
-  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`;
+export function buildSessionSetCookieHeader(
+  token: string,
+  isHttps = true
+): string {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  if (isHttps) {
+    return `${SESSION_COOKIE_NAME}=${encodeURIComponent(
+      token
+    )}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSec}`;
+  }
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(
+    token
+  )}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`;
+}
+
+export function buildSessionClearCookieHeader(isHttps = true): string {
+  if (isHttps) {
+    return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`;
+  }
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
 export function passesCsrfCheck(request: Request): boolean {

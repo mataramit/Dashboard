@@ -11,6 +11,11 @@ import type {
   SignageStatePayload,
   SignageTransitionType,
 } from '../src/types';
+import {
+  isSignageEventCurrentlyActive,
+  normalizeSignageDate,
+  normalizeSignageHHMM,
+} from '../src/utils/signageScheduleUtils';
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
@@ -151,21 +156,7 @@ export function restoreSignageFromSync(input: {
 }
 
 function isEventCurrentlyActive(event: SignageEvent, nowMs: number): boolean {
-  if (!event.isActive) return false;
-  if (event.mediaItems.length === 0) return false;
-
-  if (event.startDate) {
-    const startMs = Date.parse(event.startDate);
-    if (!Number.isNaN(startMs) && nowMs < startMs) return false;
-  }
-  if (event.endDate) {
-    // If date-only YYYY-MM-DD, treat as inclusive until end of day 23:59:59
-    const rawEnd =
-      event.endDate.length === 10 ? `${event.endDate}T23:59:59` : event.endDate;
-    const endMs = Date.parse(rawEnd);
-    if (!Number.isNaN(endMs) && nowMs > endMs) return false;
-  }
-  return true;
+  return isSignageEventCurrentlyActive(event, nowMs);
 }
 
 export function getPublicScreenPayload(slug: string): PublicScreenPayload {
@@ -436,6 +427,8 @@ export function createEvent(input: {
   transitionType: SignageTransitionType;
   startDate: string;
   endDate: string;
+  startTime?: string;
+  endTime?: string;
   isActive: boolean;
   mediaItems: SignageMediaItem[];
 }): SignageEvent {
@@ -446,8 +439,10 @@ export function createEvent(input: {
     screenIds: Array.isArray(input.screenIds) ? input.screenIds : [],
     durationSeconds: Math.min(300, Math.max(2, Number(input.durationSeconds) || 8)),
     transitionType: sanitizeTransition(input.transitionType),
-    startDate: input.startDate || '',
-    endDate: input.endDate || '',
+    startDate: normalizeSignageDate(input.startDate),
+    endDate: normalizeSignageDate(input.endDate),
+    startTime: normalizeSignageHHMM(input.startTime),
+    endTime: normalizeSignageHHMM(input.endTime),
     isActive: Boolean(input.isActive),
     mediaItems: Array.isArray(input.mediaItems) ? input.mediaItems : [],
     createdAt: now,
@@ -469,6 +464,8 @@ export function updateEvent(
     transitionType: SignageTransitionType;
     startDate: string;
     endDate: string;
+    startTime: string;
+    endTime: string;
     isActive: boolean;
     mediaItems: SignageMediaItem[];
   }>
@@ -491,8 +488,10 @@ export function updateEvent(
     ...(patch.transitionType !== undefined
       ? { transitionType: sanitizeTransition(patch.transitionType) }
       : {}),
-    ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
-    ...(patch.endDate !== undefined ? { endDate: patch.endDate } : {}),
+    ...(patch.startDate !== undefined ? { startDate: normalizeSignageDate(patch.startDate) } : {}),
+    ...(patch.endDate !== undefined ? { endDate: normalizeSignageDate(patch.endDate) } : {}),
+    ...(patch.startTime !== undefined ? { startTime: normalizeSignageHHMM(patch.startTime) } : {}),
+    ...(patch.endTime !== undefined ? { endTime: normalizeSignageHHMM(patch.endTime) } : {}),
     ...(patch.isActive !== undefined ? { isActive: Boolean(patch.isActive) } : {}),
     ...(patch.mediaItems !== undefined
       ? { mediaItems: Array.isArray(patch.mediaItems) ? patch.mediaItems : existing.mediaItems }

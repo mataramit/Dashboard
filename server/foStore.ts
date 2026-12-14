@@ -19,9 +19,13 @@ import {
 export type OfferHandleStatus = 'pending' | 'in_progress' | 'done';
 export type WorkOrderStatus = 'pending' | 'in_progress' | 'done';
 export type CarLogDirection = 'IN' | 'OUT';
+export type FoCarChecklistValue = 'Good' | 'Poor' | 'Add';
+export type FoFuelMeterLevel = 'E' | '1/4' | '1/2' | '3/4' | 'F';
+export type FoCarCheckTimeSlot = 'Morning' | 'Afternoon' | 'Night';
 export type FoHistoryCategory =
   | 'fuel'
   | 'car_log'
+  | 'car_checklist'
   | 'offer_handle'
   | 'work_order'
   | 'settings';
@@ -100,6 +104,60 @@ export interface FoCarLog {
   submittedAt: string;
 }
 
+export interface FoCarChecklistItems {
+  bodyInside: FoCarChecklistValue;
+  bodyOutside: FoCarChecklistValue;
+  waterAccu: FoCarChecklistValue;
+  waterRadiator: FoCarChecklistValue;
+  waterWasherGlass: FoCarChecklistValue;
+  oilEngine: FoCarChecklistValue;
+  oilPowerSteering: FoCarChecklistValue;
+  oilBreak: FoCarChecklistValue;
+  tireWheel: FoCarChecklistValue;
+  tireSpareWheel: FoCarChecklistValue;
+  lampMain: FoCarChecklistValue;
+  lampSignLR: FoCarChecklistValue;
+  lampBreak: FoCarChecklistValue;
+  lampFog: FoCarChecklistValue;
+  accStnk: FoCarChecklistValue;
+  accKmReport: FoCarChecklistValue;
+  accTapeRadio: FoCarChecklistValue;
+  accAirFreshener: FoCarChecklistValue;
+  accTriangle: FoCarChecklistValue;
+  accUmbrella: FoCarChecklistValue;
+  accKanebo: FoCarChecklistValue;
+  accSapu: FoCarChecklistValue;
+  accTrash: FoCarChecklistValue;
+  toolHydrolicKey: FoCarChecklistValue;
+  toolKunciPas10: FoCarChecklistValue;
+  toolKunciPas12: FoCarChecklistValue;
+  toolBox: FoCarChecklistValue;
+  toolObeng: FoCarChecklistValue;
+}
+
+export interface FoCarChecklist {
+  id: string;
+  vehicleId: string;
+  plateNumber: string;
+  carType: string;
+  checkDate: string;
+  timeCheck: FoCarCheckTimeSlot;
+  lastServiceKm: number;
+  nextServiceKm: number;
+  actualKm: number;
+  replacement: string;
+  fuelMeter: FoFuelMeterLevel;
+  items: FoCarChecklistItems;
+  note?: string;
+  pictureDriveFileId?: string;
+  pictureDriveUrl?: string;
+  pictureFileName?: string;
+  inspectorKey: string;
+  inspectorName: string;
+  inspectorDepartment: string;
+  submittedAt: string;
+}
+
 export interface FoOfferAck {
   userKey: string;
   userName: string;
@@ -165,6 +223,7 @@ export interface FoDatabaseState {
   settings: FoSettings;
   fuelLogs: FoFuelLog[];
   carLogs: FoCarLog[];
+  carChecklists: FoCarChecklist[];
   offerHandles: FoOfferHandle[];
   workOrders: FoWorkOrder[];
   history: FoHistoryEntry[];
@@ -297,6 +356,7 @@ export function createInitialFoState(): FoDatabaseState {
     },
     fuelLogs: [],
     carLogs: [],
+    carChecklists: [],
     offerHandles: [],
     workOrders: [],
     history: [],
@@ -387,6 +447,7 @@ function hydrateState(raw?: Partial<FoDatabaseState>): FoDatabaseState {
     },
     fuelLogs: Array.isArray(raw.fuelLogs) ? raw.fuelLogs : [],
     carLogs: Array.isArray(raw.carLogs) ? raw.carLogs : [],
+    carChecklists: Array.isArray(raw.carChecklists) ? raw.carChecklists : [],
     offerHandles: Array.isArray(raw.offerHandles) ? raw.offerHandles : [],
     workOrders: Array.isArray(raw.workOrders) ? raw.workOrders : [],
     history: Array.isArray(raw.history) ? raw.history : [],
@@ -748,6 +809,7 @@ export class FoStore {
       settings: safeSettings,
       fuelLogs: this.state.fuelLogs,
       carLogs: this.state.carLogs,
+      carChecklists: this.state.carChecklists,
       offerHandles: this.state.offerHandles,
       workOrders: this.state.workOrders,
       history: this.state.history,
@@ -928,6 +990,12 @@ export class FoStore {
       (a, b) => b.submittedAt.localeCompare(a.submittedAt),
       500
     );
+    const checklistRes = mergeById(
+      this.state.carChecklists,
+      payload.carChecklists,
+      (a, b) => b.submittedAt.localeCompare(a.submittedAt),
+      800
+    );
     const offerRes = mergeById(
       this.state.offerHandles,
       payload.offerHandles,
@@ -949,6 +1017,7 @@ export class FoStore {
 
     this.state.fuelLogs = fuelRes.merged;
     this.state.carLogs = carRes.merged;
+    this.state.carChecklists = checklistRes.merged;
     this.state.offerHandles = offerRes.merged;
     this.state.workOrders = woRes.merged;
     this.state.history = histRes.merged;
@@ -957,7 +1026,7 @@ export class FoStore {
     this.appendHistory({
       category: 'settings',
       action: 'SHEETS_RESTORE',
-      summary: `Memulihkan data FO dari Google Spreadsheet "${ssName}" (+${fuelRes.added} BBM, +${carRes.added} Car Log, +${offerRes.added} Offer Handle, +${woRes.added} Work Order).`,
+      summary: `Memulihkan data FO dari Google Spreadsheet "${ssName}" (+${fuelRes.added} BBM, +${carRes.added} Car Log, +${checklistRes.added} Car Checklist, +${offerRes.added} Offer Handle, +${woRes.added} Work Order).`,
       actorKey: actor.key,
       actorName: actor.name,
       actorDepartment: actor.department,
@@ -973,6 +1042,7 @@ export class FoStore {
       restoredCounts: {
         fuelLogs: fuelRes.merged.length,
         carLogs: carRes.merged.length,
+        carChecklists: checklistRes.merged.length,
         offerHandles: offerRes.merged.length,
         workOrders: woRes.merged.length,
         history: histRes.merged.length,
@@ -1174,6 +1244,215 @@ export class FoStore {
 
     this.persist();
     return log;
+  }
+
+  public createCarChecklist(
+    input: {
+      vehicleId: string;
+      checkDate?: string;
+      timeCheck?: FoCarCheckTimeSlot;
+      lastServiceKm?: number;
+      nextServiceKm?: number;
+      actualKm: number;
+      replacement?: string;
+      fuelMeter?: FoFuelMeterLevel;
+      items?: Partial<FoCarChecklistItems>;
+      note?: string;
+      pictureDriveFileId?: string;
+      pictureDriveUrl?: string;
+      pictureFileName?: string;
+    },
+    actor: FoActorInfo
+  ): FoCarChecklist {
+    const vehicleIdx = this.state.settings.vehicles.findIndex(
+      (v) => v.id === input.vehicleId
+    );
+    if (vehicleIdx === -1) {
+      throw new Error('Kendaraan tidak ditemukan di pengaturan FO.');
+    }
+    const vehicle = this.state.settings.vehicles[vehicleIdx];
+
+    const actualKm = Math.round(Number(input.actualKm));
+    if (!Number.isFinite(actualKm) || actualKm < 0) {
+      throw new Error('Actual KM wajib diisi dengan angka yang valid.');
+    }
+
+    const latestForVehicle = this.state.carChecklists.find(
+      (c) => c.vehicleId === vehicle.id
+    );
+    const defaultLastSvc = latestForVehicle?.lastServiceKm ?? vehicle.initialKm;
+    const rawLastSvc = Number(input.lastServiceKm);
+    const lastServiceKm =
+      Number.isFinite(rawLastSvc) && rawLastSvc >= 0
+        ? Math.round(rawLastSvc)
+        : defaultLastSvc;
+
+    const rawNextSvc = Number(input.nextServiceKm);
+    const nextServiceKm =
+      Number.isFinite(rawNextSvc) && rawNextSvc >= 0
+        ? Math.round(rawNextSvc)
+        : latestForVehicle?.nextServiceKm ?? lastServiceKm + 10000;
+
+    const nowMs = Date.now();
+    const witaShifted = new Date(nowMs + WITA_OFFSET_MS);
+    const defaultDate = `${witaShifted.getUTCFullYear()}-${String(
+      witaShifted.getUTCMonth() + 1
+    ).padStart(2, '0')}-${String(witaShifted.getUTCDate()).padStart(2, '0')}`;
+    const checkDate =
+      typeof input.checkDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.checkDate.trim())
+        ? input.checkDate.trim()
+        : defaultDate;
+
+    const witaHour = witaShifted.getUTCHours();
+    const defaultTimeCheck: FoCarCheckTimeSlot =
+      witaHour >= 5 && witaHour < 12
+        ? 'Morning'
+        : witaHour >= 12 && witaHour < 18
+          ? 'Afternoon'
+          : 'Night';
+    const timeCheck: FoCarCheckTimeSlot =
+      input.timeCheck === 'Morning' ||
+      input.timeCheck === 'Afternoon' ||
+      input.timeCheck === 'Night'
+        ? input.timeCheck
+        : defaultTimeCheck;
+
+    const fuelMeter: FoFuelMeterLevel =
+      input.fuelMeter === 'E' ||
+      input.fuelMeter === '1/4' ||
+      input.fuelMeter === '1/2' ||
+      input.fuelMeter === '3/4' ||
+      input.fuelMeter === 'F'
+        ? input.fuelMeter
+        : '1/2';
+
+    const cleanVal = (raw: unknown): FoCarChecklistValue =>
+      raw === 'Poor' || raw === 'Add' ? raw : 'Good';
+
+    const rawItems = (input.items && typeof input.items === 'object'
+      ? input.items
+      : {}) as Partial<FoCarChecklistItems>;
+
+    const items: FoCarChecklistItems = {
+      bodyInside: cleanVal(rawItems.bodyInside),
+      bodyOutside: cleanVal(rawItems.bodyOutside),
+      waterAccu: cleanVal(rawItems.waterAccu),
+      waterRadiator: cleanVal(rawItems.waterRadiator),
+      waterWasherGlass: cleanVal(rawItems.waterWasherGlass),
+      oilEngine: cleanVal(rawItems.oilEngine),
+      oilPowerSteering: cleanVal(rawItems.oilPowerSteering),
+      oilBreak: cleanVal(rawItems.oilBreak),
+      tireWheel: cleanVal(rawItems.tireWheel),
+      tireSpareWheel: cleanVal(rawItems.tireSpareWheel),
+      lampMain: cleanVal(rawItems.lampMain),
+      lampSignLR: cleanVal(rawItems.lampSignLR),
+      lampBreak: cleanVal(rawItems.lampBreak),
+      lampFog: cleanVal(rawItems.lampFog),
+      accStnk: cleanVal(rawItems.accStnk),
+      accKmReport: cleanVal(rawItems.accKmReport),
+      accTapeRadio: cleanVal(rawItems.accTapeRadio),
+      accAirFreshener: cleanVal(rawItems.accAirFreshener),
+      accTriangle: cleanVal(rawItems.accTriangle),
+      accUmbrella: cleanVal(rawItems.accUmbrella),
+      accKanebo: cleanVal(rawItems.accKanebo),
+      accSapu: cleanVal(rawItems.accSapu),
+      accTrash: cleanVal(rawItems.accTrash),
+      toolHydrolicKey: cleanVal(rawItems.toolHydrolicKey),
+      toolKunciPas10: cleanVal(rawItems.toolKunciPas10),
+      toolKunciPas12: cleanVal(rawItems.toolKunciPas12),
+      toolBox: cleanVal(rawItems.toolBox),
+      toolObeng: cleanVal(rawItems.toolObeng),
+    };
+
+    const replacement =
+      typeof input.replacement === 'string' && input.replacement.trim()
+        ? input.replacement.trim().slice(0, 120)
+        : 'Tidak ada';
+
+    const now = new Date(nowMs).toISOString();
+    const checklist: FoCarChecklist = {
+      id: makeId('chk'),
+      vehicleId: vehicle.id,
+      plateNumber: (vehicle.plateNumber || vehicle.name).trim(),
+      carType: vehicle.name,
+      checkDate,
+      timeCheck,
+      lastServiceKm,
+      nextServiceKm,
+      actualKm,
+      replacement,
+      fuelMeter,
+      items,
+      note:
+        typeof input.note === 'string' && input.note.trim()
+          ? input.note.trim().slice(0, 600)
+          : undefined,
+      pictureDriveFileId:
+        typeof input.pictureDriveFileId === 'string' && input.pictureDriveFileId.trim()
+          ? input.pictureDriveFileId.trim().slice(0, 120)
+          : undefined,
+      pictureDriveUrl:
+        typeof input.pictureDriveUrl === 'string' && input.pictureDriveUrl.trim()
+          ? input.pictureDriveUrl.trim().slice(0, 400)
+          : undefined,
+      pictureFileName:
+        typeof input.pictureFileName === 'string' && input.pictureFileName.trim()
+          ? input.pictureFileName.trim().slice(0, 160)
+          : undefined,
+      inspectorKey: actor.key,
+      inspectorName: actor.name,
+      inspectorDepartment: actor.department || '-',
+      submittedAt: now,
+    };
+
+    this.state.carChecklists.unshift(checklist);
+    if (this.state.carChecklists.length > 800) {
+      this.state.carChecklists.length = 800;
+    }
+
+    this.state.settings.vehicles[vehicleIdx] = {
+      ...vehicle,
+      lastKm: Math.max(vehicle.lastKm, actualKm),
+      updatedAt: now,
+    };
+
+    const allVals = Object.values(items);
+    const poorCount = allVals.filter((v) => v === 'Poor').length;
+    const addCount = allVals.filter((v) => v === 'Add').length;
+
+    this.appendHistory({
+      category: 'car_checklist',
+      action: 'CAR_CHECKLIST_CREATED',
+      summary: `Car Checklist ${checklist.plateNumber} (${checklist.carType}) · ${timeCheck} · KM ${actualKm.toLocaleString('id-ID')} · Fuel ${fuelMeter} · ${poorCount} Poor, ${addCount} Add.`,
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorDepartment: actor.department,
+      timestamp: now,
+      relatedId: checklist.id,
+    });
+
+    this.persist();
+    return checklist;
+  }
+
+  public deleteCarChecklist(id: string, actor: FoActorInfo): boolean {
+    const idx = this.state.carChecklists.findIndex((c) => c.id === id);
+    if (idx === -1) return false;
+    const [removed] = this.state.carChecklists.splice(idx, 1);
+
+    this.appendHistory({
+      category: 'car_checklist',
+      action: 'CAR_CHECKLIST_DELETED',
+      summary: `Car Checklist ${removed.plateNumber} (${removed.checkDate}) dihapus oleh ${actor.name}.`,
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorDepartment: actor.department,
+      timestamp: new Date().toISOString(),
+      relatedId: removed.id,
+    });
+
+    this.persist();
+    return true;
   }
 
   public createOfferHandle(

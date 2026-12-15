@@ -5,10 +5,9 @@ import {
   Building2,
   Check,
   CheckCircle2,
-  KeyRound,
+  ChevronDown,
   Loader2,
   Mail,
-  MessageCircle,
   Pencil,
   Phone,
   Plus,
@@ -43,7 +42,6 @@ import {
   deleteGmailUserAccess,
   saveGmailUserAccess,
   subscribeAllUserAccess,
-  updateGmailUserAccess,
 } from '../services/firebaseUsersService';
 import type { SheetsSyncConfig } from '../services/foClient';
 import type { SupportedLocale } from '../types/fleet';
@@ -239,10 +237,7 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [resetPasswordUserId, setResetPasswordUserId] = useState<string | null>(
-    null
-  );
-  const [resetPasswordValue, setResetPasswordValue] = useState('');
+  const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
 
   // Add Form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -263,10 +258,6 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
   ]);
   const [activeInput, setActiveInput] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-
-  // Quick WA edit state
-  const [editingWaId, setEditingWaId] = useState<string | null>(null);
-  const [editingWaValue, setEditingWaValue] = useState('');
 
   // Full Edit User inline panel state
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
@@ -396,6 +387,31 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
     [accessRequests]
   );
 
+  const usersByDepartment = useMemo(() => {
+    const groups = new Map<string, UserAccessRecordDto[]>();
+    for (const user of users) {
+      const dept = (user.department || '').trim() || 'Tanpa Departemen';
+      const bucket = groups.get(dept);
+      if (bucket) {
+        bucket.push(user);
+      } else {
+        groups.set(dept, [user]);
+      }
+    }
+    return Array.from(groups.entries())
+      .map(([department, members]) => ({
+        department,
+        members: members
+          .slice()
+          .sort((a, b) => a.displayName.localeCompare(b.displayName, 'id')),
+      }))
+      .sort((a, b) => {
+        if (a.department === 'Tanpa Departemen') return 1;
+        if (b.department === 'Tanpa Departemen') return -1;
+        return a.department.localeCompare(b.department, 'id');
+      });
+  }, [users]);
+
   const startEditingUser = useCallback(
     (user: UserAccessRecordDto) => {
       if (editingUserId === user.id) {
@@ -403,8 +419,7 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
         return;
       }
       setEditingUserId(user.id);
-      setEditingWaId(null);
-      setResetPasswordUserId(null);
+      setConfirmDeleteId(null);
       setEditDisplayName(user.displayName);
       setEditUsername(user.username || '');
       setEditEmail(user.email);
@@ -683,6 +698,8 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
         `Akun ${res.user.displayName} disetujui dan otomatis dibuat. Silakan centang hak akses menu di bawah.`
       );
       // Open inline Edit User panel immediately so Admin ticks menu access
+      const deptKey = (res.user.department || '').trim() || 'Tanpa Departemen';
+      setCollapsedDepts((prev) => ({ ...prev, [deptKey]: false }));
       setEditingUserId(res.user.id);
       setEditDisplayName(res.user.displayName);
       setEditUsername(res.user.username || '');
@@ -723,162 +740,6 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
       setError(formatFirebaseAuthError(err));
     } finally {
       setRequestBusyId(null);
-    }
-  };
-
-  const handleToggleUserPermission = async (
-    user: UserAccessRecordDto,
-    permKey: MenuPermissionKey
-  ) => {
-    if (user.isOwner && permKey === 'users') return;
-
-    const nextPerms = toggleGranularPermission(user.permissions, permKey);
-
-    setSavingId(user.id);
-    setError(null);
-    try {
-      const isGoogle = (user.authType ?? 'google') === 'google';
-      if (isGoogle && auth.currentUser?.uid) {
-        await updateGmailUserAccess(user.email, {
-          permissions: nextPerms,
-        }).catch(() => undefined);
-      }
-      await updateUserAccess(user.id, { permissions: nextPerms });
-      await loadDirectory();
-      onUsersChanged?.();
-    } catch (err) {
-      setError(formatFirebaseAuthError(err));
-    } finally {
-      setSavingId(null);
-    }
-  };
-
-  const handleChangeUserDepartment = async (
-    user: UserAccessRecordDto,
-    nextDepartment: string
-  ) => {
-    const cleanDept = nextDepartment.trim();
-    if (!cleanDept || cleanDept === (user.department || '')) return;
-
-    setSavingId(user.id);
-    setError(null);
-    try {
-      const isGoogle = (user.authType ?? 'google') === 'google';
-      if (isGoogle && auth.currentUser?.uid) {
-        await updateGmailUserAccess(user.email, {
-          department: cleanDept,
-        }).catch(() => undefined);
-      }
-      await updateUserAccess(user.id, { department: cleanDept });
-      await loadDirectory();
-      onUsersChanged?.();
-    } catch (err) {
-      setError(formatFirebaseAuthError(err));
-    } finally {
-      setSavingId(null);
-    }
-  };
-
-  const handleToggleDepartmentAdmin = async (user: UserAccessRecordDto) => {
-    const nextVal = !user.isDepartmentAdmin;
-    if (nextVal) {
-      const normalizedWa = normalizeWhatsAppDisplay(user.whatsappNumber);
-      if (!/^[1-9][0-9]{7,16}$/.test(normalizedWa)) {
-        setError(
-          `Isi nomor WhatsApp untuk ${user.displayName} terlebih dahulu sebelum menjadikannya Admin Departemen.`
-        );
-        setEditingWaId(user.id);
-        setEditingWaValue(user.whatsappNumber || '');
-        return;
-      }
-    }
-
-    setSavingId(user.id);
-    setError(null);
-    try {
-      const isGoogle = (user.authType ?? 'google') === 'google';
-      if (isGoogle && auth.currentUser?.uid) {
-        await updateGmailUserAccess(user.email, {
-          isDepartmentAdmin: nextVal,
-        }).catch(() => undefined);
-      }
-      await updateUserAccess(user.id, { isDepartmentAdmin: nextVal });
-      await loadDirectory();
-      onUsersChanged?.();
-    } catch (err) {
-      setError(formatFirebaseAuthError(err));
-    } finally {
-      setSavingId(null);
-    }
-  };
-
-  const handleSaveUserWhatsApp = async (user: UserAccessRecordDto) => {
-    const normalizedWa = normalizeWhatsAppDisplay(editingWaValue);
-    if (!/^[1-9][0-9]{7,16}$/.test(normalizedWa)) {
-      setError(
-        'Nomor WhatsApp wajib valid (8–16 digit, contoh: 081234567890).'
-      );
-      return;
-    }
-
-    setSavingId(user.id);
-    setError(null);
-    try {
-      const isGoogle = (user.authType ?? 'google') === 'google';
-      if (isGoogle && auth.currentUser?.uid) {
-        await updateGmailUserAccess(user.email, {
-          whatsappNumber: normalizedWa,
-        }).catch(() => undefined);
-      }
-      await updateUserAccess(user.id, { whatsappNumber: normalizedWa });
-      setEditingWaId(null);
-      setEditingWaValue('');
-      await loadDirectory();
-      onUsersChanged?.();
-    } catch (err) {
-      setError(formatFirebaseAuthError(err));
-    } finally {
-      setSavingId(null);
-    }
-  };
-
-  const handleToggleUserActive = async (user: UserAccessRecordDto) => {
-    if (user.isOwner) return;
-    setSavingId(user.id);
-    setError(null);
-    try {
-      const isGoogle = (user.authType ?? 'google') === 'google';
-      if (isGoogle && auth.currentUser?.uid) {
-        await updateGmailUserAccess(user.email, {
-          isActive: !user.isActive,
-        }).catch(() => undefined);
-      }
-      await updateUserAccess(user.id, { isActive: !user.isActive });
-      await loadDirectory();
-      onUsersChanged?.();
-    } catch (err) {
-      setError(formatFirebaseAuthError(err));
-    } finally {
-      setSavingId(null);
-    }
-  };
-
-  const handleResetStaffPassword = async (user: UserAccessRecordDto) => {
-    if (resetPasswordValue.length < 4) {
-      setError('Password baru minimal 4 karakter.');
-      return;
-    }
-    setSavingId(user.id);
-    setError(null);
-    try {
-      await updateUserAccess(user.id, { password: resetPasswordValue });
-      setResetPasswordUserId(null);
-      setResetPasswordValue('');
-      await loadDirectory();
-    } catch (err) {
-      setError(formatFirebaseAuthError(err));
-    } finally {
-      setSavingId(null);
     }
   };
 
@@ -1453,15 +1314,17 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
         </form>
       )}
 
-      {/* Users List */}
+      {/* Users List Grouped by Department (Names + Edit/Delete Only) */}
       <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl overflow-hidden">
         <div className="px-4 sm:px-6 py-3.5 border-b border-[#1E3A63] bg-[#071122] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
           <span>
             Total terdaftar:{' '}
-            <strong className="text-white tabular-nums">{users.length} akun</strong>
+            <strong className="text-white tabular-nums">
+              {users.length} akun · {usersByDepartment.length} departemen
+            </strong>
           </span>
           <span className="text-slate-400">
-            Departemen pengguna otomatis terisi pada Car Log &amp; Isi Bahan Bakar
+            Klik Edit untuk melihat detail akun &amp; mengatur hak akses menu
           </span>
         </div>
 
@@ -1472,548 +1335,434 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-[#1E3A63]">
-            {users.map((user) => {
-              const isSelf =
-                Boolean(currentUserEmail) &&
-                user.email.toLowerCase() === currentUserEmail?.toLowerCase() &&
-                (user.authType ?? 'google') === 'google';
-              const isBusy = savingId === user.id;
-              const isStaff = (user.authType ?? 'google') === 'staff';
-              const isEditingThis = editingUserId === user.id;
-              const deptOptions = Array.from(
-                new Set([
-                  ...(user.department ? [user.department] : []),
-                  ...departments,
-                ])
-              );
-
+            {usersByDepartment.map(({ department, members }) => {
+              const isCollapsed = Boolean(collapsedDepts[department]);
               return (
-                <div
-                  key={getCanonicalUserKey(user)}
-                  className="p-4 sm:px-6 sm:py-4 space-y-3 hover:bg-[#132B52]/40 transition-colors"
-                >
-                  <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-                    {/* Identity */}
-                    <div className="flex items-start sm:items-center gap-3 min-w-0 xl:w-72 shrink-0">
-                      {user.avatarUrl ? (
-                        <img
-                          src={user.avatarUrl}
-                          alt={user.displayName}
-                          referrerPolicy="no-referrer"
-                          className="w-10 h-10 rounded-full object-cover border border-[#254578] shrink-0"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-full bg-[#132B52] border border-[#254578] text-[#E7C675] flex items-center justify-center font-bold text-sm shrink-0">
-                          {(user.displayName || user.username || user.email)
-                            .charAt(0)
-                            .toUpperCase()}
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-sm text-white truncate">
-                            {user.displayName}
-                          </span>
-                          {user.isOwner && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-[#D4A853] text-[#081428]">
-                              <ShieldCheck className="w-3 h-3" />
-                              Admin Utama
-                            </span>
-                          )}
-                          {user.isDepartmentAdmin && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/35">
-                              <MessageCircle className="w-3 h-3" />
-                              Admin Dept
-                            </span>
-                          )}
-                          {isSelf && (
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/20 text-[#E7C675] border border-amber-400/35">
-                              Anda
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-300 truncate mt-0.5">
-                          {isStaff
-                            ? `Karyawan · @${user.username || user.email.split('@')[0]}${user.contactEmail ? ` · ${user.contactEmail}` : ''}`
-                            : `Google · ${user.email}`}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-2 mt-1">
-                          {user.whatsappNumber ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300 tabular-nums">
-                              <Phone className="w-3 h-3" />
-                              +{user.whatsappNumber}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-amber-300 font-semibold">
-                              <Phone className="w-3 h-3" />
-                              Wajib isi nomor WA
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingWaId(
-                                editingWaId === user.id ? null : user.id
-                              );
-                              setEditingWaValue(user.whatsappNumber || '');
-                            }}
-                            className="text-[11px] text-[#E7C675] hover:underline font-medium"
-                          >
-                            {editingWaId === user.id
-                              ? 'Tutup'
-                              : user.whatsappNumber
-                                ? 'Ubah WA'
-                                : 'Isi WA'}
-                          </button>
-                          <span className="text-[11px] text-slate-500">·</span>
-                          <span className="text-[11px] text-slate-400 tabular-nums">
-                            {user.lastLoginAt
-                              ? `Login: ${new Date(user.lastLoginAt).toLocaleString('id-ID')}`
-                              : 'Belum pernah login'}
-                          </span>
-                        </div>
-                      </div>
+                <div key={department}>
+                  {/* Department Group Header */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedDepts((prev) => ({
+                        ...prev,
+                        [department]: !prev[department],
+                      }))
+                    }
+                    className="w-full px-4 sm:px-6 py-2.5 bg-[#0B1B36] hover:bg-[#102548] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Building2 className="w-4 h-4 text-[#E7C675] shrink-0" />
+                      <span className="font-display text-xs sm:text-sm font-bold text-white truncate">
+                        {department}
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-300 tabular-nums shrink-0">
+                        ({members.length})
+                      </span>
                     </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                        isCollapsed ? '-rotate-90' : ''
+                      }`}
+                    />
+                  </button>
 
-                    {/* Department Selector + Admin Dept Role */}
-                    <div className="xl:w-48 shrink-0 space-y-2">
-                      <label className="sr-only" htmlFor={`dept-${user.id}`}>
-                        Departemen {user.displayName}
-                      </label>
-                      <div className="relative flex items-center">
-                        <Building2 className="w-3.5 h-3.5 text-[#E7C675] absolute left-3 pointer-events-none" />
-                        <select
-                          id={`dept-${user.id}`}
-                          disabled={isBusy}
-                          value={user.department || ''}
-                          onChange={(e) =>
-                            void handleChangeUserDepartment(user, e.target.value)
-                          }
-                          className="w-full min-h-[38px] pl-8 pr-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-medium text-white focus:outline-none focus:border-[#D4A853]"
-                        >
-                          {!user.department && (
-                            <option value="">Pilih Departemen</option>
-                          )}
-                          {deptOptions.map((dept) => (
-                            <option key={dept} value={dept}>
-                              {dept}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <label className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-200 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          disabled={isBusy}
-                          checked={Boolean(user.isDepartmentAdmin)}
-                          onChange={() => void handleToggleDepartmentAdmin(user)}
-                          className="w-3.5 h-3.5 accent-[#D4A853] rounded shrink-0"
-                        />
-                        <span>Admin Departemen (WA)</span>
-                      </label>
-                    </div>
+                  {!isCollapsed && (
+                    <div className="divide-y divide-[#1E3A63]/70">
+                      {members.map((user) => {
+                        const isSelf =
+                          Boolean(currentUserEmail) &&
+                          user.email.toLowerCase() ===
+                            currentUserEmail?.toLowerCase() &&
+                          (user.authType ?? 'google') === 'google';
+                        const isBusy = savingId === user.id;
+                        const isStaff = (user.authType ?? 'google') === 'staff';
+                        const isEditingThis = editingUserId === user.id;
 
-                    {/* Per-menu checkboxes */}
-                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
-                      {MENU_OPTIONS.map((opt) => {
-                        const checked = hasEffectivePermission(
-                          user.permissions,
-                          opt.key
-                        );
-                        const locked = user.isOwner && opt.key === 'users';
                         return (
-                          <label
-                            key={opt.key}
-                            className={`inline-flex items-center gap-2 min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors select-none whitespace-nowrap shrink-0 ${
-                              locked
-                                ? 'border-[#1E3A63] bg-[#071122] text-slate-400 cursor-not-allowed'
-                                : checked
-                                  ? 'border-[#D4A853] bg-[#D4A853]/15 text-white cursor-pointer'
-                                  : 'border-[#254578] bg-[#132B52] text-slate-300 hover:bg-[#193768] cursor-pointer'
-                            }`}
+                          <div
+                            key={getCanonicalUserKey(user)}
+                            className="px-4 sm:px-6 py-2.5 space-y-3 hover:bg-[#132B52]/35 transition-colors"
                           >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={locked || isBusy}
-                              onChange={() =>
-                                void handleToggleUserPermission(user, opt.key)
-                              }
-                              className="w-4 h-4 accent-[#D4A853] rounded shrink-0"
-                            />
-                            <span>{opt.label}</span>
-                          </label>
+                            {/* Compact Row: Name + Edit & Delete */}
+                            <div className="flex items-center justify-between gap-3 min-w-0">
+                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                {user.avatarUrl ? (
+                                  <img
+                                    src={user.avatarUrl}
+                                    alt={user.displayName}
+                                    referrerPolicy="no-referrer"
+                                    className="w-8 h-8 rounded-full object-cover border border-[#254578] shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-8 h-8 rounded-full bg-[#132B52] border border-[#254578] text-[#E7C675] flex items-center justify-center font-bold text-xs shrink-0">
+                                    {(
+                                      user.displayName ||
+                                      user.username ||
+                                      user.email
+                                    )
+                                      .charAt(0)
+                                      .toUpperCase()}
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                                  <span
+                                    className={`text-sm font-medium truncate ${
+                                      user.isActive
+                                        ? 'text-white'
+                                        : 'text-slate-400 line-through'
+                                    }`}
+                                  >
+                                    {user.displayName}
+                                  </span>
+                                  {!user.isActive && (
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                      (Nonaktif)
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditingUser(user)}
+                                  className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                                    isEditingThis
+                                      ? 'border-[#D4A853] bg-[#D4A853]/20 text-[#E7C675]'
+                                      : 'border-[#254578] bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+                                  }`}
+                                >
+                                  <Pencil className="w-3.5 h-3.5 text-[#E7C675]" />
+                                  <span>{isEditingThis ? 'Tutup' : 'Edit'}</span>
+                                </button>
+
+                                {!user.isOwner &&
+                                  !isSelf &&
+                                  (confirmDeleteId === user.id ? (
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() =>
+                                          void handleDeleteUser(user)
+                                        }
+                                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
+                                      >
+                                        {isBusy ? (
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
+                                        ) : (
+                                          'Hapus'
+                                        )}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteId(null)}
+                                        className="min-h-[34px] px-2 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-slate-200 hover:bg-[#193768] cursor-pointer"
+                                      >
+                                        Batal
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(user.id)}
+                                      aria-label={`Hapus ${user.displayName}`}
+                                      className="min-h-[34px] min-w-[34px] p-1.5 rounded-lg border border-[#254578] bg-[#132B52] text-slate-300 hover:text-red-300 hover:border-red-400/40 hover:bg-red-500/20 transition-colors cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  ))}
+                              </div>
+                            </div>
+
+                            {/* Full Edit User Inline Panel (Shown Only When Editing) */}
+                            {isEditingThis && (
+                              <form
+                                onSubmit={(e) =>
+                                  void handleSaveEditedUser(e, user)
+                                }
+                                className="rounded-2xl border border-[#D4A853]/45 bg-[#071122] p-4 space-y-4"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#1E3A63]">
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-xs sm:text-sm font-bold text-[#E7C675]">
+                                        Edit Pengguna: {user.displayName}
+                                      </span>
+                                      {user.isOwner && (
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-[#D4A853] text-[#081428]">
+                                          <ShieldCheck className="w-3 h-3" />
+                                          Admin Utama
+                                        </span>
+                                      )}
+                                      {isSelf && (
+                                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/20 text-[#E7C675] border border-amber-400/35">
+                                          Anda
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-slate-400">
+                                      {isStaff
+                                        ? `Karyawan · @${user.username || user.email.split('@')[0]}`
+                                        : `Google · ${user.email}`}{' '}
+                                      ·{' '}
+                                      {user.lastLoginAt
+                                        ? `Login: ${new Date(user.lastLoginAt).toLocaleString('id-ID')}`
+                                        : 'Belum pernah login'}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingUserId(null)}
+                                    className="text-slate-400 hover:text-white p-1"
+                                    aria-label="Tutup panel edit"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-300">
+                                      Nama Lengkap
+                                    </label>
+                                    <input
+                                      type="text"
+                                      required
+                                      value={editDisplayName}
+                                      onChange={(e) =>
+                                        setEditDisplayName(e.target.value)
+                                      }
+                                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                                    />
+                                  </div>
+
+                                  {isStaff ? (
+                                    <>
+                                      <div className="space-y-1">
+                                        <label className="block text-[11px] font-semibold text-slate-300">
+                                          Username Login
+                                        </label>
+                                        <input
+                                          type="text"
+                                          required
+                                          value={editUsername}
+                                          onChange={(e) =>
+                                            setEditUsername(e.target.value)
+                                          }
+                                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <label className="block text-[11px] font-semibold text-slate-300">
+                                          Email (Opsional)
+                                        </label>
+                                        <input
+                                          type="email"
+                                          value={editContactEmail}
+                                          onChange={(e) =>
+                                            setEditContactEmail(e.target.value)
+                                          }
+                                          placeholder="Kosongkan jika tidak perlu"
+                                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <label className="block text-[11px] font-semibold text-slate-300">
+                                          Kata Sandi Baru (Opsional)
+                                        </label>
+                                        <input
+                                          type="password"
+                                          value={editPassword}
+                                          onChange={(e) =>
+                                            setEditPassword(e.target.value)
+                                          }
+                                          placeholder="Kosongkan jika tetap"
+                                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                                        />
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <div className="space-y-1">
+                                      <label className="block text-[11px] font-semibold text-slate-300">
+                                        Email Google / Gmail
+                                      </label>
+                                      <input
+                                        type="email"
+                                        required
+                                        disabled={user.isOwner}
+                                        value={editEmail}
+                                        onChange={(e) =>
+                                          setEditEmail(e.target.value)
+                                        }
+                                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] disabled:opacity-60 text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                                      />
+                                    </div>
+                                  )}
+
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-300">
+                                      Departemen
+                                    </label>
+                                    <select
+                                      value={editDepartment}
+                                      onChange={(e) =>
+                                        setEditDepartment(e.target.value)
+                                      }
+                                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                                    >
+                                      {departments.map((dept) => (
+                                        <option key={dept} value={dept}>
+                                          {dept}
+                                        </option>
+                                      ))}
+                                      <option value="__custom__">
+                                        + Tulis Departemen Lain...
+                                      </option>
+                                    </select>
+                                  </div>
+
+                                  {editDepartment === '__custom__' && (
+                                    <div className="space-y-1">
+                                      <label className="block text-[11px] font-semibold text-slate-300">
+                                        Nama Departemen Baru
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        value={editCustomDepartment}
+                                        onChange={(e) =>
+                                          setEditCustomDepartment(e.target.value)
+                                        }
+                                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                                      />
+                                    </div>
+                                  )}
+
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-300">
+                                      Nomor WhatsApp (Wajib)
+                                    </label>
+                                    <input
+                                      type="tel"
+                                      required
+                                      value={editWhatsapp}
+                                      onChange={(e) =>
+                                        setEditWhatsapp(e.target.value)
+                                      }
+                                      placeholder="081234567890"
+                                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white tabular-nums placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                  <p className="text-[11px] font-semibold text-slate-300">
+                                    Akses Menu ({editPermissions.length} dipilih)
+                                  </p>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                    {MENU_OPTIONS.map((opt) => {
+                                      const checked = hasEffectivePermission(
+                                        editPermissions,
+                                        opt.key
+                                      );
+                                      const locked =
+                                        user.isOwner && opt.key === 'users';
+                                      return (
+                                        <label
+                                          key={opt.key}
+                                          className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-xs select-none ${
+                                            locked
+                                              ? 'border-[#1E3A63] bg-[#0E2242] text-slate-400 cursor-not-allowed'
+                                              : checked
+                                                ? 'border-[#D4A853] bg-[#D4A853]/15 text-white cursor-pointer'
+                                                : 'border-[#254578] bg-[#132B52] text-slate-300 hover:bg-[#193768] cursor-pointer'
+                                          }`}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            disabled={locked}
+                                            onChange={() =>
+                                              setEditPermissions((prev) =>
+                                                toggleGranularPermission(
+                                                  prev,
+                                                  opt.key
+                                                )
+                                              )
+                                            }
+                                            className="mt-0.5 w-4 h-4 accent-[#D4A853] rounded shrink-0"
+                                          />
+                                          <div className="min-w-0">
+                                            <span className="block font-bold">
+                                              {opt.label}
+                                            </span>
+                                            <span className="block text-[11px] text-slate-400 leading-snug">
+                                              {opt.desc}
+                                            </span>
+                                          </div>
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#1E3A63]">
+                                  <div className="flex flex-wrap items-center gap-4">
+                                    <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        disabled={user.isOwner}
+                                        checked={
+                                          user.isOwner ? true : editIsActive
+                                        }
+                                        onChange={(e) =>
+                                          setEditIsActive(e.target.checked)
+                                        }
+                                        className="w-4 h-4 accent-[#D4A853] rounded"
+                                      />
+                                      <span>Akun Aktif</span>
+                                    </label>
+                                    <label className="inline-flex items-center gap-2 text-xs text-[#E7C675] font-medium cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={editIsDeptAdmin}
+                                        onChange={(e) =>
+                                          setEditIsDeptAdmin(e.target.checked)
+                                        }
+                                        className="w-4 h-4 accent-[#D4A853] rounded"
+                                      />
+                                      <span>Admin Departemen (WA)</span>
+                                    </label>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 self-end sm:self-auto">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingUserId(null)}
+                                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-medium text-slate-200 hover:bg-[#193768]"
+                                    >
+                                      Batal
+                                    </button>
+                                    <button
+                                      type="submit"
+                                      disabled={editSubmitting}
+                                      className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] text-xs font-bold whitespace-nowrap"
+                                    >
+                                      {editSubmitting ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Check className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>Simpan Perubahan</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </form>
+                            )}
+                          </div>
                         );
                       })}
-                    </div>
-
-                    {/* Actions: Edit, Password, Active toggle, Delete */}
-                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => startEditingUser(user)}
-                        className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap ${
-                          isEditingThis
-                            ? 'border-[#D4A853] bg-[#D4A853]/20 text-[#E7C675]'
-                            : 'border-[#254578] bg-[#132B52] text-slate-200 hover:bg-[#193768]'
-                        }`}
-                      >
-                        <Pencil className="w-3.5 h-3.5 text-[#E7C675]" />
-                        <span>{isEditingThis ? 'Tutup Edit' : 'Edit'}</span>
-                      </button>
-
-                      {isStaff && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setResetPasswordUserId(
-                              resetPasswordUserId === user.id ? null : user.id
-                            );
-                            setResetPasswordValue('');
-                          }}
-                          className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-medium text-slate-200 hover:bg-[#193768] inline-flex items-center gap-1 whitespace-nowrap"
-                        >
-                          <KeyRound className="w-3.5 h-3.5 text-[#E7C675]" />
-                          <span>Sandi</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={user.isOwner || isBusy}
-                        onClick={() => void handleToggleUserActive(user)}
-                        className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
-                          user.isActive
-                            ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                            : 'border-[#254578] bg-[#132B52] text-slate-400 hover:bg-[#193768]'
-                        } disabled:opacity-60`}
-                      >
-                        {isBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin inline mr-1" />
-                        ) : null}
-                        {user.isActive ? 'Aktif' : 'Nonaktif'}
-                      </button>
-
-                      {!user.isOwner &&
-                        !isSelf &&
-                        (confirmDeleteId === user.id ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleDeleteUser(user)}
-                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700"
-                            >
-                              Hapus
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-slate-200 hover:bg-[#193768]"
-                            >
-                              Batal
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(user.id)}
-                            aria-label={`Hapus akses ${user.displayName}`}
-                            className="min-h-[36px] min-w-[36px] p-2 rounded-xl border border-[#254578] bg-[#132B52] text-slate-300 hover:text-red-300 hover:border-red-400/40 hover:bg-red-500/20 transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        ))}
-                    </div>
-                  </div>
-
-                  {/* Full Edit User Inline Panel */}
-                  {isEditingThis && (
-                    <form
-                      onSubmit={(e) => void handleSaveEditedUser(e, user)}
-                      className="mt-2 rounded-2xl border border-[#D4A853]/45 bg-[#071122] p-4 space-y-4"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs sm:text-sm font-bold text-[#E7C675]">
-                          Edit Pengguna: {user.displayName}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setEditingUserId(null)}
-                          className="text-slate-400 hover:text-white p-1"
-                          aria-label="Tutup panel edit"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                        <div className="space-y-1">
-                          <label className="block text-[11px] font-semibold text-slate-300">
-                            Nama Lengkap
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={editDisplayName}
-                            onChange={(e) => setEditDisplayName(e.target.value)}
-                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
-                          />
-                        </div>
-
-                        {isStaff ? (
-                          <>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] font-semibold text-slate-300">
-                                Username Login
-                              </label>
-                              <input
-                                type="text"
-                                required
-                                value={editUsername}
-                                onChange={(e) => setEditUsername(e.target.value)}
-                                className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] font-semibold text-slate-300">
-                                Email (Opsional)
-                              </label>
-                              <input
-                                type="email"
-                                value={editContactEmail}
-                                onChange={(e) =>
-                                  setEditContactEmail(e.target.value)
-                                }
-                                placeholder="Kosongkan jika tidak perlu"
-                                className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] font-semibold text-slate-300">
-                                Kata Sandi Baru (Opsional)
-                              </label>
-                              <input
-                                type="password"
-                                value={editPassword}
-                                onChange={(e) => setEditPassword(e.target.value)}
-                                placeholder="Kosongkan jika tetap"
-                                className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-                              />
-                            </div>
-                          </>
-                        ) : (
-                          <div className="space-y-1">
-                            <label className="block text-[11px] font-semibold text-slate-300">
-                              Email Google / Gmail
-                            </label>
-                            <input
-                              type="email"
-                              required
-                              disabled={user.isOwner}
-                              value={editEmail}
-                              onChange={(e) => setEditEmail(e.target.value)}
-                              className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] disabled:opacity-60 text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
-                            />
-                          </div>
-                        )}
-
-                        <div className="space-y-1">
-                          <label className="block text-[11px] font-semibold text-slate-300">
-                            Departemen
-                          </label>
-                          <select
-                            value={editDepartment}
-                            onChange={(e) => setEditDepartment(e.target.value)}
-                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
-                          >
-                            {departments.map((dept) => (
-                              <option key={dept} value={dept}>
-                                {dept}
-                              </option>
-                            ))}
-                            <option value="__custom__">+ Tulis Departemen Lain...</option>
-                          </select>
-                        </div>
-
-                        {editDepartment === '__custom__' && (
-                          <div className="space-y-1">
-                            <label className="block text-[11px] font-semibold text-slate-300">
-                              Nama Departemen Baru
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              value={editCustomDepartment}
-                              onChange={(e) =>
-                                setEditCustomDepartment(e.target.value)
-                              }
-                              className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
-                            />
-                          </div>
-                        )}
-
-                        <div className="space-y-1">
-                          <label className="block text-[11px] font-semibold text-slate-300">
-                            Nomor WhatsApp (Wajib)
-                          </label>
-                          <input
-                            type="tel"
-                            required
-                            value={editWhatsapp}
-                            onChange={(e) => setEditWhatsapp(e.target.value)}
-                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white tabular-nums focus:outline-none focus:border-[#D4A853]"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="space-y-2">
-                        <p className="text-[11px] font-semibold text-slate-300">
-                          Akses Menu
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          {MENU_OPTIONS.map((opt) => {
-                            const checked = hasEffectivePermission(
-                              editPermissions,
-                              opt.key
-                            );
-                            const locked = user.isOwner && opt.key === 'users';
-                            return (
-                              <label
-                                key={opt.key}
-                                className={`inline-flex items-center gap-2 min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-medium select-none whitespace-nowrap ${
-                                  locked
-                                    ? 'border-[#1E3A63] bg-[#0E2242] text-slate-400 cursor-not-allowed'
-                                    : checked
-                                      ? 'border-[#D4A853] bg-[#D4A853]/15 text-white cursor-pointer'
-                                      : 'border-[#254578] bg-[#132B52] text-slate-300 cursor-pointer'
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={locked}
-                                  onChange={() =>
-                                    setEditPermissions((prev) =>
-                                      toggleGranularPermission(prev, opt.key)
-                                    )
-                                  }
-                                  className="w-4 h-4 accent-[#D4A853] rounded shrink-0"
-                                />
-                                <span>{opt.label}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#1E3A63]">
-                        <div className="flex flex-wrap items-center gap-4">
-                          <label className="inline-flex items-center gap-2 text-xs text-slate-200">
-                            <input
-                              type="checkbox"
-                              disabled={user.isOwner}
-                              checked={user.isOwner ? true : editIsActive}
-                              onChange={(e) => setEditIsActive(e.target.checked)}
-                              className="w-4 h-4 accent-[#D4A853] rounded"
-                            />
-                            <span>Akun Aktif</span>
-                          </label>
-                          <label className="inline-flex items-center gap-2 text-xs text-[#E7C675] font-medium">
-                            <input
-                              type="checkbox"
-                              checked={editIsDeptAdmin}
-                              onChange={(e) =>
-                                setEditIsDeptAdmin(e.target.checked)
-                              }
-                              className="w-4 h-4 accent-[#D4A853] rounded"
-                            />
-                            <span>Admin Departemen (WA)</span>
-                          </label>
-                        </div>
-
-                        <div className="flex items-center gap-2 self-end sm:self-auto">
-                          <button
-                            type="button"
-                            onClick={() => setEditingUserId(null)}
-                            className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-medium text-slate-200 hover:bg-[#193768]"
-                          >
-                            Batal
-                          </button>
-                          <button
-                            type="submit"
-                            disabled={editSubmitting}
-                            className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] text-xs font-bold whitespace-nowrap"
-                          >
-                            {editSubmitting ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Check className="w-3.5 h-3.5" />
-                            )}
-                            <span>Simpan Perubahan</span>
-                          </button>
-                        </div>
-                      </div>
-                    </form>
-                  )}
-
-                  {editingWaId === user.id && (
-                    <div className="pt-2 border-t border-[#1E3A63] flex flex-wrap items-center gap-2">
-                      <input
-                        type="tel"
-                        value={editingWaValue}
-                        onChange={(e) => setEditingWaValue(e.target.value)}
-                        placeholder="Nomor WhatsApp (mis. 081234567890)"
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white tabular-nums placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-                      />
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleSaveUserWhatsApp(user)}
-                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold whitespace-nowrap"
-                      >
-                        Simpan WA
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingWaId(null);
-                          setEditingWaValue('');
-                        }}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-slate-200 hover:bg-[#193768]"
-                      >
-                        Batal
-                      </button>
-                    </div>
-                  )}
-
-                  {isStaff && resetPasswordUserId === user.id && (
-                    <div className="pt-2 border-t border-[#1E3A63] flex flex-wrap items-center gap-2">
-                      <input
-                        type="password"
-                        value={resetPasswordValue}
-                        onChange={(e) => setResetPasswordValue(e.target.value)}
-                        placeholder={`Kata sandi baru untuk @${user.username}`}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-                      />
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleResetStaffPassword(user)}
-                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold whitespace-nowrap"
-                      >
-                        Simpan Sandi
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setResetPasswordUserId(null);
-                          setResetPasswordValue('');
-                        }}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-slate-200 hover:bg-[#193768]"
-                      >
-                        Batal
-                      </button>
                     </div>
                   )}
                 </div>

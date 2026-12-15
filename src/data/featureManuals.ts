@@ -135,27 +135,27 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
   'it-wifi': {
     key: 'it-wifi',
     title: 'Manual WiFi Signal Analyzer',
-    subtitle: 'Pengukuran sinyal dan kestabilan koneksi otomatis di browser tanpa install file tambahan.',
+    subtitle: 'Pembacaan RSSI dBm, SSID, Link Speed & Channel asli lewat APK Android Aston Mataram, dengan mode estimasi otomatis di browser.',
     icon: Wifi,
     steps: [
       {
-        heading: '1. Otomatis Aktif Saat Dibuka',
+        heading: '1. Mode Chip HP Asli (Via APK Android)',
         detail:
-          'Begitu menu WiFi Signal dibuka, sistem langsung mengukur estimasi kekuatan sinyal (dBm eq.), Ping (RTT), Jitter, Downlink, dan kestabilan koneksi secara real-time tanpa perlu install aplikasi atau agen apa pun.',
+          'Buka dashboard lewat APK Aston Mataram (project tersedia di folder android-wifi-app / GitHub Actions). Izinkan akses Lokasi & pastikan GPS aktif agar chip Wi-Fi HP terbaca langsung: RSSI dBm presisi, SSID, BSSID/MAC, Link Speed Mbps, Frekuensi, dan Channel.',
       },
       {
-        heading: '2. Tab Meter & Grafik Real-Time',
+        heading: '2. Tab Meter, Channel, Grafik & List AP Sekitar',
         detail:
-          'Pantau jarum meteran, nilai Max / Min / Rata-rata, tombol Clear reset statistik, serta grafik kestabilan sinyal dari waktu ke waktu sambil berjalan mengecek area kamar atau lobi.',
+          'Pada mode APK, tab Channel menampilkan spektrum 2.4 GHz & 5 GHz untuk mengecek bentrok channel, tab Grafik memantau perubahan dBm real-time, dan tab List menampilkan daftar seluruh Wi-Fi di sekitar beserta kekuatannya.',
       },
       {
-        heading: '3. Tab Kualitas & Detail Link',
+        heading: '3. Mode Browser Biasa (Tanpa APK)',
         detail:
-          'Menampilkan indikator kepadatan jaringan dari jitter dan packet drop secara otomatis beserta rincian koneksi IP, server POP, dan panduan standar kekuatan dBm.',
+          'Jika dibuka dari Chrome/Safari biasa tanpa APK, sistem otomatis berjalan dalam mode estimasi dari kalibrasi baseline server karena browser memblokir akses langsung ke chip Wi-Fi HP.',
       },
     ],
     notes: [
-      'Langsung bekerja otomatis di semua browser HP dan laptop tanpa instalasi.',
+      'Gunakan workflow GitHub Actions "Build Android WiFi APK" atau Android Studio pada folder android-wifi-app untuk menghasilkan file .apk siap pasang.',
     ],
   },
   signage: {
@@ -521,27 +521,27 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
   'it-wifi': {
     key: 'it-wifi',
     title: 'WiFi Signal Analyzer Manual',
-    subtitle: 'Automatic browser signal & stability meter with zero installation.',
+    subtitle: 'Reads real phone RSSI dBm, SSID, Link Speed & Channel via the Aston Mataram Android APK, with automatic browser fallback.',
     icon: Wifi,
     steps: [
       {
-        heading: '1. Automatic Live Measurement',
+        heading: '1. Real Phone Hardware Mode (Android APK)',
         detail:
-          'As soon as WiFi Signal opens, the analyzer immediately measures estimated signal strength (dBm eq.), RTT latency, jitter, downlink speed, and link stability in real time without installing any agent.',
+          'Open the dashboard using the Aston Mataram Android APK (project in android-wifi-app / GitHub Actions). Grant Location permission and turn GPS on to read native Wi-Fi chip RSSI dBm, SSID, BSSID/MAC, Link Speed Mbps, Frequency, and Channel.',
       },
       {
-        heading: '2. Meter & Real-Time Graph Tabs',
+        heading: '2. Meter, Channel Spectrum, Graph & Nearby AP List',
         detail:
-          'Track the analog gauge, Max/Min/Average readouts, Clear reset control, and live stability history graph while walking through hotel rooms or lobbies.',
+          'In APK mode, the Channel tab plots 2.4 GHz & 5 GHz channel overlap, Graph records live RSSI changes, and List displays all nearby Wi-Fi networks sorted by signal strength.',
       },
       {
-        heading: '3. Quality & Detail Tabs',
+        heading: '3. Standard Browser Fallback',
         detail:
-          'Displays automatic link congestion analysis via jitter and packet drops along with full connection telemetry and dBm threshold guidelines.',
+          'When opened in Chrome or Safari without the APK, the panel runs an automatic server-baseline latency estimate because web browsers block direct hardware Wi-Fi access.',
       },
     ],
     notes: [
-      'Works automatically on phones and laptops without installing any extra files.',
+      'Run the "Build Android WiFi APK" GitHub Actions workflow or open android-wifi-app in Android Studio to compile the .apk file.',
     ],
   },
   signage: {

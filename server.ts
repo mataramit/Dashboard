@@ -12,15 +12,6 @@ import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import {
-  getApp as getAdminApp,
-  getApps as getAdminApps,
-  initializeApp as initializeAdminApp,
-} from 'firebase-admin/app';
-import {
-  getAuth as getAdminAuth,
-  type Auth as FirebaseAdminAuth,
-} from 'firebase-admin/auth';
 import { fleetStore, isForceLogoutExcludedPackage } from './server/fleetStore.ts';
 import { proxyGoogleDriveMedia } from './server/gdriveMediaProxy.ts';
 import {
@@ -41,7 +32,6 @@ import {
 } from './server/signageStore.ts';
 import { buildZipBuffer, collectDirectoryEntries } from './server/zipArchive.ts';
 import {
-  OWNER_ADMIN_EMAIL,
   isValidWhatsAppNumber,
   normalizeEmail,
   normalizeWhatsAppNumber,
@@ -87,13 +77,6 @@ import {
   type WebPushSendResult,
 } from './server/webPush.ts';
 import { attachAstonRemote } from './server/astonRemoteServer.ts';
-import {
-  buildWifiCrossPlatformAgentMjs,
-  buildWifiWindowsAgentBat,
-  sanitizeWifiSnapshotPayload,
-  scanHostOsWifi,
-  type WifiScanSnapshot,
-} from './server/wifiScanner.ts';
 import type { SignageMediaItem, SignageTransitionType } from './src/types';
 
 const execFileAsync = promisify(execFile);
@@ -672,12 +655,11 @@ async function detectPairAndTranslateText(
 }
 
 // ============================================================================
-// Firebase Auth ID Token Verification, HMAC Sessions & Per-Menu Access Control
+// HMAC Sessions, Password Auth & Per-Menu Access Control
 // ============================================================================
 const SESSION_COOKIE_NAME = 'aston_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-const OAUTH_EXCHANGE_TTL_MS = 2 * 60 * 1000;
+
 function resolveNodeSessionSecret(): string {
   const fromEnv = (process.env.SESSION_SECRET || '').trim();
   if (fromEnv) return fromEnv;
@@ -701,150 +683,6 @@ function resolveNodeSessionSecret(): string {
 
 const SESSION_SECRET = resolveNodeSessionSecret();
 
-interface FirebaseAppletConfig {
-  projectId?: string;
-  firestoreDatabaseId?: string;
-}
-
-let firebaseConfigData: FirebaseAppletConfig | null = null;
-let firebaseAdminAuth: FirebaseAdminAuth | null = null;
-
-try {
-  const fbConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
-  if (fs.existsSync(fbConfigPath)) {
-    const parsed = JSON.parse(
-      fs.readFileSync(fbConfigPath, 'utf-8')
-    ) as FirebaseAppletConfig;
-    if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
-      firebaseConfigData = parsed;
-      const adminApp =
-        getAdminApps().length > 0
-          ? getAdminApp()
-          : initializeAdminApp({ projectId: parsed.projectId });
-      firebaseAdminAuth = getAdminAuth(adminApp);
-    }
-  }
-} catch (err) {
-  console.error('Failed to initialize Firebase Admin Auth:', err);
-}
-
-interface FirestoreRestValue {
-  stringValue?: string;
-  booleanValue?: boolean;
-  arrayValue?: {
-    values?: FirestoreRestValue[];
-  };
-}
-
-interface FirestoreRestDoc {
-  fields?: Record<string, FirestoreRestValue>;
-}
-
-async function syncUserAccessFromFirestore(
-  email: string,
-  idToken: string,
-  profile: { name?: string; picture?: string }
-): Promise<void> {
-  const cleanEmail = normalizeEmail(email);
-  const projectId = firebaseConfigData?.projectId;
-  const databaseId = firebaseConfigData?.firestoreDatabaseId || '(default)';
-  if (!cleanEmail || !projectId || !idToken) return;
-
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId
-  )}/databases/${encodeURIComponent(
-    databaseId
-  )}/documents/userAccess/${encodeURIComponent(cleanEmail)}`;
-
-  try {
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-      signal: AbortSignal.timeout(6000),
-    });
-
-    if (res.status === 404) {
-      if (cleanEmail === OWNER_ADMIN_EMAIL) {
-        usersStore.recordUserLogin(cleanEmail, profile);
-      } else {
-        usersStore.deleteUserByEmail(cleanEmail);
-      }
-      return;
-    }
-
-    if (!res.ok) {
-      return;
-    }
-
-    const docJson = (await res.json()) as FirestoreRestDoc;
-    const fields = docJson.fields ?? {};
-    const existingLocal = usersStore.findUserByEmail(cleanEmail);
-    const hasCustomProfile = Boolean(existingLocal?.profileUpdatedAt);
-
-    const firestoreDisplayName =
-      typeof fields.displayName?.stringValue === 'string' &&
-      fields.displayName.stringValue.trim()
-        ? fields.displayName.stringValue.trim()
-        : profile.name || cleanEmail.split('@')[0];
-    const displayName = hasCustomProfile
-      ? existingLocal?.displayName || firestoreDisplayName
-      : firestoreDisplayName;
-    const isActive = Boolean(fields.isActive?.booleanValue);
-    const rawPerms =
-      fields.permissions?.arrayValue?.values
-        ?.map((v) => v.stringValue)
-        .filter((v): v is string => typeof v === 'string') ?? [];
-    const permissions = sanitizePermissions(rawPerms);
-    const firestoreDept =
-      typeof fields.department?.stringValue === 'string' &&
-      fields.department.stringValue.trim()
-        ? fields.department.stringValue.trim().slice(0, 80)
-        : undefined;
-    const department = hasCustomProfile
-      ? existingLocal?.department
-      : firestoreDept;
-    const whatsappRaw =
-      typeof fields.whatsappNumber?.stringValue === 'string'
-        ? normalizeWhatsAppNumber(fields.whatsappNumber.stringValue)
-        : '';
-    const firestoreWa = isValidWhatsAppNumber(whatsappRaw)
-      ? whatsappRaw
-      : undefined;
-    const whatsappNumber = hasCustomProfile
-      ? existingLocal?.whatsappNumber
-      : firestoreWa;
-    const hasDeptAdminField = fields.isDepartmentAdmin?.booleanValue !== undefined;
-    const isDepartmentAdmin = Boolean(fields.isDepartmentAdmin?.booleanValue);
-
-    usersStore.upsertUser({
-      email: cleanEmail,
-      displayName,
-      ...(department !== undefined ? { department } : {}),
-      ...(whatsappNumber !== undefined ? { whatsappNumber } : {}),
-      ...(hasDeptAdminField ? { isDepartmentAdmin } : {}),
-      permissions,
-      isActive,
-    });
-    usersStore.recordUserLogin(cleanEmail, {
-      name: profile.name || displayName,
-      picture: hasCustomProfile
-        ? undefined
-        : typeof fields.avatarUrl?.stringValue === 'string' &&
-            fields.avatarUrl.stringValue
-          ? fields.avatarUrl.stringValue
-          : profile.picture,
-    });
-  } catch {
-    // Non-fatal: fall back gracefully to existing local cache if offline/timeout
-  }
-}
-
-const KNOWN_CLOUD_RUN_CALLBACKS = [
-  'https://ais-dev-cb4fcvtl6blaf5kzpqn76d-272287348708.asia-east1.run.app/auth/callback',
-  'https://ais-pre-cb4fcvtl6blaf5kzpqn76d-272287348708.asia-east1.run.app/auth/callback',
-];
-
 interface SessionTokenPayload {
   email: string;
   name: string;
@@ -852,79 +690,6 @@ interface SessionTokenPayload {
   authType?: UserAuthType;
   username?: string;
   exp: number;
-}
-
-const oauthStates = new Map<string, { createdAt: number; redirectUri: string }>();
-const oauthExchangeCodes = new Map<
-  string,
-  {
-    createdAt: number;
-    token: string;
-    email: string;
-    name: string;
-    picture?: string;
-  }
->();
-
-function cleanupOAuthMaps(): void {
-  const now = Date.now();
-  for (const [k, v] of oauthStates.entries()) {
-    if (now - v.createdAt > OAUTH_STATE_TTL_MS) oauthStates.delete(k);
-  }
-  for (const [k, v] of oauthExchangeCodes.entries()) {
-    if (now - v.createdAt > OAUTH_EXCHANGE_TTL_MS) oauthExchangeCodes.delete(k);
-  }
-}
-
-function escapeHtmlText(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function isGoogleOAuthConfigured(): boolean {
-  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
-  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
-  return Boolean(
-    clientId &&
-      clientSecret &&
-      clientId !== 'MY_GOOGLE_CLIENT_ID' &&
-      clientSecret !== 'MY_GOOGLE_CLIENT_SECRET'
-  );
-}
-
-function resolveRequestOrigin(req: express.Request): string {
-  const envUrl = (process.env.APP_URL || '').trim();
-  if (envUrl && envUrl !== 'MY_APP_URL') {
-    try {
-      const parsed = new URL(envUrl);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed.origin;
-      }
-    } catch {
-      // fall through to request headers
-    }
-  }
-  const forwardedHost =
-    typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host'].split(',')[0].trim()
-      : undefined;
-  const host = forwardedHost || req.get('host') || `localhost:${PORT}`;
-  const forwardedProto =
-    typeof req.headers['x-forwarded-proto'] === 'string'
-      ? req.headers['x-forwarded-proto'].split(',')[0].trim()
-      : req.protocol || 'https';
-  const proto = host.startsWith('localhost') || host.startsWith('127.0.0.1') ? forwardedProto : 'https';
-  return `${proto}://${host}`;
-}
-
-function getCallbackUrls(req: express.Request): string[] {
-  const current = `${resolveRequestOrigin(req)}/auth/callback`;
-  const all = [current, ...KNOWN_CLOUD_RUN_CALLBACKS];
-  return Array.from(new Set(all));
 }
 
 function signSessionToken(payload: SessionTokenPayload): string {
@@ -969,7 +734,7 @@ function verifySessionToken(token: string): SessionTokenPayload | null {
       email: normalizeEmail(parsed.email),
       name: typeof parsed.name === 'string' && parsed.name ? parsed.name : parsed.email,
       picture: typeof parsed.picture === 'string' ? parsed.picture : undefined,
-      authType: parsed.authType === 'staff' ? 'staff' : 'google',
+      authType: 'staff',
       username: typeof parsed.username === 'string' ? parsed.username : undefined,
       exp: parsed.exp,
     };
@@ -1026,101 +791,24 @@ async function verifyRemoteWsAuth(
   req: http.IncomingMessage,
   explicitToken?: string
 ): Promise<boolean> {
-  const tryToken = async (rawToken: string): Promise<boolean> => {
+  const tryToken = (rawToken: string): boolean => {
     const hmacPayload = verifySessionToken(rawToken);
-    if (hmacPayload) {
-      const user = resolveSessionUser(hmacPayload);
-      return Boolean(
-        user.isRegistered && user.isActive && user.permissions.includes('remote')
-      );
-    }
-    if (firebaseAdminAuth && rawToken.split('.').length === 3) {
-      try {
-        const decoded = await firebaseAdminAuth.verifyIdToken(rawToken);
-        if (decoded.email && decoded.email_verified === true) {
-          const cleanEmail = normalizeEmail(decoded.email);
-          await syncUserAccessFromFirestore(cleanEmail, rawToken, {
-            name: typeof decoded.name === 'string' ? decoded.name : undefined,
-            picture:
-              typeof decoded.picture === 'string' ? decoded.picture : undefined,
-          });
-          const user = resolveSessionUser({
-            email: cleanEmail,
-            name: typeof decoded.name === 'string' ? decoded.name : cleanEmail,
-            exp: Date.now() + SESSION_TTL_MS,
-          });
-          return Boolean(
-            user.isRegistered &&
-              user.isActive &&
-              user.permissions.includes('remote')
-          );
-        }
-      } catch {
-        return false;
-      }
-    }
-    return false;
+    if (!hmacPayload) return false;
+    const user = resolveSessionUser(hmacPayload);
+    return Boolean(
+      user.isRegistered && user.isActive && user.permissions.includes('remote')
+    );
   };
 
-  if (explicitToken && (await tryToken(explicitToken))) {
+  if (explicitToken && tryToken(explicitToken)) {
     return true;
   }
   const cookies = parseCookieHeader(req.headers.cookie);
   const cookieToken = cookies[SESSION_COOKIE_NAME];
-  if (cookieToken && (await tryToken(cookieToken))) {
+  if (cookieToken && tryToken(cookieToken)) {
     return true;
   }
   return false;
-}
-
-async function extractSessionAuthWithFirebaseFallback(req: express.Request): Promise<{
-  payload: SessionTokenPayload | null;
-  viaCookie: boolean;
-}> {
-  const syncResult = extractSessionAuth(req);
-  if (syncResult.payload) {
-    return syncResult;
-  }
-
-  const authHeader = req.headers.authorization;
-  if (
-    firebaseAdminAuth &&
-    typeof authHeader === 'string' &&
-    authHeader.startsWith('Bearer ')
-  ) {
-    const idToken = authHeader.slice(7).trim();
-    if (idToken.split('.').length === 3) {
-      try {
-        const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
-        if (decoded.email && decoded.email_verified === true) {
-          const cleanEmail = normalizeEmail(decoded.email);
-          const displayName =
-            typeof decoded.name === 'string' && decoded.name.trim()
-              ? decoded.name.trim()
-              : cleanEmail.split('@')[0];
-          const picture =
-            typeof decoded.picture === 'string' ? decoded.picture : undefined;
-          await syncUserAccessFromFirestore(cleanEmail, idToken, {
-            name: displayName,
-            picture,
-          });
-          return {
-            payload: {
-              email: cleanEmail,
-              name: displayName,
-              picture,
-              exp: Date.now() + SESSION_TTL_MS,
-            },
-            viaCookie: false,
-          };
-        }
-      } catch {
-        return { payload: null, viaCookie: false };
-      }
-    }
-  }
-
-  return { payload: null, viaCookie: false };
 }
 
 function isRequestHttps(req: express.Request): boolean {
@@ -1129,6 +817,15 @@ function isRequestHttps(req: express.Request): boolean {
     return proto.split(',')[0].trim().toLowerCase() === 'https';
   }
   return req.secure || req.protocol === 'https';
+}
+
+function resolveRequestOrigin(req: express.Request): string {
+  const proto = isRequestHttps(req) ? 'https' : 'http';
+  const host =
+    (typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : req.get('host')) || `localhost:${PORT}`;
+  return `${proto}://${host}`;
 }
 
 function setSessionCookie(
@@ -1217,7 +914,7 @@ function resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
       email: payload.email,
       name: payload.name,
       picture: payload.picture,
-      authType: payload.authType === 'staff' ? 'staff' : 'google',
+      authType: 'staff',
       username: payload.username,
       isRegistered: false,
       isActive: false,
@@ -1233,7 +930,7 @@ function resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
     picture: dbUser.profileUpdatedAt
       ? dbUser.avatarUrl
       : dbUser.avatarUrl || payload.picture,
-    authType: dbUser.authType ?? (dbUser.username ? 'staff' : 'google'),
+    authType: 'staff',
     username: dbUser.username,
     department: dbUser.department,
     whatsappNumber: dbUser.whatsappNumber,
@@ -1245,9 +942,19 @@ function resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
   };
 }
 
+function getActorKeyForUser(user: {
+  username?: string;
+  email?: string;
+}): string {
+  if (user.username && user.username.trim()) {
+    return `staff:${user.username.trim().toLowerCase()}`;
+  }
+  return `staff:${(user.email || 'user').trim().toLowerCase()}`;
+}
+
 function toFoActor(user: ResolvedSessionUser): FoActorInfo {
   return {
-    key: user.authType === 'staff' && user.username ? `staff:${user.username}` : `google:${user.email}`,
+    key: getActorKeyForUser(user),
     name: user.name,
     department: user.department || '-',
     whatsappNumber: user.whatsappNumber,
@@ -1255,8 +962,8 @@ function toFoActor(user: ResolvedSessionUser): FoActorInfo {
   };
 }
 
-const requireRegisteredUser: express.RequestHandler = async (req, res, next) => {
-  const { payload, viaCookie } = await extractSessionAuthWithFirebaseFallback(req);
+const requireRegisteredUser: express.RequestHandler = (req, res, next) => {
+  const { payload, viaCookie } = extractSessionAuth(req);
   if (!payload) {
     res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
     return;
@@ -1281,8 +988,8 @@ function requireMenuPermission(permission: MenuPermissionKey): express.RequestHa
 }
 
 function requireAnyMenuPermission(permissions: MenuPermissionKey[]): express.RequestHandler {
-  return async (req, res, next) => {
-    const { payload, viaCookie } = await extractSessionAuthWithFirebaseFallback(req);
+  return (req, res, next) => {
+    const { payload, viaCookie } = extractSessionAuth(req);
     if (!payload) {
       res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
       return;
@@ -1309,10 +1016,10 @@ function requireAnyMenuPermission(permissions: MenuPermissionKey[]): express.Req
   };
 }
 
-const requireRemoteAdmin: express.RequestHandler = async (req, res, next) => {
-  const { payload, viaCookie } = await extractSessionAuthWithFirebaseFallback(req);
+const requireRemoteAdmin: express.RequestHandler = (req, res, next) => {
+  const { payload, viaCookie } = extractSessionAuth(req);
   if (!payload) {
-    res.status(401).json({ error: 'Silakan login dengan Google terlebih dahulu.' });
+    res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
     return;
   }
   if (viaCookie && !passesCsrfCheck(req)) {
@@ -1337,6 +1044,10 @@ const requireRemoteAdmin: express.RequestHandler = async (req, res, next) => {
 };
 
 async function startServer() {
+  await usersStore.applyEnvDefaultAdminPasswordIfNeeded(
+    process.env.ADMIN_DEFAULT_USERNAME,
+    process.env.ADMIN_DEFAULT_PASSWORD
+  );
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '20mb' }));
@@ -1529,12 +1240,14 @@ async function startServer() {
   };
 
   // ============================================================================
-  // Firebase Authentication & Users Access Control API
+  // Username & Password Authentication & Users Access Control API
   // ============================================================================
-  app.get('/api/auth/session', async (req, res) => {
+  app.get('/api/auth/session', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    const { payload } = await extractSessionAuthWithFirebaseFallback(req);
+    const { payload } = extractSessionAuth(req);
     const user = payload ? resolveSessionUser(payload) : null;
+    const needsSetup = usersStore.needsOwnerPasswordSetup();
+    const setupCandidate = needsSetup ? usersStore.getOwnerSetupCandidate() : null;
     const canSeeUsers = Boolean(
       user?.isRegistered && user?.isActive && user.permissions.includes('users')
     );
@@ -1550,9 +1263,8 @@ async function startServer() {
     }
     res.json({
       authenticated: Boolean(user),
-      firebaseAuthEnabled: Boolean(firebaseAdminAuth),
-      googleOAuthConfigured: Boolean(firebaseAdminAuth) || isGoogleOAuthConfigured(),
-      callbackUrls: getCallbackUrls(req),
+      ownerNeedsPasswordSetup: needsSetup,
+      ...(setupCandidate ? { ownerSuggestedUsername: setupCandidate.username } : {}),
       ...(refreshedToken ? { token: refreshedToken } : {}),
       user,
       ...(canSeeUsers
@@ -1564,289 +1276,49 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/firebase-session', async (req, res) => {
-    if (!firebaseAdminAuth) {
-      res.status(503).json({
-        error: 'Firebase Authentication belum dikonfigurasi di server.',
+  app.post('/api/auth/setup-owner', async (req, res) => {
+    if (!passesCsrfCheck(req)) {
+      res.status(403).json({ error: 'Validasi keamanan permintaan gagal.' });
+      return;
+    }
+    if (!usersStore.needsOwnerPasswordSetup()) {
+      res.status(409).json({
+        error: 'Akun Admin Utama sudah aktif dan memiliki kata sandi. Silakan login seperti biasa.',
       });
       return;
     }
-
-    const authHeader = req.headers.authorization;
-    const headerToken =
-      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-        ? authHeader.slice(7).trim()
-        : '';
-    const bodyToken =
-      typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
-    const idToken = bodyToken || headerToken;
-
-    if (!idToken) {
-      res.status(400).json({ error: 'Token Firebase tidak ditemukan.' });
-      return;
-    }
-
+    const username =
+      typeof req.body?.username === 'string' ? req.body.username : '';
+    const password =
+      typeof req.body?.password === 'string' ? req.body.password : '';
     try {
-      const decoded = await firebaseAdminAuth.verifyIdToken(idToken);
-      if (!decoded.email || decoded.email_verified !== true) {
-        res.status(403).json({
-          error: 'Akun Google Anda belum memiliki email terverifikasi.',
-        });
-        return;
-      }
-
-      const cleanEmail = normalizeEmail(decoded.email);
-      const displayName = (
-        (typeof decoded.name === 'string' && decoded.name.trim()) ||
-        cleanEmail.split('@')[0]
-      ).slice(0, 120);
-      const picture =
-        typeof decoded.picture === 'string' ? decoded.picture : undefined;
-
-      await syncUserAccessFromFirestore(cleanEmail, idToken, {
-        name: displayName,
-        picture,
-      });
-
-      const sessionToken = signSessionToken({
-        email: cleanEmail,
-        name: displayName,
-        picture,
+      const ownerRecord = await usersStore.setupOwnerCredentials(username, password);
+      const tokenPayload: SessionTokenPayload = {
+        email: ownerRecord.email,
+        name: ownerRecord.displayName,
+        authType: 'staff',
+        username: ownerRecord.username,
         exp: Date.now() + SESSION_TTL_MS,
-      });
-
+      };
+      const sessionToken = signSessionToken(tokenPayload);
       setSessionCookie(res, sessionToken, req);
-      const user = resolveSessionUser({
-        email: cleanEmail,
-        name: displayName,
-        picture,
-        exp: Date.now() + SESSION_TTL_MS,
-      });
-
-      res.json({
+      const user = resolveSessionUser(tokenPayload);
+      autoSyncDashboardSheets();
+      res.status(201).json({
+        ok: true,
         authenticated: true,
-        firebaseAuthEnabled: true,
-        googleOAuthConfigured: true,
-        callbackUrls: getCallbackUrls(req),
+        ownerNeedsPasswordSetup: false,
         token: sessionToken,
         user,
       });
     } catch (err) {
-      console.error('Firebase ID token verification failed:', err);
-      res.status(401).json({
-        error: 'Sesi Google Firebase tidak valid atau sudah kedaluwarsa. Silakan login ulang.',
-      });
-    }
-  });
-
-  app.get('/api/auth/google/url', (req, res) => {
-    cleanupOAuthMaps();
-    const callbackUrls = getCallbackUrls(req);
-    if (!isGoogleOAuthConfigured()) {
-      res.status(503).json({
-        missingConfig: true,
-        callbackUrls,
+      res.status(400).json({
         error:
-          'Google Sign-In belum dikonfigurasi. Tambahkan GOOGLE_CLIENT_ID dan GOOGLE_CLIENT_SECRET di panel Secrets.',
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengaktifkan akun Admin Utama.',
       });
-      return;
     }
-
-    const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
-    const redirectUri = `${resolveRequestOrigin(req)}/auth/callback`;
-    const state = crypto.randomBytes(24).toString('hex');
-    oauthStates.set(state, { createdAt: Date.now(), redirectUri });
-
-    const params = new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      response_type: 'code',
-      scope: 'openid email profile',
-      access_type: 'online',
-      prompt: 'select_account',
-      state,
-    });
-
-    res.json({
-      url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
-      callbackUrls,
-    });
-  });
-
-  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
-    cleanupOAuthMaps();
-
-    const renderPopupResult = (htmlBody: string, statusCode = 200) => {
-      res.status(statusCode);
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store');
-      res.send(htmlBody);
-    };
-
-    const rawError = typeof req.query.error === 'string' ? req.query.error : '';
-    if (rawError) {
-      renderPopupResult(
-        `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Dibatalkan</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Login Google Dibatalkan</h2><p style="margin:0 0 16px;color:#475569;">${escapeHtmlText(rawError)}</p><script>if(window.opener){window.opener.postMessage({type:'GOOGLE_OAUTH_ERROR',error:${JSON.stringify(rawError).replace(/</g, '\\u003c')}},'*');}setTimeout(function(){window.close();},1200);</script></body></html>`,
-        400
-      );
-      return;
-    }
-
-    const code = typeof req.query.code === 'string' ? req.query.code : '';
-    const state = typeof req.query.state === 'string' ? req.query.state : '';
-    const storedState = state ? oauthStates.get(state) : undefined;
-    if (state) oauthStates.delete(state);
-
-    if (!code || !storedState || Date.now() - storedState.createdAt > OAUTH_STATE_TTL_MS) {
-      renderPopupResult(
-        `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Sesi OAuth Kedaluwarsa</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Sesi Login Tidak Valid</h2><p style="margin:0;color:#475569;">Silakan tutup jendela ini dan ulangi proses Login dengan Google.</p></body></html>`,
-        400
-      );
-      return;
-    }
-
-    if (!isGoogleOAuthConfigured()) {
-      renderPopupResult(
-        `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Konfigurasi Belum Lengkap</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Konfigurasi Google OAuth Belum Tersedia</h2><p style="margin:0;color:#475569;">GOOGLE_CLIENT_ID atau GOOGLE_CLIENT_SECRET belum diatur di server.</p></body></html>`,
-        503
-      );
-      return;
-    }
-
-    try {
-      const tokenParams = new URLSearchParams({
-        code,
-        client_id: (process.env.GOOGLE_CLIENT_ID || '').trim(),
-        client_secret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
-        redirect_uri: storedState.redirectUri,
-        grant_type: 'authorization_code',
-      });
-
-      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: tokenParams.toString(),
-        signal: AbortSignal.timeout(10000),
-      });
-
-      const tokenJson = (await tokenRes.json()) as {
-        access_token?: string;
-        error_description?: string;
-        error?: string;
-      };
-
-      if (!tokenRes.ok || !tokenJson.access_token) {
-        throw new Error(
-          tokenJson.error_description || tokenJson.error || 'Gagal menukar kode otorisasi Google.'
-        );
-      }
-
-      const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
-        signal: AbortSignal.timeout(8000),
-      });
-      const profile = (await profileRes.json()) as {
-        email?: string;
-        email_verified?: boolean;
-        name?: string;
-        picture?: string;
-      };
-
-      if (!profileRes.ok || !profile.email || profile.email_verified !== true) {
-        throw new Error('Akun Google tidak memiliki email terverifikasi.');
-      }
-
-      const cleanEmail = normalizeEmail(profile.email);
-      const displayName = (profile.name || cleanEmail.split('@')[0]).slice(0, 120);
-      const picture = typeof profile.picture === 'string' ? profile.picture : undefined;
-
-      usersStore.recordUserLogin(cleanEmail, { name: displayName, picture });
-
-      const sessionToken = signSessionToken({
-        email: cleanEmail,
-        name: displayName,
-        picture,
-        exp: Date.now() + SESSION_TTL_MS,
-      });
-
-      setSessionCookie(res, sessionToken, req);
-
-      const exchangeCode = crypto.randomBytes(24).toString('hex');
-      oauthExchangeCodes.set(exchangeCode, {
-        createdAt: Date.now(),
-        token: sessionToken,
-        email: cleanEmail,
-        name: displayName,
-        picture,
-      });
-
-      const payloadScript = JSON.stringify({
-        type: 'GOOGLE_OAUTH_SUCCESS',
-        exchangeCode,
-      }).replace(/</g, '\\u003c');
-
-      renderPopupResult(`<!doctype html>
-<html lang="id">
-<head><meta charset="utf-8"><title>Login Berhasil — Aston Inn Mataram - Dashboard</title></head>
-<body style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#faf8f4;color:#14213d;text-align:center;padding:24px;">
-  <div style="background:#fff;border:1px solid #e8e3d9;border-radius:16px;padding:24px 28px;max-width:360px;box-shadow:0 10px 25px rgba(15,23,42,.08);">
-    <h2 style="margin:0 0 8px;font-size:18px;">Login Google Berhasil</h2>
-    <p style="margin:0;font-size:13px;color:#475569;">Jendela ini akan tertutup otomatis...</p>
-  </div>
-  <script>
-    (function() {
-      var msg = ${payloadScript};
-      try {
-        if (window.opener && !window.opener.closed) {
-          window.opener.postMessage(msg, '*');
-        }
-      } catch (e) {}
-      setTimeout(function() { window.close(); }, 350);
-    })();
-  </script>
-</body>
-</html>`);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Autentikasi Google gagal.';
-      renderPopupResult(
-        `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Gagal</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Login Google Gagal</h2><p style="margin:0;color:#b91c1c;">${escapeHtmlText(message)}</p><script>if(window.opener){window.opener.postMessage({type:'GOOGLE_OAUTH_ERROR',error:${JSON.stringify(message).replace(/</g, '\\u003c')}},'*');}</script></body></html>`,
-        400
-      );
-    }
-  });
-
-  app.post('/api/auth/exchange', (req, res) => {
-    cleanupOAuthMaps();
-    const exchangeCode =
-      typeof req.body?.exchangeCode === 'string' ? req.body.exchangeCode.trim() : '';
-    if (!exchangeCode) {
-      res.status(400).json({ error: 'Kode pertukaran sesi tidak valid.' });
-      return;
-    }
-
-    const entry = oauthExchangeCodes.get(exchangeCode);
-    oauthExchangeCodes.delete(exchangeCode);
-    if (!entry || Date.now() - entry.createdAt > OAUTH_EXCHANGE_TTL_MS) {
-      res.status(401).json({ error: 'Kode sesi Google sudah kedaluwarsa. Silakan login ulang.' });
-      return;
-    }
-
-    const payload = verifySessionToken(entry.token);
-    if (!payload) {
-      res.status(401).json({ error: 'Token sesi tidak valid.' });
-      return;
-    }
-
-    setSessionCookie(res, entry.token, req);
-    const user = resolveSessionUser(payload);
-
-    res.json({
-      authenticated: true,
-      googleOAuthConfigured: isGoogleOAuthConfigured(),
-      callbackUrls: getCallbackUrls(req),
-      token: entry.token,
-      user,
-    });
   });
 
   app.post('/api/auth/staff-login', async (req, res) => {
@@ -1862,12 +1334,12 @@ async function startServer() {
 
     const verifiedUser = await usersStore.verifyStaffCredentials(username, password);
     if (!verifiedUser) {
-      res.status(401).json({ error: 'Username atau password karyawan salah.' });
+      res.status(401).json({ error: 'Username atau password salah.' });
       return;
     }
     if (!verifiedUser.isActive) {
       res.status(403).json({
-        error: 'Akun karyawan Anda sedang dinonaktifkan oleh admin.',
+        error: 'Akun Anda sedang dinonaktifkan oleh admin.',
       });
       return;
     }
@@ -1885,9 +1357,7 @@ async function startServer() {
 
     res.json({
       authenticated: true,
-      firebaseAuthEnabled: Boolean(firebaseAdminAuth),
-      googleOAuthConfigured: Boolean(firebaseAdminAuth) || isGoogleOAuthConfigured(),
-      callbackUrls: getCallbackUrls(req),
+      ownerNeedsPasswordSetup: usersStore.needsOwnerPasswordSetup(),
       token: sessionToken,
       user,
     });
@@ -1941,7 +1411,7 @@ async function startServer() {
         email: updatedRecord.email,
         name: updatedRecord.displayName,
         picture: updatedRecord.avatarUrl,
-        authType: updatedRecord.authType ?? authUser.authType,
+        authType: 'staff',
         username: updatedRecord.username,
         exp: Date.now() + SESSION_TTL_MS,
       });
@@ -1992,10 +1462,7 @@ async function startServer() {
   });
 
   const buildNotificationsResponseForUser = (authUser: ResolvedSessionUser) => {
-    const actorKey =
-      authUser.authType === 'staff' && authUser.username
-        ? `staff:${authUser.username}`
-        : `google:${authUser.email}`;
+    const actorKey = getActorKeyForUser(authUser);
     const canMeal =
       authUser.permissions.includes('meal') ||
       authUser.permissions.includes('meal-canteen') ||
@@ -2054,10 +1521,7 @@ async function startServer() {
   app.post('/api/notifications/read', requireRegisteredUser, (req, res) => {
     const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
       .authUser;
-    const actorKey =
-      authUser.authType === 'staff' && authUser.username
-        ? `staff:${authUser.username}`
-        : `google:${authUser.email}`;
+    const actorKey = getActorKeyForUser(authUser);
     usersStore.markNotificationsRead(actorKey, {
       id: typeof req.body?.id === 'string' ? req.body.id : undefined,
       markAll: Boolean(req.body?.markAll),
@@ -2218,7 +1682,6 @@ async function startServer() {
   // Users Management CRUD & Access Requests (protected by 'users' menu permission)
   app.get('/api/users', requireMenuPermission('users'), (_req, res) => {
     res.json({
-      ownerEmail: OWNER_ADMIN_EMAIL,
       departments: foStore.getDepartments(),
       users: usersStore.listUsers(),
       accessRequests: usersStore.listAccessRequests(),
@@ -2229,8 +1692,6 @@ async function startServer() {
 
   app.post('/api/users', requireMenuPermission('users'), async (req, res) => {
     try {
-      const authType: UserAuthType =
-        req.body?.authType === 'staff' ? 'staff' : 'google';
       const displayName =
         typeof req.body?.displayName === 'string' ? req.body.displayName : '';
       const department = sanitizeDepartment(req.body?.department);
@@ -2245,35 +1706,18 @@ async function startServer() {
       const isDepartmentAdmin = Boolean(req.body?.isDepartmentAdmin);
       const permissions = sanitizePermissions(req.body?.permissions);
       const isActive = req.body?.isActive !== false;
-
-      if (authType === 'staff') {
-        const username =
-          typeof req.body?.username === 'string' ? req.body.username : '';
-        const password =
-          typeof req.body?.password === 'string' ? req.body.password : undefined;
-        const contactEmail =
-          typeof req.body?.contactEmail === 'string'
-            ? req.body.contactEmail
-            : undefined;
-        const user = await usersStore.upsertStaffUser({
-          username,
-          password,
-          contactEmail,
-          displayName,
-          department,
-          whatsappNumber,
-          isDepartmentAdmin,
-          permissions,
-          isActive,
-        });
-        autoSyncDashboardSheets();
-        res.status(201).json({ ok: true, user });
-        return;
-      }
-
-      const email = typeof req.body?.email === 'string' ? req.body.email : '';
-      const user = usersStore.upsertUser({
-        email,
+      const username =
+        typeof req.body?.username === 'string' ? req.body.username : '';
+      const password =
+        typeof req.body?.password === 'string' ? req.body.password : undefined;
+      const contactEmail =
+        typeof req.body?.contactEmail === 'string'
+          ? req.body.contactEmail
+          : undefined;
+      const user = await usersStore.upsertStaffUser({
+        username,
+        password,
+        contactEmail,
         displayName,
         department,
         whatsappNumber,
@@ -2366,10 +1810,11 @@ async function startServer() {
     }
     if (
       authUser &&
-      ((existing.authType === 'staff' &&
-        authUser.authType === 'staff' &&
-        existing.username === authUser.username) ||
-        ((existing.authType ?? 'google') === 'google' &&
+      ((existing.username &&
+        authUser.username &&
+        existing.username.toLowerCase() === authUser.username.toLowerCase()) ||
+        (existing.email &&
+          authUser.email &&
           normalizeEmail(existing.email) === normalizeEmail(authUser.email)))
     ) {
       res.status(400).json({ error: 'Anda tidak dapat menghapus akun yang sedang digunakan.' });
@@ -2401,10 +1846,8 @@ async function startServer() {
       return;
     }
     try {
-      const authType: UserAuthType =
-        req.body?.authType === 'google' ? 'google' : 'staff';
       const requestItem = await usersStore.createAccessRequest({
-        authType,
+        authType: 'staff',
         email: typeof req.body?.email === 'string' ? req.body.email : undefined,
         contactEmail:
           typeof req.body?.contactEmail === 'string'
@@ -2424,10 +1867,7 @@ async function startServer() {
             : '',
       });
       autoSyncDashboardSheets();
-      const identityLabel =
-        requestItem.authType === 'staff'
-          ? `@${requestItem.username || '-'}`
-          : requestItem.email || '-';
+      const identityLabel = `@${requestItem.username || '-'}`;
       void dispatchPushToUsers(
         (u) => u.isOwner || u.permissions.includes('users'),
         {
@@ -2471,7 +1911,7 @@ async function startServer() {
       try {
         const result = usersStore.approveAccessRequest(
           id,
-          authUser?.name || authUser?.email || 'Admin'
+          authUser?.name || authUser?.username || 'Admin'
         );
         autoSyncDashboardSheets();
         res.json({
@@ -2504,7 +1944,7 @@ async function startServer() {
       try {
         const updated = usersStore.rejectAccessRequest(
           id,
-          authUser?.name || authUser?.email || 'Admin',
+          authUser?.name || authUser?.username || 'Admin',
           reason
         );
         autoSyncDashboardSheets();
@@ -2895,167 +2335,6 @@ async function startServer() {
   });
 
   // ============================================================================
-  // IT Wi-Fi Signal & Channel Scanner + Live Relay Agent API
-  // ============================================================================
-  const wifiScannerGuard = requireMenuPermission('it-wifi');
-  const wifiRelays = new Map<
-    string,
-    {
-      code: string;
-      secret: string;
-      ownerKey: string;
-      createdAt: number;
-      updatedAt: number;
-      snapshot: WifiScanSnapshot | null;
-    }
-  >();
-
-  const pruneWifiRelays = () => {
-    const cutoff = Date.now() - 4 * 60 * 60 * 1000;
-    for (const [k, v] of wifiRelays.entries()) {
-      if (v.updatedAt < cutoff) wifiRelays.delete(k);
-    }
-    while (wifiRelays.size > 60) {
-      const oldest = wifiRelays.keys().next().value;
-      if (!oldest) break;
-      wifiRelays.delete(oldest);
-    }
-  };
-
-  const getOrCreateRelayForUser = (user: ResolvedSessionUser) => {
-    pruneWifiRelays();
-    const ownerKey = (user.email || user.username || 'it').toLowerCase();
-    for (const entry of wifiRelays.values()) {
-      if (entry.ownerKey === ownerKey) {
-        entry.updatedAt = Date.now();
-        return entry;
-      }
-    }
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = '';
-    for (let i = 0; i < 6; i++) {
-      code += chars[Math.floor(Math.random() * chars.length)];
-    }
-    const secret = crypto.randomBytes(18).toString('hex');
-    const created = {
-      code,
-      secret,
-      ownerKey,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      snapshot: null,
-    };
-    wifiRelays.set(code, created);
-    return created;
-  };
-
-  const resolvePublicOrigin = (req: express.Request): string => {
-    const proto =
-      (req.headers['x-forwarded-proto'] as string | undefined)
-        ?.split(',')[0]
-        ?.trim() || req.protocol;
-    const host =
-      (req.headers['x-forwarded-host'] as string | undefined)
-        ?.split(',')[0]
-        ?.trim() || req.get('host');
-    return `${proto}://${host}`;
-  };
-
-  app.get('/api/it/wifi-scan', wifiScannerGuard, async (_req, res) => {
-    const result = await scanHostOsWifi();
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, ...result });
-  });
-
-  app.post('/api/it/wifi-relay/session', wifiScannerGuard, (req, res) => {
-    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
-      .authUser;
-    const relay = getOrCreateRelayForUser(authUser);
-    const origin = resolvePublicOrigin(req);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      ok: true,
-      code: relay.code,
-      secret: relay.secret,
-      pushUrl: `${origin}/api/it/wifi-relay/push`,
-      updatedAt: relay.updatedAt,
-    });
-  });
-
-  app.get('/api/it/wifi-relay/agent/:platform', wifiScannerGuard, (req, res) => {
-    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
-      .authUser;
-    const relay = getOrCreateRelayForUser(authUser);
-    const origin = resolvePublicOrigin(req);
-    const pushUrl = `${origin}/api/it/wifi-relay/push`;
-    const platform = String(req.params.platform || '').toLowerCase();
-
-    if (platform === 'windows') {
-      const bat = buildWifiWindowsAgentBat({
-        relayPushUrl: pushUrl,
-        relayCode: relay.code,
-        relaySecret: relay.secret,
-      });
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="Aston-WiFi-Scanner.bat"'
-      );
-      res.send(bat);
-      return;
-    }
-
-    const mjs = buildWifiCrossPlatformAgentMjs({
-      relayPushUrl: pushUrl,
-      relayCode: relay.code,
-      relaySecret: relay.secret,
-    });
-    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.setHeader(
-      'Content-Disposition',
-      'attachment; filename="aston-wifi-scanner.mjs"'
-    );
-    res.send(mjs);
-  });
-
-  app.post('/api/it/wifi-relay/push', (req, res) => {
-    const code = String(req.body?.code || '').trim().toUpperCase();
-    const secret = String(req.body?.secret || '').trim();
-    const relay = code ? wifiRelays.get(code) : undefined;
-    if (!relay || !secret || relay.secret !== secret) {
-      res.status(401).json({ error: 'Kode atau secret relay tidak valid.' });
-      return;
-    }
-    const sanitized = sanitizeWifiSnapshotPayload(
-      req.body?.snapshot,
-      'agent-push'
-    );
-    if (!sanitized) {
-      res.status(400).json({ error: 'Format data Wi-Fi tidak valid.' });
-      return;
-    }
-    relay.snapshot = sanitized;
-    relay.updatedAt = Date.now();
-    res.json({ ok: true, updatedAt: relay.updatedAt });
-  });
-
-  app.get('/api/it/wifi-relay/latest', wifiScannerGuard, (req, res) => {
-    const code = String(req.query?.code || '').trim().toUpperCase();
-    const relay = code ? wifiRelays.get(code) : undefined;
-    res.setHeader('Cache-Control', 'no-store');
-    if (!relay) {
-      res.status(404).json({ error: 'Sesi relay Wi-Fi tidak ditemukan.' });
-      return;
-    }
-    res.json({
-      ok: true,
-      code: relay.code,
-      updatedAt: relay.updatedAt,
-      snapshot: relay.snapshot,
-    });
-  });
-
-  // ============================================================================
   // Sales Call API (Geotagged photo + auto sales name + reverse geocode)
   // ============================================================================
   const salesAnyGuard = requireAnyMenuPermission(['sales-call', 'sales-admin']);
@@ -3340,10 +2619,7 @@ async function startServer() {
   // Meal Attendance, QR Code, Ibu Kantin Board & Canteen Feedback API
   // ============================================================================
   const toMealActor = (user: ResolvedSessionUser): MealActorInfo => ({
-    userKey:
-      user.authType === 'staff' && user.username
-        ? `staff:${user.username}`
-        : `google:${user.email}`,
+    userKey: getActorKeyForUser(user),
     displayName: user.name,
     department: user.department || '-',
   });
@@ -3817,10 +3093,7 @@ async function startServer() {
   // MOD (Manager on Duty) Checklist, 2-Stage Verification, Report & Sheets Sync
   // ============================================================================
   const toModActor = (user: ResolvedSessionUser): ModActorInfo => ({
-    userKey:
-      user.authType === 'staff' && user.username
-        ? `staff:${user.username}`
-        : `google:${user.email}`,
+    userKey: getActorKeyForUser(user),
     displayName: user.name,
     department: user.department || '-',
   });
@@ -3839,10 +3112,7 @@ async function startServer() {
             u.permissions.includes('mod-settings'))
       )
       .map((u) => ({
-        userKey:
-          u.authType === 'staff' && u.username
-            ? `staff:${u.username}`
-            : `google:${u.email}`,
+        userKey: getActorKeyForUser(u),
         displayName: u.displayName,
         department: u.department || '-',
       }))

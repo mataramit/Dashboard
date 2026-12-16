@@ -26,7 +26,7 @@ export default defineConfig(() => {
         manifest: {
           id: '/',
           name: 'Aston Inn Mataram - Dashboard',
-          short_name: 'AIM Dash',
+          short_name: 'Aston Mataram',
           description:
             'Aston Inn Mataram - Dashboard dengan pemantauan koneksi real-time, penerjemah suara, Signage, TV Fleet, dan Remote Desk.',
           theme_color: '#081428',

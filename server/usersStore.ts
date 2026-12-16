@@ -67,15 +67,16 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
 ];
 
 export const OWNER_ADMIN_EMAIL = 'mataramit@astonhotelsinternational.com';
+export const DEFAULT_OWNER_USERNAME = 'admin';
 export const DEFAULT_DASHBOARD_SHEETS_URL =
   'https://script.google.com/macros/s/AKfycbw6DrITPYbQW3rGknzUlhC1h7yAkfyydah3TFoI5aH9GO6bjQ6CC-zt4ps8ix0NwCPvrA/exec';
 
-export type UserAuthType = 'google' | 'staff';
+export type UserAuthType = 'staff';
 export type AccessRequestStatus = 'pending' | 'approved' | 'rejected';
 
 export interface UserAccessRecord {
   id: string;
-  authType?: UserAuthType;
+  authType?: UserAuthType | string;
   email: string;
   contactEmail?: string;
   username?: string;
@@ -98,12 +99,14 @@ export interface UserAccessRecord {
 export type PublicUserAccessRecord = Omit<
   UserAccessRecord,
   'passwordHash' | 'passwordSalt'
->;
+> & {
+  hasPassword: boolean;
+};
 
 export interface AccessRequestRecord {
   id: string;
   status: AccessRequestStatus;
-  authType: UserAuthType;
+  authType: UserAuthType | string;
   email?: string;
   contactEmail?: string;
   username?: string;
@@ -236,17 +239,16 @@ export function sanitizePermissions(raw: unknown): MenuPermissionKey[] {
 }
 
 export function getCanonicalUserIdentityKey(user: {
-  authType?: UserAuthType;
+  authType?: UserAuthType | string;
   email?: string;
   username?: string;
   id?: string;
 }): string {
-  const isStaff = user.authType === 'staff' || Boolean(user.username);
-  if (isStaff && user.username) {
+  if (user.username) {
     return `staff:${normalizeUsername(user.username)}`;
   }
   if (user.email) {
-    return `google:${normalizeEmail(user.email)}`;
+    return `email:${normalizeEmail(user.email)}`;
   }
   return `id:${String(user.id || '').toLowerCase()}`;
 }
@@ -254,10 +256,11 @@ export function getCanonicalUserIdentityKey(user: {
 export function toPublicUserRecord(
   user: UserAccessRecord
 ): PublicUserAccessRecord {
-  const { passwordHash: _h, passwordSalt: _s, ...pub } = user;
+  const { passwordHash, passwordSalt, ...pub } = user;
   return {
     ...pub,
-    authType: pub.authType ?? (pub.username ? 'staff' : 'google'),
+    authType: 'staff',
+    hasPassword: Boolean(passwordHash && passwordSalt),
   };
 }
 
@@ -265,7 +268,36 @@ export function toPublicAccessRequest(
   reqItem: AccessRequestRecord
 ): PublicAccessRequestRecord {
   const { passwordHash: _h, passwordSalt: _s, ...pub } = reqItem;
-  return pub;
+  return {
+    ...pub,
+    authType: 'staff',
+  };
+}
+
+function deriveUniqueUsername(
+  seedSource: string,
+  usedUsernames: Set<string>,
+  fallbackPrefix = 'user'
+): string {
+  let base = seedSource
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  if (base.length < 3) {
+    base = `${fallbackPrefix}${base}`.replace(/[^a-z0-9._-]/g, '');
+  }
+  if (base.length < 3) {
+    base = `${fallbackPrefix}01`;
+  }
+  base = base.slice(0, 34);
+  let candidate = base;
+  let counter = 2;
+  while (usedUsernames.has(candidate) || !isValidUsernameFormat(candidate)) {
+    const suffix = String(counter++);
+    candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+  }
+  usedUsernames.add(candidate);
+  return candidate;
 }
 
 function defaultDashboardSheetsConfig(): SheetsSyncStoredConfig {
@@ -288,8 +320,10 @@ function createInitialSeed(): UsersDatabase {
     users: [
       {
         id: 'usr-owner-aston-it',
-        authType: 'google',
-        email: OWNER_ADMIN_EMAIL,
+        authType: 'staff',
+        username: DEFAULT_OWNER_USERNAME,
+        email: `${DEFAULT_OWNER_USERNAME}@staff.astonmataram.local`,
+        contactEmail: OWNER_ADMIN_EMAIL,
         displayName: 'Aston Inn Mataram IT',
         department: 'IT',
         isActive: true,
@@ -311,6 +345,15 @@ function saveDatabase(db: UsersDatabase): void {
   fs.renameSync(tmpFile, USERS_DB_FILE);
 }
 
+function isOwnerRecord(user: Partial<UserAccessRecord>): boolean {
+  return Boolean(
+    user.isOwner ||
+      user.id === 'usr-owner-aston-it' ||
+      normalizeEmail(user.email || '') === OWNER_ADMIN_EMAIL ||
+      normalizeEmail(user.contactEmail || '') === OWNER_ADMIN_EMAIL
+  );
+}
+
 function deduplicateUsersList(users: UserAccessRecord[]): {
   deduped: UserAccessRecord[];
   changed: boolean;
@@ -323,11 +366,9 @@ function deduplicateUsersList(users: UserAccessRecord[]): {
       changed = true;
       continue;
     }
-    const authType: UserAuthType =
-      raw.authType ?? (raw.username ? 'staff' : 'google');
     const normalized: UserAccessRecord = {
       ...raw,
-      authType,
+      authType: 'staff',
       email: raw.email ? normalizeEmail(raw.email) : '',
       username: raw.username ? normalizeUsername(raw.username) : undefined,
       contactEmail: raw.contactEmail
@@ -335,6 +376,9 @@ function deduplicateUsersList(users: UserAccessRecord[]): {
         : undefined,
       permissions: sanitizePermissions(raw.permissions),
     };
+    if (raw.authType !== 'staff') {
+      changed = true;
+    }
     const key = getCanonicalUserIdentityKey(normalized);
     const existing = map.get(key);
     if (!existing) {
@@ -344,7 +388,7 @@ function deduplicateUsersList(users: UserAccessRecord[]): {
 
     changed = true;
     const preferIncoming =
-      normalized.id === 'usr-owner-aston-it' ||
+      isOwnerRecord(normalized) ||
       (normalized.updatedAt || '') > (existing.updatedAt || '');
     const primary = preferIncoming ? normalized : existing;
     const secondary = preferIncoming ? existing : normalized;
@@ -352,8 +396,9 @@ function deduplicateUsersList(users: UserAccessRecord[]): {
     map.set(key, {
       ...secondary,
       ...primary,
+      authType: 'staff',
       id:
-        existing.id === 'usr-owner-aston-it'
+        isOwnerRecord(existing) || isOwnerRecord(primary)
           ? 'usr-owner-aston-it'
           : primary.id || secondary.id,
       department: primary.department || secondary.department,
@@ -399,17 +444,14 @@ function ensureOwnerInvariant(db: UsersDatabase): UsersDatabase {
     changed = true;
   }
 
-  const idx = db.users.findIndex(
-    (u) =>
-      (u.authType ?? 'google') === 'google' &&
-      normalizeEmail(u.email) === OWNER_ADMIN_EMAIL
-  );
-
-  if (idx === -1) {
+  let ownerIdx = db.users.findIndex((u) => isOwnerRecord(u));
+  if (ownerIdx === -1) {
     db.users.unshift({
       id: 'usr-owner-aston-it',
-      authType: 'google',
-      email: OWNER_ADMIN_EMAIL,
+      authType: 'staff',
+      username: DEFAULT_OWNER_USERNAME,
+      email: `${DEFAULT_OWNER_USERNAME}@staff.astonmataram.local`,
+      contactEmail: OWNER_ADMIN_EMAIL,
       displayName: 'Aston Inn Mataram IT',
       department: 'IT',
       isActive: true,
@@ -418,28 +460,95 @@ function ensureOwnerInvariant(db: UsersDatabase): UsersDatabase {
       createdAt: now,
       updatedAt: now,
     });
+    ownerIdx = 0;
     changed = true;
-  } else {
-    const owner = db.users[idx];
-    const perms = new Set<MenuPermissionKey>(owner.permissions);
-    for (const p of ALL_MENU_PERMISSIONS) {
-      if (!perms.has(p)) {
-        perms.add(p);
-        changed = true;
-      }
-    }
-    if (!owner.isOwner || !owner.isActive || owner.authType !== 'google') {
+  }
+
+  const usedUsernames = new Set<string>();
+  const owner = db.users[ownerIdx];
+  const ownerPerms = new Set<MenuPermissionKey>(owner.permissions);
+  for (const p of ALL_MENU_PERMISSIONS) {
+    if (!ownerPerms.has(p)) {
+      ownerPerms.add(p);
       changed = true;
     }
-    if (changed) {
-      db.users[idx] = {
-        ...owner,
-        authType: 'google',
-        email: OWNER_ADMIN_EMAIL,
-        department: owner.department || 'IT',
-        isOwner: true,
-        isActive: true,
-        permissions: ALL_MENU_PERMISSIONS.filter((p) => perms.has(p)),
+  }
+  const cleanOwnerUsername =
+    owner.username && isValidUsernameFormat(normalizeUsername(owner.username))
+      ? normalizeUsername(owner.username)
+      : DEFAULT_OWNER_USERNAME;
+  usedUsernames.add(cleanOwnerUsername);
+
+  const ownerContactEmail =
+    owner.contactEmail ||
+    (owner.email && !owner.email.endsWith('@staff.astonmataram.local')
+      ? normalizeEmail(owner.email)
+      : OWNER_ADMIN_EMAIL);
+
+  if (
+    owner.id !== 'usr-owner-aston-it' ||
+    !owner.isOwner ||
+    !owner.isActive ||
+    owner.authType !== 'staff' ||
+    owner.username !== cleanOwnerUsername ||
+    owner.contactEmail !== ownerContactEmail
+  ) {
+    changed = true;
+  }
+
+  db.users[ownerIdx] = {
+    ...owner,
+    id: 'usr-owner-aston-it',
+    authType: 'staff',
+    username: cleanOwnerUsername,
+    email: `${cleanOwnerUsername}@staff.astonmataram.local`,
+    ...(ownerContactEmail ? { contactEmail: ownerContactEmail } : {}),
+    department: owner.department || 'IT',
+    isOwner: true,
+    isActive: true,
+    permissions: ALL_MENU_PERMISSIONS.filter((p) => ownerPerms.has(p)),
+  };
+
+  for (let i = 0; i < db.users.length; i++) {
+    if (i === ownerIdx) continue;
+    const u = db.users[i];
+    const currentU =
+      u.username && isValidUsernameFormat(normalizeUsername(u.username))
+        ? normalizeUsername(u.username)
+        : '';
+    const nextUsername =
+      currentU && !usedUsernames.has(currentU)
+        ? (() => {
+            usedUsernames.add(currentU);
+            return currentU;
+          })()
+        : deriveUniqueUsername(
+            u.username || u.email?.split('@')[0] || u.displayName || u.id,
+            usedUsernames
+          );
+    const nextContactEmail =
+      u.contactEmail ||
+      (u.email &&
+      isValidEmailFormat(normalizeEmail(u.email)) &&
+      !normalizeEmail(u.email).endsWith('@staff.astonmataram.local')
+        ? normalizeEmail(u.email)
+        : undefined);
+    const nextEmail = `${nextUsername}@staff.astonmataram.local`;
+    if (
+      u.authType !== 'staff' ||
+      u.username !== nextUsername ||
+      u.isOwner !== false ||
+      u.contactEmail !== nextContactEmail ||
+      u.email !== nextEmail
+    ) {
+      changed = true;
+      db.users[i] = {
+        ...u,
+        authType: 'staff',
+        username: nextUsername,
+        email: nextEmail,
+        ...(nextContactEmail ? { contactEmail: nextContactEmail } : {}),
+        isOwner: false,
       };
     }
   }
@@ -521,17 +630,118 @@ export const usersStore = {
       .length;
   },
 
-  findUserByEmail(email: string): UserAccessRecord | null {
-    const target = normalizeEmail(email);
-    if (!target) return null;
+  needsOwnerPasswordSetup(): boolean {
     const db = loadDatabase();
-    return (
-      db.users.find(
-        (u) =>
-          (u.authType ?? (u.username ? 'staff' : 'google')) === 'google' &&
-          normalizeEmail(u.email) === target
-      ) ?? null
+    const owner = db.users.find((u) => isOwnerRecord(u));
+    return Boolean(!owner || !owner.passwordHash || !owner.passwordSalt);
+  },
+
+  getOwnerSetupCandidate(): {
+    username: string;
+    displayName: string;
+    contactEmail?: string;
+  } {
+    const db = loadDatabase();
+    const owner = db.users.find((u) => isOwnerRecord(u));
+    return {
+      username: owner?.username || DEFAULT_OWNER_USERNAME,
+      displayName: owner?.displayName || 'Aston Inn Mataram IT',
+      contactEmail: owner?.contactEmail,
+    };
+  },
+
+  async applyEnvDefaultAdminPasswordIfNeeded(
+    envUsername?: string,
+    envPassword?: string
+  ): Promise<void> {
+    const cleanPassword = (envPassword || '').trim();
+    if (cleanPassword.length < 4) return;
+    const db = loadDatabase();
+    const idx = db.users.findIndex((u) => isOwnerRecord(u));
+    if (idx === -1) return;
+    const owner = db.users[idx];
+    if (owner.passwordHash && owner.passwordSalt) return;
+
+    let nextUsername = owner.username || DEFAULT_OWNER_USERNAME;
+    if (envUsername && isValidUsernameFormat(normalizeUsername(envUsername))) {
+      const candidate = normalizeUsername(envUsername);
+      const conflict = db.users.some(
+        (u, i) => i !== idx && normalizeUsername(u.username || '') === candidate
+      );
+      if (!conflict) {
+        nextUsername = candidate;
+      }
+    }
+    const hashed = await hashPasswordPbkdf2(cleanPassword);
+    db.users[idx] = {
+      ...owner,
+      username: nextUsername,
+      email: `${nextUsername}@staff.astonmataram.local`,
+      passwordHash: hashed.hashHex,
+      passwordSalt: hashed.saltHex,
+      updatedAt: new Date().toISOString(),
+    };
+    saveDatabase(db);
+  },
+
+  async setupOwnerCredentials(
+    usernameInput: string,
+    passwordInput: string
+  ): Promise<PublicUserAccessRecord> {
+    const db = loadDatabase();
+    const idx = db.users.findIndex((u) => isOwnerRecord(u));
+    if (idx === -1) {
+      throw new Error('Akun Admin Utama tidak ditemukan.');
+    }
+    const owner = db.users[idx];
+    if (owner.passwordHash && owner.passwordSalt) {
+      throw new Error(
+        'Akun Admin Utama sudah aktif dan memiliki kata sandi. Silakan login seperti biasa.'
+      );
+    }
+
+    const cleanUsername = normalizeUsername(usernameInput || owner.username || DEFAULT_OWNER_USERNAME);
+    if (!isValidUsernameFormat(cleanUsername)) {
+      throw new Error(
+        'Username harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
+      );
+    }
+    const conflict = db.users.some(
+      (u, i) => i !== idx && normalizeUsername(u.username || '') === cleanUsername
     );
+    if (conflict) {
+      throw new Error(`Username "${cleanUsername}" sudah digunakan pengguna lain.`);
+    }
+
+    const cleanPassword = (passwordInput || '').trim();
+    if (cleanPassword.length < 4 || cleanPassword.length > 128) {
+      throw new Error('Kata sandi Admin Utama minimal 4 karakter (maksimal 128 karakter).');
+    }
+
+    const hashed = await hashPasswordPbkdf2(cleanPassword);
+    const now = new Date().toISOString();
+    const updated: UserAccessRecord = {
+      ...owner,
+      authType: 'staff',
+      username: cleanUsername,
+      email: `${cleanUsername}@staff.astonmataram.local`,
+      passwordHash: hashed.hashHex,
+      passwordSalt: hashed.saltHex,
+      isOwner: true,
+      isActive: true,
+      lastLoginAt: now,
+      updatedAt: now,
+    };
+    db.users[idx] = updated;
+    saveDatabase(db);
+    return toPublicUserRecord(updated);
+  },
+
+  findUserById(id: string): UserAccessRecord | null {
+    const targetId = String(id || '').trim();
+    if (!targetId) return null;
+    const db = loadDatabase();
+    return db.users.find((u) => u.id === targetId) ?? null;
   },
 
   findUserByUsername(username: string): UserAccessRecord | null {
@@ -539,25 +749,35 @@ export const usersStore = {
     if (!target) return null;
     const db = loadDatabase();
     return (
-      db.users.find(
-        (u) =>
-          (u.authType === 'staff' || Boolean(u.username)) &&
-          normalizeUsername(u.username || '') === target
-      ) ?? null
+      db.users.find((u) => normalizeUsername(u.username || '') === target) ??
+      null
     );
   },
 
   findUserByIdentity(identity: {
-    authType?: UserAuthType;
+    authType?: UserAuthType | string;
     email?: string;
     username?: string;
+    id?: string;
   }): UserAccessRecord | null {
-    if (identity.authType === 'staff' || identity.username) {
-      const byUsername = this.findUserByUsername(identity.username || '');
+    if (identity.username) {
+      const byUsername = this.findUserByUsername(identity.username);
       if (byUsername) return byUsername;
     }
+    if (identity.id) {
+      const byId = this.findUserById(identity.id);
+      if (byId) return byId;
+    }
     if (identity.email) {
-      return this.findUserByEmail(identity.email);
+      const targetEmail = normalizeEmail(identity.email);
+      const db = loadDatabase();
+      return (
+        db.users.find(
+          (u) =>
+            normalizeEmail(u.email) === targetEmail ||
+            normalizeEmail(u.contactEmail || '') === targetEmail
+        ) ?? null
+      );
     }
     return null;
   },
@@ -574,86 +794,6 @@ export const usersStore = {
         return isValidWhatsAppNumber(wa);
       })
       .map(toPublicUserRecord);
-  },
-
-  upsertUser(input: {
-    email: string;
-    displayName: string;
-    department?: string;
-    whatsappNumber?: string;
-    isDepartmentAdmin?: boolean;
-    permissions: MenuPermissionKey[];
-    isActive: boolean;
-  }): PublicUserAccessRecord {
-    const email = normalizeEmail(input.email);
-    if (!isValidEmailFormat(email)) {
-      throw new Error('Format alamat email Google tidak valid.');
-    }
-
-    const db = loadDatabase();
-    const now = new Date().toISOString();
-    const isOwner = email === OWNER_ADMIN_EMAIL;
-    const cleanPerms = sanitizePermissions(input.permissions);
-    if (isOwner && !cleanPerms.includes('users')) {
-      cleanPerms.push('users');
-    }
-    const cleanDept = sanitizeDepartment(input.department);
-    const cleanWa =
-      input.whatsappNumber !== undefined
-        ? normalizeWhatsAppNumber(input.whatsappNumber)
-        : undefined;
-    if (cleanWa !== undefined && cleanWa !== '' && !isValidWhatsAppNumber(cleanWa)) {
-      throw new Error('Format nomor WhatsApp tidak valid (contoh: 081234567890).');
-    }
-
-    const existingIdx = db.users.findIndex(
-      (u) => normalizeEmail(u.email) === email && (u.authType ?? 'google') === 'google'
-    );
-
-    if (existingIdx !== -1) {
-      const existing = db.users[existingIdx];
-      const updated: UserAccessRecord = {
-        ...existing,
-        authType: 'google',
-        email,
-        displayName:
-          input.displayName.trim().slice(0, 100) || existing.displayName,
-        department:
-          input.department !== undefined ? cleanDept : existing.department,
-        whatsappNumber:
-          cleanWa !== undefined ? cleanWa || undefined : existing.whatsappNumber,
-        isDepartmentAdmin:
-          input.isDepartmentAdmin !== undefined
-            ? Boolean(input.isDepartmentAdmin)
-            : Boolean(existing.isDepartmentAdmin),
-        isOwner,
-        isActive: isOwner ? true : Boolean(input.isActive),
-        permissions: cleanPerms,
-        updatedAt: now,
-      };
-      db.users[existingIdx] = updated;
-      saveDatabase(db);
-      return toPublicUserRecord(updated);
-    }
-
-    const created: UserAccessRecord = {
-      id: `usr-${crypto.randomUUID().slice(0, 8)}`,
-      authType: 'google',
-      email,
-      displayName:
-        input.displayName.trim().slice(0, 100) || email.split('@')[0],
-      department: cleanDept,
-      whatsappNumber: cleanWa || undefined,
-      isDepartmentAdmin: Boolean(input.isDepartmentAdmin),
-      isActive: isOwner ? true : Boolean(input.isActive),
-      isOwner,
-      permissions: cleanPerms,
-      createdAt: now,
-      updatedAt: now,
-    };
-    db.users.push(created);
-    saveDatabase(db);
-    return toPublicUserRecord(created);
   },
 
   async upsertStaffUser(input: {
@@ -795,16 +935,13 @@ export const usersStore = {
     const idx = db.users.findIndex(
       (u) =>
         u.id === id ||
-        ((u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === targetEmail) ||
-        (u.username && normalizeUsername(u.username) === targetUsername)
+        (u.username && normalizeUsername(u.username) === targetUsername) ||
+        (targetEmail && normalizeEmail(u.email) === targetEmail)
     );
     if (idx === -1) return null;
 
     const existing = db.users[idx];
-    const isOwner =
-      existing.isOwner || normalizeEmail(existing.email) === OWNER_ADMIN_EMAIL;
-    const isStaff = existing.authType === 'staff' || Boolean(existing.username);
+    const isOwner = isOwnerRecord(existing);
 
     const nextPermissions =
       patch.permissions !== undefined
@@ -817,7 +954,7 @@ export const usersStore = {
 
     let nextPasswordHash = existing.passwordHash;
     let nextPasswordSalt = existing.passwordSalt;
-    if (patch.password !== undefined && patch.password.trim() && isStaff) {
+    if (patch.password !== undefined && patch.password.trim()) {
       if (patch.password.trim().length < 4) {
         throw new Error('Password karyawan minimal 4 karakter.');
       }
@@ -828,11 +965,11 @@ export const usersStore = {
 
     let nextUsername = existing.username;
     let nextEmail = existing.email;
-    if (patch.username !== undefined && isStaff) {
+    if (patch.username !== undefined) {
       const cleanU = normalizeUsername(patch.username);
       if (!isValidUsernameFormat(cleanU)) {
         throw new Error(
-          'Username karyawan harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
+          'Username harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
         );
       }
       const duplicate = db.users.some(
@@ -842,40 +979,23 @@ export const usersStore = {
         throw new Error(`Username "${cleanU}" sudah digunakan karyawan lain.`);
       }
       nextUsername = cleanU;
-      if (!existing.email || existing.email.endsWith('@staff.astonmataram.local')) {
-        nextEmail = `${cleanU}@staff.astonmataram.local`;
-      }
-    }
-
-    if (patch.email !== undefined && !isStaff) {
-      const cleanE = normalizeEmail(patch.email);
-      if (!isValidEmailFormat(cleanE)) {
-        throw new Error('Format alamat email Google tidak valid.');
-      }
-      if (isOwner && cleanE !== OWNER_ADMIN_EMAIL) {
-        throw new Error('Email Admin Utama tidak dapat diubah.');
-      }
-      const dupGoogle = db.users.some(
-        (u, i) =>
-          i !== idx &&
-          (u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === cleanE
-      );
-      if (dupGoogle) {
-        throw new Error(`Email Google "${cleanE}" sudah terdaftar.`);
-      }
-      nextEmail = cleanE;
+      nextEmail = `${cleanU}@staff.astonmataram.local`;
     }
 
     let nextContactEmail = existing.contactEmail;
-    if (patch.contactEmail !== undefined && isStaff) {
+    if (patch.contactEmail !== undefined) {
       const cleanContact = normalizeEmail(patch.contactEmail);
       if (!cleanContact) {
         nextContactEmail = undefined;
       } else {
         if (!isValidEmailFormat(cleanContact)) {
-          throw new Error('Format alamat email karyawan tidak valid.');
+          throw new Error('Format alamat email tidak valid.');
         }
+        nextContactEmail = cleanContact;
+      }
+    } else if (patch.email !== undefined) {
+      const cleanContact = normalizeEmail(patch.email);
+      if (cleanContact && isValidEmailFormat(cleanContact) && !cleanContact.endsWith('@staff.astonmataram.local')) {
         nextContactEmail = cleanContact;
       }
     }
@@ -893,6 +1013,7 @@ export const usersStore = {
 
     const updated: UserAccessRecord = {
       ...existing,
+      authType: 'staff',
       email: nextEmail,
       contactEmail: nextContactEmail,
       username: nextUsername,
@@ -927,7 +1048,7 @@ export const usersStore = {
   },
 
   async createAccessRequest(input: {
-    authType: UserAuthType;
+    authType?: UserAuthType | string;
     email?: string;
     contactEmail?: string;
     username?: string;
@@ -936,7 +1057,6 @@ export const usersStore = {
     department: string;
     whatsappNumber: string;
   }): Promise<PublicAccessRequestRecord> {
-    const authType: UserAuthType = input.authType === 'google' ? 'google' : 'staff';
     const displayName = (input.displayName || '').trim().slice(0, 100);
     if (!displayName) {
       throw new Error('Nama lengkap wajib diisi.');
@@ -955,49 +1075,6 @@ export const usersStore = {
     const db = loadDatabase();
     const now = new Date().toISOString();
 
-    if (authType === 'google') {
-      const cleanEmail = normalizeEmail(input.email || '');
-      if (!isValidEmailFormat(cleanEmail)) {
-        throw new Error('Masukkan alamat Gmail / Google yang valid.');
-      }
-      const existsActive = db.users.some(
-        (u) =>
-          (u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === cleanEmail
-      );
-      if (existsActive) {
-        throw new Error(
-          `Akun Google "${cleanEmail}" sudah terdaftar. Silakan langsung Login atau hubungi Admin.`
-        );
-      }
-      const pendingDup = db.accessRequests.some(
-        (r) =>
-          r.status === 'pending' &&
-          r.authType === 'google' &&
-          normalizeEmail(r.email || '') === cleanEmail
-      );
-      if (pendingDup) {
-        throw new Error(
-          `Permintaan akses untuk "${cleanEmail}" sudah terkirim dan sedang menunggu persetujuan Admin.`
-        );
-      }
-
-      const created: AccessRequestRecord = {
-        id: `req-${crypto.randomUUID().slice(0, 8)}`,
-        status: 'pending',
-        authType: 'google',
-        email: cleanEmail,
-        displayName,
-        department,
-        whatsappNumber,
-        createdAt: now,
-      };
-      db.accessRequests.unshift(created);
-      saveDatabase(db);
-      return toPublicAccessRequest(created);
-    }
-
-    // Staff username & password request
     const username = normalizeUsername(input.username || '');
     if (!isValidUsernameFormat(username)) {
       throw new Error(
@@ -1010,8 +1087,9 @@ export const usersStore = {
     }
 
     let cleanContactEmail: string | undefined;
-    if (input.contactEmail !== undefined) {
-      const trimmed = normalizeEmail(input.contactEmail);
+    const rawContactInput = input.contactEmail ?? input.email;
+    if (rawContactInput !== undefined) {
+      const trimmed = normalizeEmail(rawContactInput);
       if (trimmed) {
         if (!isValidEmailFormat(trimmed)) {
           throw new Error('Format alamat email tidak valid.');
@@ -1021,9 +1099,7 @@ export const usersStore = {
     }
 
     const existsStaff = db.users.some(
-      (u) =>
-        (u.authType === 'staff' || Boolean(u.username)) &&
-        normalizeUsername(u.username || '') === username
+      (u) => normalizeUsername(u.username || '') === username
     );
     if (existsStaff) {
       throw new Error(
@@ -1033,7 +1109,6 @@ export const usersStore = {
     const pendingStaffDup = db.accessRequests.some(
       (r) =>
         r.status === 'pending' &&
-        r.authType === 'staff' &&
         normalizeUsername(r.username || '') === username
     );
     if (pendingStaffDup) {
@@ -1076,97 +1151,57 @@ export const usersStore = {
     }
 
     const now = new Date().toISOString();
+    const cleanUsername = normalizeUsername(reqItem.username || '');
+    if (!isValidUsernameFormat(cleanUsername)) {
+      throw new Error('Username permintaan akses tidak valid.');
+    }
+    if (!reqItem.passwordHash || !reqItem.passwordSalt) {
+      throw new Error('Data kredensial permintaan akses tidak lengkap.');
+    }
+    const dupIdx = db.users.findIndex(
+      (u) => normalizeUsername(u.username || '') === cleanUsername
+    );
     let createdUser: UserAccessRecord;
-
-    if (reqItem.authType === 'google') {
-      const cleanEmail = normalizeEmail(reqItem.email || '');
-      if (!isValidEmailFormat(cleanEmail)) {
-        throw new Error('Email permintaan akses tidak valid.');
-      }
-      const dupIdx = db.users.findIndex(
-        (u) =>
-          (u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === cleanEmail
-      );
-      if (dupIdx !== -1) {
-        createdUser = {
-          ...db.users[dupIdx],
-          displayName: reqItem.displayName || db.users[dupIdx].displayName,
-          department: reqItem.department || db.users[dupIdx].department,
-          whatsappNumber:
-            reqItem.whatsappNumber || db.users[dupIdx].whatsappNumber,
-          isActive: true,
-          updatedAt: now,
-        };
-        db.users[dupIdx] = createdUser;
-      } else {
-        createdUser = {
-          id: `usr-${crypto.randomUUID().slice(0, 8)}`,
-          authType: 'google',
-          email: cleanEmail,
-          displayName: reqItem.displayName,
-          department: reqItem.department,
-          whatsappNumber: reqItem.whatsappNumber,
-          isDepartmentAdmin: false,
-          isActive: true,
-          isOwner: cleanEmail === OWNER_ADMIN_EMAIL,
-          permissions:
-            cleanEmail === OWNER_ADMIN_EMAIL ? [...ALL_MENU_PERMISSIONS] : [],
-          createdAt: now,
-          updatedAt: now,
-        };
-        db.users.push(createdUser);
-      }
+    if (dupIdx !== -1) {
+      createdUser = {
+        ...db.users[dupIdx],
+        authType: 'staff',
+        displayName: reqItem.displayName || db.users[dupIdx].displayName,
+        contactEmail: reqItem.contactEmail || db.users[dupIdx].contactEmail,
+        department: reqItem.department || db.users[dupIdx].department,
+        whatsappNumber:
+          reqItem.whatsappNumber || db.users[dupIdx].whatsappNumber,
+        passwordHash: reqItem.passwordHash,
+        passwordSalt: reqItem.passwordSalt,
+        isActive: true,
+        updatedAt: now,
+      };
+      db.users[dupIdx] = createdUser;
     } else {
-      const cleanUsername = normalizeUsername(reqItem.username || '');
-      if (!isValidUsernameFormat(cleanUsername)) {
-        throw new Error('Username permintaan akses tidak valid.');
-      }
-      if (!reqItem.passwordHash || !reqItem.passwordSalt) {
-        throw new Error('Data kredensial permintaan akses tidak lengkap.');
-      }
-      const dupIdx = db.users.findIndex(
-        (u) => normalizeUsername(u.username || '') === cleanUsername
-      );
-      if (dupIdx !== -1) {
-        createdUser = {
-          ...db.users[dupIdx],
-          displayName: reqItem.displayName || db.users[dupIdx].displayName,
-          contactEmail: reqItem.contactEmail || db.users[dupIdx].contactEmail,
-          department: reqItem.department || db.users[dupIdx].department,
-          whatsappNumber:
-            reqItem.whatsappNumber || db.users[dupIdx].whatsappNumber,
-          passwordHash: reqItem.passwordHash,
-          passwordSalt: reqItem.passwordSalt,
-          isActive: true,
-          updatedAt: now,
-        };
-        db.users[dupIdx] = createdUser;
-      } else {
-        createdUser = {
-          id: `stf-${crypto.randomUUID().slice(0, 8)}`,
-          authType: 'staff',
-          username: cleanUsername,
-          email: `${cleanUsername}@staff.astonmataram.local`,
-          ...(reqItem.contactEmail ? { contactEmail: reqItem.contactEmail } : {}),
-          passwordHash: reqItem.passwordHash,
-          passwordSalt: reqItem.passwordSalt,
-          displayName: reqItem.displayName,
-          department: reqItem.department,
-          whatsappNumber: reqItem.whatsappNumber,
-          isDepartmentAdmin: false,
-          isActive: true,
-          isOwner: false,
-          permissions: [],
-          createdAt: now,
-          updatedAt: now,
-        };
-        db.users.push(createdUser);
-      }
+      createdUser = {
+        id: `stf-${crypto.randomUUID().slice(0, 8)}`,
+        authType: 'staff',
+        username: cleanUsername,
+        email: `${cleanUsername}@staff.astonmataram.local`,
+        ...(reqItem.contactEmail ? { contactEmail: reqItem.contactEmail } : {}),
+        passwordHash: reqItem.passwordHash,
+        passwordSalt: reqItem.passwordSalt,
+        displayName: reqItem.displayName,
+        department: reqItem.department,
+        whatsappNumber: reqItem.whatsappNumber,
+        isDepartmentAdmin: false,
+        isActive: true,
+        isOwner: false,
+        permissions: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.users.push(createdUser);
     }
 
     const updatedReq: AccessRequestRecord = {
       ...reqItem,
+      authType: 'staff',
       status: 'approved',
       reviewedAt: now,
       reviewedBy: reviewerName || 'Admin',
@@ -1221,9 +1256,7 @@ export const usersStore = {
     if (!cleanU || !password) return null;
     const db = loadDatabase();
     const idx = db.users.findIndex(
-      (u) =>
-        (u.authType === 'staff' || Boolean(u.username)) &&
-        normalizeUsername(u.username || '') === cleanU
+      (u) => normalizeUsername(u.username || '') === cleanU
     );
     if (idx === -1) return null;
     const user = db.users[idx];
@@ -1240,42 +1273,8 @@ export const usersStore = {
     return toPublicUserRecord(db.users[idx]);
   },
 
-  recordUserLogin(
-    email: string,
-    profile: { name?: string; picture?: string }
-  ): PublicUserAccessRecord | null {
-    const cleanEmail = normalizeEmail(email);
-    const db = loadDatabase();
-    const idx = db.users.findIndex(
-      (u) =>
-        (u.authType ?? (u.username ? 'staff' : 'google')) === 'google' &&
-        normalizeEmail(u.email) === cleanEmail
-    );
-    if (idx === -1) return null;
-
-    const existing = db.users[idx];
-    const now = new Date().toISOString();
-    const updated: UserAccessRecord = {
-      ...existing,
-      avatarUrl: existing.profileUpdatedAt
-        ? existing.avatarUrl
-        : existing.avatarUrl || profile.picture,
-      displayName:
-        !existing.profileUpdatedAt &&
-        existing.displayName === existing.email.split('@')[0] &&
-        profile.name
-          ? profile.name.slice(0, 100)
-          : existing.displayName,
-      lastLoginAt: now,
-      updatedAt: now,
-    };
-    db.users[idx] = updated;
-    saveDatabase(db);
-    return toPublicUserRecord(updated);
-  },
-
   updateSelfProfile(
-    identity: { authType?: UserAuthType; email?: string; username?: string },
+    identity: { authType?: UserAuthType | string; email?: string; username?: string },
     input: {
       displayName?: string;
       department?: string;
@@ -1285,18 +1284,17 @@ export const usersStore = {
     }
   ): PublicUserAccessRecord {
     const db = loadDatabase();
-    const isStaffMode = identity.authType === 'staff' || Boolean(identity.username);
     const idx = db.users.findIndex((u) => {
-      if (isStaffMode && identity.username) {
+      if (identity.username) {
         return (
-          (u.authType === 'staff' || Boolean(u.username)) &&
-          normalizeUsername(u.username || '') === normalizeUsername(identity.username)
+          normalizeUsername(u.username || '') ===
+          normalizeUsername(identity.username)
         );
       }
       if (identity.email) {
         return (
-          (u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === normalizeEmail(identity.email)
+          normalizeEmail(u.email) === normalizeEmail(identity.email) ||
+          normalizeEmail(u.contactEmail || '') === normalizeEmail(identity.email)
         );
       }
       return false;
@@ -1307,7 +1305,6 @@ export const usersStore = {
     }
 
     const existing = db.users[idx];
-    const isStaff = existing.authType === 'staff' || Boolean(existing.username);
 
     let nextDisplayName = existing.displayName;
     if (input.displayName !== undefined) {
@@ -1338,7 +1335,7 @@ export const usersStore = {
     }
 
     let nextContactEmail = existing.contactEmail;
-    if (input.contactEmail !== undefined && isStaff) {
+    if (input.contactEmail !== undefined) {
       const trimmedEmail = normalizeEmail(input.contactEmail);
       if (!trimmedEmail) {
         nextContactEmail = undefined;
@@ -1373,25 +1370,28 @@ export const usersStore = {
   },
 
   async changeSelfPassword(
-    identity: { authType?: UserAuthType; email?: string; username?: string },
+    identity: { authType?: UserAuthType | string; email?: string; username?: string },
     currentPassword: string,
     newPassword: string
   ): Promise<PublicUserAccessRecord> {
     const db = loadDatabase();
-    const isStaffMode = identity.authType === 'staff' || Boolean(identity.username);
-    if (!isStaffMode || !identity.username) {
-      throw new Error(
-        'Akun Google menggunakan kata sandi Akun Google Anda dan tidak diubah dari sini.'
-      );
-    }
-
-    const idx = db.users.findIndex(
-      (u) =>
-        (u.authType === 'staff' || Boolean(u.username)) &&
-        normalizeUsername(u.username || '') === normalizeUsername(identity.username || '')
-    );
+    const idx = db.users.findIndex((u) => {
+      if (identity.username) {
+        return (
+          normalizeUsername(u.username || '') ===
+          normalizeUsername(identity.username)
+        );
+      }
+      if (identity.email) {
+        return (
+          normalizeEmail(u.email) === normalizeEmail(identity.email) ||
+          normalizeEmail(u.contactEmail || '') === normalizeEmail(identity.email)
+        );
+      }
+      return false;
+    });
     if (idx === -1) {
-      throw new Error('Akun karyawan tidak ditemukan.');
+      throw new Error('Akun pengguna tidak ditemukan.');
     }
 
     const existing = db.users[idx];
@@ -1581,37 +1581,17 @@ export const usersStore = {
 
   deleteUser(id: string): boolean {
     const db = loadDatabase();
-    const targetEmail = normalizeEmail(id);
+    const targetUsername = normalizeUsername(id);
     const idx = db.users.findIndex(
       (u) =>
         u.id === id ||
-        ((u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === targetEmail)
+        (u.username && normalizeUsername(u.username) === targetUsername)
     );
     if (idx === -1) return false;
     const target = db.users[idx];
-    if (
-      target.isOwner ||
-      ((target.authType ?? 'google') === 'google' &&
-        normalizeEmail(target.email) === OWNER_ADMIN_EMAIL)
-    ) {
+    if (isOwnerRecord(target)) {
       throw new Error('Akun admin utama tidak dapat dihapus.');
     }
-    db.users.splice(idx, 1);
-    saveDatabase(db);
-    return true;
-  },
-
-  deleteUserByEmail(email: string): boolean {
-    const target = normalizeEmail(email);
-    if (!target || target === OWNER_ADMIN_EMAIL) return false;
-    const db = loadDatabase();
-    const idx = db.users.findIndex(
-      (u) =>
-        normalizeEmail(u.email) === target && (u.authType ?? 'google') === 'google'
-    );
-    if (idx === -1) return false;
-    if (db.users[idx].isOwner) return false;
     db.users.splice(idx, 1);
     saveDatabase(db);
     return true;
@@ -1929,30 +1909,37 @@ export const usersStore = {
       for (const item of remote.users) {
         if (!item || typeof item !== 'object') continue;
         const raw = item as Partial<UserAccessRecord>;
-        const authType: UserAuthType =
-          raw.authType === 'staff' || raw.username ? 'staff' : 'google';
         const key = getCanonicalUserIdentityKey({
-          authType,
+          authType: 'staff',
           email: raw.email,
           username: raw.username,
           id: raw.id,
         });
         const localMatch =
           (raw.id ? existingById.get(raw.id) : undefined) ||
-          existingByIdentity.get(key);
+          existingByIdentity.get(key) ||
+          (raw.contactEmail
+            ? db.users.find(
+                (u) =>
+                  normalizeEmail(u.contactEmail || '') ===
+                  normalizeEmail(raw.contactEmail || '')
+              )
+            : undefined);
         const now = new Date().toISOString();
+        const rawContact =
+          typeof raw.contactEmail === 'string' && raw.contactEmail
+            ? normalizeEmail(raw.contactEmail)
+            : raw.email && !normalizeEmail(raw.email).endsWith('@staff.astonmataram.local')
+              ? normalizeEmail(raw.email)
+              : localMatch?.contactEmail;
         nextUsers.push({
           id:
             typeof raw.id === 'string' && raw.id
               ? raw.id
-              : localMatch?.id || `usr-${crypto.randomUUID().slice(0, 8)}`,
-          authType,
+              : localMatch?.id || `stf-${crypto.randomUUID().slice(0, 8)}`,
+          authType: 'staff',
           email: raw.email ? normalizeEmail(raw.email) : localMatch?.email || '',
-          ...(raw.contactEmail
-            ? { contactEmail: normalizeEmail(raw.contactEmail) }
-            : localMatch?.contactEmail
-              ? { contactEmail: localMatch.contactEmail }
-              : {}),
+          ...(rawContact ? { contactEmail: rawContact } : {}),
           ...(raw.username
             ? { username: normalizeUsername(raw.username) }
             : localMatch?.username
@@ -1984,10 +1971,7 @@ export const usersStore = {
             raw.isActive !== undefined
               ? Boolean(raw.isActive)
               : localMatch?.isActive ?? true,
-          isOwner:
-            Boolean(raw.isOwner) ||
-            (authType === 'google' &&
-              normalizeEmail(raw.email || '') === OWNER_ADMIN_EMAIL),
+          isOwner: Boolean(raw.isOwner) || isOwnerRecord(raw),
           permissions: sanitizePermissions(raw.permissions),
           createdAt:
             typeof raw.createdAt === 'string'
@@ -2021,7 +2005,7 @@ export const usersStore = {
             raw.status === 'approved' || raw.status === 'rejected'
               ? raw.status
               : 'pending',
-          authType: raw.authType === 'google' ? 'google' : 'staff',
+          authType: 'staff',
           ...(raw.email ? { email: normalizeEmail(raw.email) } : {}),
           ...(raw.contactEmail
             ? { contactEmail: normalizeEmail(raw.contactEmail) }

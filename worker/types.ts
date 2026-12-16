@@ -9,8 +9,8 @@ export interface Env {
   GEMINI_API_KEY?: string;
   GOOGLE_TRANSLATE_API_KEY?: string;
   SESSION_SECRET?: string;
-  GOOGLE_CLIENT_ID?: string;
-  GOOGLE_CLIENT_SECRET?: string;
+  ADMIN_DEFAULT_USERNAME?: string;
+  ADMIN_DEFAULT_PASSWORD?: string;
   APP_URL?: string;
   TURN_URL?: string;
   TURN_USERNAME?: string;

@@ -660,8 +660,6 @@ export default {
     if (
       pathname === '/ws' ||
       pathname === '/ws/' ||
-      pathname === '/auth/callback' ||
-      pathname === '/auth/callback/' ||
       pathname.startsWith('/api/')
     ) {
       return getHubStub(env).fetch(routedRequest);

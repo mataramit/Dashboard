@@ -580,7 +580,7 @@ export async function sendWebPushBroadcast(params: {
 }
 
 export interface PushTargetUserLike {
-  authType?: 'google' | 'staff';
+  authType?: 'staff' | string;
   email: string;
   username?: string;
   department?: string;
@@ -666,14 +666,14 @@ export function doesDepartmentMatch(a?: string, b?: string): boolean {
 }
 
 export function getPushActorKey(user: {
-  authType?: 'google' | 'staff';
+  authType?: 'staff' | string;
   email?: string;
   username?: string;
 }): string {
-  if ((user.authType === 'staff' || Boolean(user.username)) && user.username) {
+  if (user.username && user.username.trim()) {
     return `staff:${user.username.trim().toLowerCase()}`;
   }
-  return `google:${(user.email || '').trim().toLowerCase()}`;
+  return `staff:${(user.email || '').trim().toLowerCase()}`;
 }
 
 export function selectMatchingPushSubscriptions<T extends PushTargetUserLike>(

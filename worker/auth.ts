@@ -1,22 +1,7 @@
-import firebaseAppletConfig from '../firebase-applet-config.json';
 import type { SessionTokenPayload } from './types';
 
 export const SESSION_COOKIE_NAME = 'aston_session';
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-export const FIREBASE_PROJECT_ID = firebaseAppletConfig.projectId;
-export const FIREBASE_DATABASE_ID =
-  (firebaseAppletConfig as { firestoreDatabaseId?: string })
-    .firestoreDatabaseId || '(default)';
-
-const FIREBASE_JWKS_URL =
-  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
-
-interface CachedJwks {
-  keys: JsonWebKey[];
-  expiresAt: number;
-}
-
-let jwksCache: CachedJwks | null = null;
 
 function base64UrlToUint8Array(input: string): Uint8Array {
   const padded = input.replace(/-/g, '+').replace(/_/g, '/');
@@ -103,7 +88,7 @@ export async function verifySessionToken(
           ? parsed.name
           : parsed.email,
       picture: typeof parsed.picture === 'string' ? parsed.picture : undefined,
-      authType: parsed.authType === 'staff' ? 'staff' : 'google',
+      authType: 'staff',
       username: typeof parsed.username === 'string' ? parsed.username : undefined,
       exp: parsed.exp,
     };
@@ -188,121 +173,6 @@ export function passesCsrfCheck(request: Request): boolean {
   }
 }
 
-async function getFirebaseJwks(forceRefresh = false): Promise<JsonWebKey[]> {
-  if (!forceRefresh && jwksCache && Date.now() < jwksCache.expiresAt) {
-    return jwksCache.keys;
-  }
-  const res = await fetch(FIREBASE_JWKS_URL, {
-    cf: { cacheTtl: 300, cacheEverything: true },
-  });
-  if (!res.ok) {
-    throw new Error(`Failed to fetch Firebase JWKs (${res.status})`);
-  }
-  const cc = res.headers.get('cache-control') || '';
-  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
-  const ttlSec = maxAgeMatch ? Math.min(3600, Number(maxAgeMatch[1])) : 300;
-  const json = (await res.json()) as { keys?: JsonWebKey[] };
-  const keys = Array.isArray(json.keys) ? json.keys : [];
-  jwksCache = {
-    keys,
-    expiresAt: Date.now() + ttlSec * 1000,
-  };
-  return keys;
-}
-
-export interface VerifiedFirebaseClaims {
-  uid: string;
-  email: string;
-  emailVerified: boolean;
-  name?: string;
-  picture?: string;
-}
-
-export async function verifyFirebaseIdToken(
-  idToken: string
-): Promise<VerifiedFirebaseClaims | null> {
-  if (!idToken || !FIREBASE_PROJECT_ID || FIREBASE_PROJECT_ID === 'remixed-project-id') {
-    return null;
-  }
-  const parts = idToken.split('.');
-  if (parts.length !== 3) return null;
-
-  try {
-    const headerJson = JSON.parse(
-      new TextDecoder().decode(base64UrlToUint8Array(parts[0]))
-    ) as { alg?: string; kid?: string };
-    if (headerJson.alg !== 'RS256' || !headerJson.kid) {
-      return null;
-    }
-
-    let keys = await getFirebaseJwks(false);
-    let jwk = keys.find((k) => (k as JsonWebKey & { kid?: string }).kid === headerJson.kid);
-    if (!jwk) {
-      keys = await getFirebaseJwks(true);
-      jwk = keys.find((k) => (k as JsonWebKey & { kid?: string }).kid === headerJson.kid);
-    }
-    if (!jwk) return null;
-
-    const cryptoKey = await crypto.subtle.importKey(
-      'jwk',
-      jwk,
-      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-      false,
-      ['verify']
-    );
-
-    const signedData = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
-    const sigBytes = base64UrlToUint8Array(parts[2]);
-    const verified = await crypto.subtle.verify(
-      'RSASSA-PKCS1-v1_5',
-      cryptoKey,
-      sigBytes,
-      signedData
-    );
-    if (!verified) return null;
-
-    const claims = JSON.parse(
-      new TextDecoder().decode(base64UrlToUint8Array(parts[1]))
-    ) as {
-      aud?: string;
-      iss?: string;
-      sub?: string;
-      exp?: number;
-      iat?: number;
-      email?: string;
-      email_verified?: boolean;
-      name?: string;
-      picture?: string;
-    };
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const expectedIss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
-    if (
-      claims.aud !== FIREBASE_PROJECT_ID ||
-      claims.iss !== expectedIss ||
-      typeof claims.sub !== 'string' ||
-      !claims.sub ||
-      typeof claims.exp !== 'number' ||
-      claims.exp <= nowSec - 30 ||
-      typeof claims.iat !== 'number' ||
-      claims.iat > nowSec + 300 ||
-      typeof claims.email !== 'string' ||
-      !claims.email
-    ) {
-      return null;
-    }
-
-    return {
-      uid: claims.sub,
-      email: claims.email.trim().toLowerCase(),
-      emailVerified: claims.email_verified === true,
-      name: typeof claims.name === 'string' ? claims.name : undefined,
-      picture: typeof claims.picture === 'string' ? claims.picture : undefined,
-    };
-  } catch {
-    return null;
-  }
-}
 
 export async function sha256Hex(input: string): Promise<string> {
   const buf = await crypto.subtle.digest(

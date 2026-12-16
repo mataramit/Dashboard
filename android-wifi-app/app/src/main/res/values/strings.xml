@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aston Mataram</string>
+    <string name="dashboard_url">https://aston-inn-mataram-dashboard.mataramit.workers.dev/</string>
+    <string name="fallback_dashboard_url">https://ais-pre-cb4fcvtl6blaf5kzpqn76d-272287348708.asia-east1.run.app/</string>
+</resources>

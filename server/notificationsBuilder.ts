@@ -60,7 +60,7 @@ export interface NotificationActorContext {
 export interface NotificationAccessRequestLite {
   id: string;
   status: 'pending' | 'approved' | 'rejected';
-  authType: 'google' | 'staff';
+  authType?: 'staff' | string;
   email?: string;
   username?: string;
   displayName: string;
@@ -114,10 +114,7 @@ export function buildUserNotifications(params: {
   if (canUsers) {
     for (const req of accessRequests) {
       if (req.status !== 'pending') continue;
-      const identityLabel =
-        req.authType === 'staff'
-          ? `@${req.username || '-'}`
-          : req.email || '-';
+      const identityLabel = req.username ? `@${req.username}` : req.email || '-';
       items.push({
         id: `req:${req.id}`,
         category: 'access_request',

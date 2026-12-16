@@ -63,8 +63,6 @@ import type {
 import {
   buildSessionClearCookieHeader,
   buildSessionSetCookieHeader,
-  FIREBASE_DATABASE_ID,
-  FIREBASE_PROJECT_ID,
   hashPasscodeWeb,
   isHttpsRequest,
   parseCookieHeader,
@@ -73,7 +71,6 @@ import {
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
   signSessionToken,
-  verifyFirebaseIdToken,
   verifySessionToken,
 } from './auth';
 import {
@@ -101,12 +98,6 @@ import {
   type WebPushMessagePayload,
   type WebPushSendResult,
 } from '../server/webPush';
-import {
-  buildWifiCrossPlatformAgentMjs,
-  buildWifiWindowsAgentBat,
-  sanitizeWifiSnapshotPayload,
-  type WifiScanSnapshot,
-} from '../server/wifiAgentTemplates';
 import type {
   Env,
   MenuPermissionKey,
@@ -116,6 +107,7 @@ import type {
 } from './types';
 
 export const OWNER_ADMIN_EMAIL = 'mataramit@astonhotelsinternational.com';
+const DEFAULT_OWNER_USERNAME = 'admin';
 const DEFAULT_DASHBOARD_SHEETS_URL =
   'https://script.google.com/macros/s/AKfycbw6DrITPYbQW3rGknzUlhC1h7yAkfyydah3TFoI5aH9GO6bjQ6CC-zt4ps8ix0NwCPvrA/exec';
 
@@ -143,14 +135,12 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
 ];
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_REGEX = /^[a-z0-9._-]{3,40}$/;
-const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-const OAUTH_EXCHANGE_TTL_MS = 2 * 60 * 1000;
 
 type AccessRequestStatus = 'pending' | 'approved' | 'rejected';
 
 interface UserAccessRecord {
   id: string;
-  authType?: UserAuthType;
+  authType?: UserAuthType | string;
   email: string;
   contactEmail?: string;
   username?: string;
@@ -173,12 +163,14 @@ interface UserAccessRecord {
 type PublicUserAccessRecord = Omit<
   UserAccessRecord,
   'passwordHash' | 'passwordSalt'
->;
+> & {
+  hasPassword: boolean;
+};
 
 interface AccessRequestRecord {
   id: string;
   status: AccessRequestStatus;
-  authType: UserAuthType;
+  authType: UserAuthType | string;
   email?: string;
   contactEmail?: string;
   username?: string;
@@ -253,19 +245,6 @@ interface WsAttachment {
   lastSeen: number;
 }
 
-interface OAuthStateEntry {
-  createdAt: number;
-  redirectUri: string;
-}
-
-interface OAuthExchangeEntry {
-  createdAt: number;
-  token: string;
-  email: string;
-  name: string;
-  picture?: string;
-}
-
 const VALID_TRANSITIONS = new Set<SignageTransitionType>([
   'fade',
   'slide-left',
@@ -332,26 +311,26 @@ function sanitizeAvatarUrlInput(raw: unknown): string | undefined {
 }
 
 function getCanonicalUserIdentityKey(user: {
-  authType?: UserAuthType;
+  authType?: UserAuthType | string;
   email?: string;
   username?: string;
   id?: string;
 }): string {
-  const isStaff = user.authType === 'staff' || Boolean(user.username);
-  if (isStaff && user.username) {
+  if (user.username) {
     return `staff:${normalizeUsername(user.username)}`;
   }
   if (user.email) {
-    return `google:${normalizeEmail(user.email)}`;
+    return `email:${normalizeEmail(user.email)}`;
   }
   return `id:${String(user.id || '').toLowerCase()}`;
 }
 
 function toPublicUserRecord(user: UserAccessRecord): PublicUserAccessRecord {
-  const { passwordHash: _h, passwordSalt: _s, ...pub } = user;
+  const { passwordHash, passwordSalt, ...pub } = user;
   return {
     ...pub,
-    authType: pub.authType ?? (pub.username ? 'staff' : 'google'),
+    authType: 'staff',
+    hasPassword: Boolean(passwordHash && passwordSalt),
   };
 }
 
@@ -359,7 +338,45 @@ function toPublicAccessRequest(
   reqItem: AccessRequestRecord
 ): PublicAccessRequestRecord {
   const { passwordHash: _h, passwordSalt: _s, ...pub } = reqItem;
-  return pub;
+  return {
+    ...pub,
+    authType: 'staff',
+  };
+}
+
+function deriveUniqueUsername(
+  seedSource: string,
+  usedUsernames: Set<string>,
+  fallbackPrefix = 'user'
+): string {
+  let base = seedSource
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  if (base.length < 3) {
+    base = `${fallbackPrefix}${base}`.replace(/[^a-z0-9._-]/g, '');
+  }
+  if (base.length < 3) {
+    base = `${fallbackPrefix}01`;
+  }
+  base = base.slice(0, 34);
+  let candidate = base;
+  let counter = 2;
+  while (usedUsernames.has(candidate) || !isValidUsernameFormat(candidate)) {
+    const suffix = String(counter++);
+    candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+  }
+  usedUsernames.add(candidate);
+  return candidate;
+}
+
+function isOwnerRecord(user: Partial<UserAccessRecord>): boolean {
+  return Boolean(
+    user.isOwner ||
+      user.id === 'usr-owner-aston-it' ||
+      normalizeEmail(user.email || '') === OWNER_ADMIN_EMAIL ||
+      normalizeEmail(user.contactEmail || '') === OWNER_ADMIN_EMAIL
+  );
 }
 
 function defaultDashboardSheetsConfig(): SheetsSyncStoredConfig {
@@ -390,8 +407,10 @@ function createUsersSeed(): UsersDatabase {
     users: [
       {
         id: 'usr-owner-aston-it',
-        authType: 'google',
-        email: OWNER_ADMIN_EMAIL,
+        authType: 'staff',
+        username: DEFAULT_OWNER_USERNAME,
+        email: `${DEFAULT_OWNER_USERNAME}@staff.astonmataram.local`,
+        contactEmail: OWNER_ADMIN_EMAIL,
         displayName: 'Aston Inn Mataram IT',
         department: 'IT',
         isActive: true,
@@ -463,14 +482,6 @@ function randomIntBetween(min: number, max: number): number {
   return min + (arr[0] % (max - min + 1));
 }
 
-function escapeHtmlText(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function jsonResponse(
   data: unknown,
@@ -500,11 +511,6 @@ function parseValidIpv4Target(raw: unknown): string | null {
   return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}.${Number(match[4])}:${port}`;
 }
 
-const KNOWN_CLOUD_RUN_CALLBACKS = [
-  'https://ais-dev-cb4fcvtl6blaf5kzpqn76d-272287348708.asia-east1.run.app/auth/callback',
-  'https://ais-pre-cb4fcvtl6blaf5kzpqn76d-272287348708.asia-east1.run.app/auth/callback',
-];
-
 export class AstonHubDO implements DurableObject {
   private ctx: DurableObjectState;
   private env: Env;
@@ -522,19 +528,6 @@ export class AstonHubDO implements DurableObject {
   private persistedHosts = new Map<string, PersistedHostRecord>();
   private adminRemoteConfig: AdminRemoteConfig | null = null;
   private remoteSessions = new Map<string, ActiveRemoteSession>();
-  private oauthStates = new Map<string, OAuthStateEntry>();
-  private oauthExchangeCodes = new Map<string, OAuthExchangeEntry>();
-  private wifiRelays = new Map<
-    string,
-    {
-      code: string;
-      secret: string;
-      ownerKey: string;
-      createdAt: number;
-      updatedAt: number;
-      snapshot: WifiScanSnapshot | null;
-    }
-  >();
 
   private fleetSseClients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private signageSseClients = new Map<
@@ -599,6 +592,8 @@ export class AstonHubDO implements DurableObject {
         this.usersDb = createUsersSeed();
         await this.ctx.storage.put('usersDb', this.usersDb);
       }
+      await this.applyEnvDefaultAdminPasswordIfNeeded();
+      await this.applyEnvDefaultAdminPasswordIfNeeded();
 
       const storedSignage =
         await this.ctx.storage.get<SignageDatabase>('signageDb');
@@ -752,7 +747,7 @@ export class AstonHubDO implements DurableObject {
   }
 
   // ============================================================================
-  // Users & Firebase Sync Helpers
+  // Users & Password Authentication Helpers
   // ============================================================================
   private saveUsersDb(): void {
     void this.ctx.storage.put('usersDb', this.usersDb);
@@ -770,11 +765,9 @@ export class AstonHubDO implements DurableObject {
         changed = true;
         continue;
       }
-      const authType: UserAuthType =
-        raw.authType ?? (raw.username ? 'staff' : 'google');
       const normalized: UserAccessRecord = {
         ...raw,
-        authType,
+        authType: 'staff',
         email: raw.email ? normalizeEmail(raw.email) : '',
         username: raw.username ? normalizeUsername(raw.username) : undefined,
         contactEmail: raw.contactEmail
@@ -782,6 +775,9 @@ export class AstonHubDO implements DurableObject {
           : undefined,
         permissions: sanitizePermissions(raw.permissions),
       };
+      if (raw.authType !== 'staff') {
+        changed = true;
+      }
       const key = getCanonicalUserIdentityKey(normalized);
       const existing = map.get(key);
       if (!existing) {
@@ -791,7 +787,7 @@ export class AstonHubDO implements DurableObject {
 
       changed = true;
       const preferIncoming =
-        normalized.id === 'usr-owner-aston-it' ||
+        isOwnerRecord(normalized) ||
         (normalized.updatedAt || '') > (existing.updatedAt || '');
       const primary = preferIncoming ? normalized : existing;
       const secondary = preferIncoming ? existing : normalized;
@@ -799,8 +795,9 @@ export class AstonHubDO implements DurableObject {
       map.set(key, {
         ...secondary,
         ...primary,
+        authType: 'staff',
         id:
-          existing.id === 'usr-owner-aston-it'
+          isOwnerRecord(existing) || isOwnerRecord(primary)
             ? 'usr-owner-aston-it'
             : primary.id || secondary.id,
         department: primary.department || secondary.department,
@@ -846,16 +843,14 @@ export class AstonHubDO implements DurableObject {
       changed = true;
     }
 
-    const idx = db.users.findIndex(
-      (u) =>
-        (u.authType ?? 'google') === 'google' &&
-        normalizeEmail(u.email) === OWNER_ADMIN_EMAIL
-    );
-    if (idx === -1) {
+    let ownerIdx = db.users.findIndex((u) => isOwnerRecord(u));
+    if (ownerIdx === -1) {
       db.users.unshift({
         id: 'usr-owner-aston-it',
-        authType: 'google',
-        email: OWNER_ADMIN_EMAIL,
+        authType: 'staff',
+        username: DEFAULT_OWNER_USERNAME,
+        email: `${DEFAULT_OWNER_USERNAME}@staff.astonmataram.local`,
+        contactEmail: OWNER_ADMIN_EMAIL,
         displayName: 'Aston Inn Mataram IT',
         department: 'IT',
         isActive: true,
@@ -864,35 +859,208 @@ export class AstonHubDO implements DurableObject {
         createdAt: now,
         updatedAt: now,
       });
+      ownerIdx = 0;
       changed = true;
-    } else {
-      const owner = db.users[idx];
-      const perms = new Set<MenuPermissionKey>(owner.permissions);
-      for (const p of ALL_MENU_PERMISSIONS) {
-        if (!perms.has(p)) {
-          perms.add(p);
-          changed = true;
-        }
-      }
-      if (!owner.isOwner || !owner.isActive || owner.authType !== 'google') {
+    }
+
+    const usedUsernames = new Set<string>();
+    const owner = db.users[ownerIdx];
+    const ownerPerms = new Set<MenuPermissionKey>(owner.permissions);
+    for (const p of ALL_MENU_PERMISSIONS) {
+      if (!ownerPerms.has(p)) {
+        ownerPerms.add(p);
         changed = true;
       }
-      if (changed) {
-        db.users[idx] = {
-          ...owner,
-          authType: 'google',
-          email: OWNER_ADMIN_EMAIL,
-          department: owner.department || 'IT',
-          isOwner: true,
-          isActive: true,
-          permissions: ALL_MENU_PERMISSIONS.filter((p) => perms.has(p)),
+    }
+    const cleanOwnerUsername =
+      owner.username && isValidUsernameFormat(normalizeUsername(owner.username))
+        ? normalizeUsername(owner.username)
+        : DEFAULT_OWNER_USERNAME;
+    usedUsernames.add(cleanOwnerUsername);
+
+    const ownerContactEmail =
+      owner.contactEmail ||
+      (owner.email && !owner.email.endsWith('@staff.astonmataram.local')
+        ? normalizeEmail(owner.email)
+        : OWNER_ADMIN_EMAIL);
+
+    if (
+      owner.id !== 'usr-owner-aston-it' ||
+      !owner.isOwner ||
+      !owner.isActive ||
+      owner.authType !== 'staff' ||
+      owner.username !== cleanOwnerUsername ||
+      owner.contactEmail !== ownerContactEmail
+    ) {
+      changed = true;
+    }
+
+    db.users[ownerIdx] = {
+      ...owner,
+      id: 'usr-owner-aston-it',
+      authType: 'staff',
+      username: cleanOwnerUsername,
+      email: `${cleanOwnerUsername}@staff.astonmataram.local`,
+      ...(ownerContactEmail ? { contactEmail: ownerContactEmail } : {}),
+      department: owner.department || 'IT',
+      isOwner: true,
+      isActive: true,
+      permissions: ALL_MENU_PERMISSIONS.filter((p) => ownerPerms.has(p)),
+    };
+
+    for (let i = 0; i < db.users.length; i++) {
+      if (i === ownerIdx) continue;
+      const u = db.users[i];
+      const currentU =
+        u.username && isValidUsernameFormat(normalizeUsername(u.username))
+          ? normalizeUsername(u.username)
+          : '';
+      const nextUsername =
+        currentU && !usedUsernames.has(currentU)
+          ? (() => {
+              usedUsernames.add(currentU);
+              return currentU;
+            })()
+          : deriveUniqueUsername(
+              u.username || u.email?.split('@')[0] || u.displayName || u.id,
+              usedUsernames
+            );
+      const nextContactEmail =
+        u.contactEmail ||
+        (u.email &&
+        isValidEmailFormat(normalizeEmail(u.email)) &&
+        !normalizeEmail(u.email).endsWith('@staff.astonmataram.local')
+          ? normalizeEmail(u.email)
+          : undefined);
+      const nextEmail = `${nextUsername}@staff.astonmataram.local`;
+      if (
+        u.authType !== 'staff' ||
+        u.username !== nextUsername ||
+        u.isOwner !== false ||
+        u.contactEmail !== nextContactEmail ||
+        u.email !== nextEmail
+      ) {
+        changed = true;
+        db.users[i] = {
+          ...u,
+          authType: 'staff',
+          username: nextUsername,
+          email: nextEmail,
+          ...(nextContactEmail ? { contactEmail: nextContactEmail } : {}),
+          isOwner: false,
         };
       }
     }
+
     if (changed) {
       void this.ctx.storage.put('usersDb', db);
     }
     return db;
+  }
+
+  private needsOwnerPasswordSetup(): boolean {
+    const owner = this.usersDb.users.find((u) => isOwnerRecord(u));
+    return Boolean(!owner || !owner.passwordHash || !owner.passwordSalt);
+  }
+
+  private getOwnerSetupCandidate(): {
+    username: string;
+    displayName: string;
+    contactEmail?: string;
+  } {
+    const owner = this.usersDb.users.find((u) => isOwnerRecord(u));
+    return {
+      username: owner?.username || DEFAULT_OWNER_USERNAME,
+      displayName: owner?.displayName || 'Aston Inn Mataram IT',
+      contactEmail: owner?.contactEmail,
+    };
+  }
+
+  private async applyEnvDefaultAdminPasswordIfNeeded(): Promise<void> {
+    const cleanPassword = (this.env.ADMIN_DEFAULT_PASSWORD || '').trim();
+    if (cleanPassword.length < 4) return;
+    const idx = this.usersDb.users.findIndex((u) => isOwnerRecord(u));
+    if (idx === -1) return;
+    const owner = this.usersDb.users[idx];
+    if (owner.passwordHash && owner.passwordSalt) return;
+
+    let nextUsername = owner.username || DEFAULT_OWNER_USERNAME;
+    const envUsername = (this.env.ADMIN_DEFAULT_USERNAME || '').trim();
+    if (envUsername && isValidUsernameFormat(normalizeUsername(envUsername))) {
+      const candidate = normalizeUsername(envUsername);
+      const conflict = this.usersDb.users.some(
+        (u, i) => i !== idx && normalizeUsername(u.username || '') === candidate
+      );
+      if (!conflict) {
+        nextUsername = candidate;
+      }
+    }
+    const hashed = await hashPasswordPbkdf2(cleanPassword);
+    this.usersDb.users[idx] = {
+      ...owner,
+      username: nextUsername,
+      email: `${nextUsername}@staff.astonmataram.local`,
+      passwordHash: hashed.hashHex,
+      passwordSalt: hashed.saltHex,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.ctx.storage.put('usersDb', this.usersDb);
+  }
+
+  private async setupOwnerCredentials(
+    usernameInput: string,
+    passwordInput: string
+  ): Promise<PublicUserAccessRecord> {
+    const idx = this.usersDb.users.findIndex((u) => isOwnerRecord(u));
+    if (idx === -1) {
+      throw new Error('Akun Admin Utama tidak ditemukan.');
+    }
+    const owner = this.usersDb.users[idx];
+    if (owner.passwordHash && owner.passwordSalt) {
+      throw new Error(
+        'Akun Admin Utama sudah aktif dan memiliki kata sandi. Silakan login seperti biasa.'
+      );
+    }
+
+    const cleanUsername = normalizeUsername(
+      usernameInput || owner.username || DEFAULT_OWNER_USERNAME
+    );
+    if (!isValidUsernameFormat(cleanUsername)) {
+      throw new Error(
+        'Username harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
+      );
+    }
+    const conflict = this.usersDb.users.some(
+      (u, i) => i !== idx && normalizeUsername(u.username || '') === cleanUsername
+    );
+    if (conflict) {
+      throw new Error(`Username "${cleanUsername}" sudah digunakan pengguna lain.`);
+    }
+
+    const cleanPassword = (passwordInput || '').trim();
+    if (cleanPassword.length < 4 || cleanPassword.length > 128) {
+      throw new Error(
+        'Kata sandi Admin Utama minimal 4 karakter (maksimal 128 karakter).'
+      );
+    }
+
+    const hashed = await hashPasswordPbkdf2(cleanPassword);
+    const now = new Date().toISOString();
+    const updated: UserAccessRecord = {
+      ...owner,
+      authType: 'staff',
+      username: cleanUsername,
+      email: `${cleanUsername}@staff.astonmataram.local`,
+      passwordHash: hashed.hashHex,
+      passwordSalt: hashed.saltHex,
+      isOwner: true,
+      isActive: true,
+      lastLoginAt: now,
+      updatedAt: now,
+    };
+    this.usersDb.users[idx] = updated;
+    this.saveUsersDb();
+    return toPublicUserRecord(updated);
   }
 
   private listAccessRequestsSorted(): PublicAccessRequestRecord[] {
@@ -910,16 +1078,10 @@ export class AstonHubDO implements DurableObject {
       .length;
   }
 
-  private findUserByEmail(email: string): UserAccessRecord | null {
-    const target = normalizeEmail(email);
-    if (!target) return null;
-    return (
-      this.usersDb.users.find(
-        (u) =>
-          (u.authType ?? (u.username ? 'staff' : 'google')) === 'google' &&
-          normalizeEmail(u.email) === target
-      ) ?? null
-    );
+  private findUserById(id: string): UserAccessRecord | null {
+    const targetId = String(id || '').trim();
+    if (!targetId) return null;
+    return this.usersDb.users.find((u) => u.id === targetId) ?? null;
   }
 
   private findUserByUsername(username: string): UserAccessRecord | null {
@@ -927,24 +1089,34 @@ export class AstonHubDO implements DurableObject {
     if (!target) return null;
     return (
       this.usersDb.users.find(
-        (u) =>
-          (u.authType === 'staff' || Boolean(u.username)) &&
-          normalizeUsername(u.username || '') === target
+        (u) => normalizeUsername(u.username || '') === target
       ) ?? null
     );
   }
 
   private findUserByIdentity(identity: {
-    authType?: UserAuthType;
+    authType?: UserAuthType | string;
     email?: string;
     username?: string;
+    id?: string;
   }): UserAccessRecord | null {
-    if (identity.authType === 'staff' || identity.username) {
-      const byUsername = this.findUserByUsername(identity.username || '');
+    if (identity.username) {
+      const byUsername = this.findUserByUsername(identity.username);
       if (byUsername) return byUsername;
     }
+    if (identity.id) {
+      const byId = this.findUserById(identity.id);
+      if (byId) return byId;
+    }
     if (identity.email) {
-      return this.findUserByEmail(identity.email);
+      const targetEmail = normalizeEmail(identity.email);
+      return (
+        this.usersDb.users.find(
+          (u) =>
+            normalizeEmail(u.email) === targetEmail ||
+            normalizeEmail(u.contactEmail || '') === targetEmail
+        ) ?? null
+      );
     }
     return null;
   }
@@ -960,84 +1132,6 @@ export class AstonHubDO implements DurableObject {
         return isValidWhatsAppNumber(wa);
       })
       .map(toPublicUserRecord);
-  }
-
-  private upsertUser(input: {
-    email: string;
-    displayName: string;
-    department?: string;
-    whatsappNumber?: string;
-    isDepartmentAdmin?: boolean;
-    permissions: MenuPermissionKey[];
-    isActive: boolean;
-  }): PublicUserAccessRecord {
-    const email = normalizeEmail(input.email);
-    if (!isValidEmailFormat(email)) {
-      throw new Error('Format alamat email Google tidak valid.');
-    }
-    const now = new Date().toISOString();
-    const isOwner = email === OWNER_ADMIN_EMAIL;
-    const cleanPerms = sanitizePermissions(input.permissions);
-    if (isOwner && !cleanPerms.includes('users')) {
-      cleanPerms.push('users');
-    }
-    const cleanDept = sanitizeDepartment(input.department);
-    const cleanWa =
-      input.whatsappNumber !== undefined
-        ? normalizeWhatsAppNumber(input.whatsappNumber)
-        : undefined;
-    if (cleanWa !== undefined && cleanWa !== '' && !isValidWhatsAppNumber(cleanWa)) {
-      throw new Error('Format nomor WhatsApp tidak valid (contoh: 081234567890).');
-    }
-
-    const existingIdx = this.usersDb.users.findIndex(
-      (u) =>
-        normalizeEmail(u.email) === email &&
-        (u.authType ?? 'google') === 'google'
-    );
-    if (existingIdx !== -1) {
-      const existing = this.usersDb.users[existingIdx];
-      const updated: UserAccessRecord = {
-        ...existing,
-        authType: 'google',
-        email,
-        displayName:
-          input.displayName.trim().slice(0, 100) || existing.displayName,
-        department:
-          input.department !== undefined ? cleanDept : existing.department,
-        whatsappNumber:
-          cleanWa !== undefined ? cleanWa || undefined : existing.whatsappNumber,
-        isDepartmentAdmin:
-          input.isDepartmentAdmin !== undefined
-            ? Boolean(input.isDepartmentAdmin)
-            : Boolean(existing.isDepartmentAdmin),
-        isOwner,
-        isActive: isOwner ? true : Boolean(input.isActive),
-        permissions: cleanPerms,
-        updatedAt: now,
-      };
-      this.usersDb.users[existingIdx] = updated;
-      this.saveUsersDb();
-      return toPublicUserRecord(updated);
-    }
-
-    const created: UserAccessRecord = {
-      id: `usr-${crypto.randomUUID().slice(0, 8)}`,
-      authType: 'google',
-      email,
-      displayName: input.displayName.trim().slice(0, 100) || email.split('@')[0],
-      department: cleanDept,
-      whatsappNumber: cleanWa || undefined,
-      isDepartmentAdmin: Boolean(input.isDepartmentAdmin),
-      isActive: isOwner ? true : Boolean(input.isActive),
-      isOwner,
-      permissions: cleanPerms,
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.usersDb.users.push(created);
-    this.saveUsersDb();
-    return toPublicUserRecord(created);
   }
 
   private async upsertStaffUser(input: {
@@ -1175,16 +1269,13 @@ export class AstonHubDO implements DurableObject {
     const idx = this.usersDb.users.findIndex(
       (u) =>
         u.id === id ||
-        ((u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === targetEmail) ||
-        (u.username && normalizeUsername(u.username) === targetUsername)
+        (u.username && normalizeUsername(u.username) === targetUsername) ||
+        (targetEmail && normalizeEmail(u.email) === targetEmail)
     );
     if (idx === -1) return null;
 
     const existing = this.usersDb.users[idx];
-    const isOwner =
-      existing.isOwner || normalizeEmail(existing.email) === OWNER_ADMIN_EMAIL;
-    const isStaff = existing.authType === 'staff' || Boolean(existing.username);
+    const isOwner = isOwnerRecord(existing);
 
     const nextPermissions =
       patch.permissions !== undefined
@@ -1196,7 +1287,7 @@ export class AstonHubDO implements DurableObject {
 
     let nextPasswordHash = existing.passwordHash;
     let nextPasswordSalt = existing.passwordSalt;
-    if (patch.password !== undefined && patch.password.trim() && isStaff) {
+    if (patch.password !== undefined && patch.password.trim()) {
       if (patch.password.trim().length < 4) {
         throw new Error('Password karyawan minimal 4 karakter.');
       }
@@ -1207,11 +1298,11 @@ export class AstonHubDO implements DurableObject {
 
     let nextUsername = existing.username;
     let nextEmail = existing.email;
-    if (patch.username !== undefined && isStaff) {
+    if (patch.username !== undefined) {
       const cleanU = normalizeUsername(patch.username);
       if (!isValidUsernameFormat(cleanU)) {
         throw new Error(
-          'Username karyawan harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
+          'Username harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
         );
       }
       const duplicate = this.usersDb.users.some(
@@ -1221,40 +1312,23 @@ export class AstonHubDO implements DurableObject {
         throw new Error(`Username "${cleanU}" sudah digunakan karyawan lain.`);
       }
       nextUsername = cleanU;
-      if (!existing.email || existing.email.endsWith('@staff.astonmataram.local')) {
-        nextEmail = `${cleanU}@staff.astonmataram.local`;
-      }
-    }
-
-    if (patch.email !== undefined && !isStaff) {
-      const cleanE = normalizeEmail(patch.email);
-      if (!isValidEmailFormat(cleanE)) {
-        throw new Error('Format alamat email Google tidak valid.');
-      }
-      if (isOwner && cleanE !== OWNER_ADMIN_EMAIL) {
-        throw new Error('Email Admin Utama tidak dapat diubah.');
-      }
-      const dupGoogle = this.usersDb.users.some(
-        (u, i) =>
-          i !== idx &&
-          (u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === cleanE
-      );
-      if (dupGoogle) {
-        throw new Error(`Email Google "${cleanE}" sudah terdaftar.`);
-      }
-      nextEmail = cleanE;
+      nextEmail = `${cleanU}@staff.astonmataram.local`;
     }
 
     let nextContactEmail = existing.contactEmail;
-    if (patch.contactEmail !== undefined && isStaff) {
+    if (patch.contactEmail !== undefined) {
       const cleanContact = normalizeEmail(patch.contactEmail);
       if (!cleanContact) {
         nextContactEmail = undefined;
       } else {
         if (!isValidEmailFormat(cleanContact)) {
-          throw new Error('Format alamat email karyawan tidak valid.');
+          throw new Error('Format alamat email tidak valid.');
         }
+        nextContactEmail = cleanContact;
+      }
+    } else if (patch.email !== undefined) {
+      const cleanContact = normalizeEmail(patch.email);
+      if (cleanContact && isValidEmailFormat(cleanContact) && !cleanContact.endsWith('@staff.astonmataram.local')) {
         nextContactEmail = cleanContact;
       }
     }
@@ -1272,6 +1346,7 @@ export class AstonHubDO implements DurableObject {
 
     const updated: UserAccessRecord = {
       ...existing,
+      authType: 'staff',
       email: nextEmail,
       contactEmail: nextContactEmail,
       username: nextUsername,
@@ -1305,7 +1380,7 @@ export class AstonHubDO implements DurableObject {
   }
 
   private async createAccessRequest(input: {
-    authType: UserAuthType;
+    authType?: UserAuthType | string;
     email?: string;
     contactEmail?: string;
     username?: string;
@@ -1314,7 +1389,6 @@ export class AstonHubDO implements DurableObject {
     department: string;
     whatsappNumber: string;
   }): Promise<PublicAccessRequestRecord> {
-    const authType: UserAuthType = input.authType === 'google' ? 'google' : 'staff';
     const displayName = (input.displayName || '').trim().slice(0, 100);
     if (!displayName) {
       throw new Error('Nama lengkap wajib diisi.');
@@ -1331,49 +1405,6 @@ export class AstonHubDO implements DurableObject {
     }
 
     const now = new Date().toISOString();
-
-    if (authType === 'google') {
-      const cleanEmail = normalizeEmail(input.email || '');
-      if (!isValidEmailFormat(cleanEmail)) {
-        throw new Error('Masukkan alamat Gmail / Google yang valid.');
-      }
-      const existsActive = this.usersDb.users.some(
-        (u) =>
-          (u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === cleanEmail
-      );
-      if (existsActive) {
-        throw new Error(
-          `Akun Google "${cleanEmail}" sudah terdaftar. Silakan langsung Login atau hubungi Admin.`
-        );
-      }
-      const pendingDup = this.usersDb.accessRequests.some(
-        (r) =>
-          r.status === 'pending' &&
-          r.authType === 'google' &&
-          normalizeEmail(r.email || '') === cleanEmail
-      );
-      if (pendingDup) {
-        throw new Error(
-          `Permintaan akses untuk "${cleanEmail}" sudah terkirim dan sedang menunggu persetujuan Admin.`
-        );
-      }
-
-      const created: AccessRequestRecord = {
-        id: `req-${crypto.randomUUID().slice(0, 8)}`,
-        status: 'pending',
-        authType: 'google',
-        email: cleanEmail,
-        displayName,
-        department,
-        whatsappNumber,
-        createdAt: now,
-      };
-      this.usersDb.accessRequests.unshift(created);
-      this.saveUsersDb();
-      return toPublicAccessRequest(created);
-    }
-
     const username = normalizeUsername(input.username || '');
     if (!isValidUsernameFormat(username)) {
       throw new Error(
@@ -1386,8 +1417,9 @@ export class AstonHubDO implements DurableObject {
     }
 
     let cleanContactEmail: string | undefined;
-    if (input.contactEmail !== undefined) {
-      const trimmed = normalizeEmail(input.contactEmail);
+    const rawContactSource = input.contactEmail ?? input.email;
+    if (rawContactSource !== undefined) {
+      const trimmed = normalizeEmail(rawContactSource);
       if (trimmed) {
         if (!isValidEmailFormat(trimmed)) {
           throw new Error('Format alamat email tidak valid.');
@@ -1397,9 +1429,7 @@ export class AstonHubDO implements DurableObject {
     }
 
     const existsStaff = this.usersDb.users.some(
-      (u) =>
-        (u.authType === 'staff' || Boolean(u.username)) &&
-        normalizeUsername(u.username || '') === username
+      (u) => normalizeUsername(u.username || '') === username
     );
     if (existsStaff) {
       throw new Error(
@@ -1409,7 +1439,6 @@ export class AstonHubDO implements DurableObject {
     const pendingStaffDup = this.usersDb.accessRequests.some(
       (r) =>
         r.status === 'pending' &&
-        r.authType === 'staff' &&
         normalizeUsername(r.username || '') === username
     );
     if (pendingStaffDup) {
@@ -1452,92 +1481,60 @@ export class AstonHubDO implements DurableObject {
 
     const now = new Date().toISOString();
     let createdUser: UserAccessRecord;
-
-    if (reqItem.authType === 'google') {
-      const cleanEmail = normalizeEmail(reqItem.email || '');
-      if (!isValidEmailFormat(cleanEmail)) {
-        throw new Error('Email permintaan akses tidak valid.');
-      }
-      const dupIdx = this.usersDb.users.findIndex(
-        (u) =>
-          (u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === cleanEmail
+    const cleanUsername = normalizeUsername(
+      reqItem.username || (reqItem.email ? reqItem.email.split('@')[0] : '')
+    );
+    if (!isValidUsernameFormat(cleanUsername)) {
+      throw new Error('Username permintaan akses tidak valid.');
+    }
+    if (!reqItem.passwordHash || !reqItem.passwordSalt) {
+      throw new Error(
+        'Data kredensial permintaan akses tidak lengkap. Silakan ajukan ulang dengan username & password.'
       );
-      if (dupIdx !== -1) {
-        createdUser = {
-          ...this.usersDb.users[dupIdx],
-          displayName: reqItem.displayName || this.usersDb.users[dupIdx].displayName,
-          department: reqItem.department || this.usersDb.users[dupIdx].department,
-          whatsappNumber:
-            reqItem.whatsappNumber || this.usersDb.users[dupIdx].whatsappNumber,
-          isActive: true,
-          updatedAt: now,
-        };
-        this.usersDb.users[dupIdx] = createdUser;
-      } else {
-        createdUser = {
-          id: `usr-${crypto.randomUUID().slice(0, 8)}`,
-          authType: 'google',
-          email: cleanEmail,
-          displayName: reqItem.displayName,
-          department: reqItem.department,
-          whatsappNumber: reqItem.whatsappNumber,
-          isDepartmentAdmin: false,
-          isActive: true,
-          isOwner: cleanEmail === OWNER_ADMIN_EMAIL,
-          permissions:
-            cleanEmail === OWNER_ADMIN_EMAIL ? [...ALL_MENU_PERMISSIONS] : [],
-          createdAt: now,
-          updatedAt: now,
-        };
-        this.usersDb.users.push(createdUser);
-      }
+    }
+    const dupIdx = this.usersDb.users.findIndex(
+      (u) => normalizeUsername(u.username || '') === cleanUsername
+    );
+    const reqContactEmail =
+      reqItem.contactEmail ||
+      (reqItem.email && !reqItem.email.endsWith('@staff.astonmataram.local')
+        ? normalizeEmail(reqItem.email)
+        : undefined);
+    if (dupIdx !== -1) {
+      createdUser = {
+        ...this.usersDb.users[dupIdx],
+        authType: 'staff',
+        displayName: reqItem.displayName || this.usersDb.users[dupIdx].displayName,
+        contactEmail: reqContactEmail || this.usersDb.users[dupIdx].contactEmail,
+        department: reqItem.department || this.usersDb.users[dupIdx].department,
+        whatsappNumber:
+          reqItem.whatsappNumber || this.usersDb.users[dupIdx].whatsappNumber,
+        passwordHash: reqItem.passwordHash,
+        passwordSalt: reqItem.passwordSalt,
+        isActive: true,
+        updatedAt: now,
+      };
+      this.usersDb.users[dupIdx] = createdUser;
     } else {
-      const cleanUsername = normalizeUsername(reqItem.username || '');
-      if (!isValidUsernameFormat(cleanUsername)) {
-        throw new Error('Username permintaan akses tidak valid.');
-      }
-      if (!reqItem.passwordHash || !reqItem.passwordSalt) {
-        throw new Error('Data kredensial permintaan akses tidak lengkap.');
-      }
-      const dupIdx = this.usersDb.users.findIndex(
-        (u) => normalizeUsername(u.username || '') === cleanUsername
-      );
-      if (dupIdx !== -1) {
-        createdUser = {
-          ...this.usersDb.users[dupIdx],
-          displayName: reqItem.displayName || this.usersDb.users[dupIdx].displayName,
-          contactEmail: reqItem.contactEmail || this.usersDb.users[dupIdx].contactEmail,
-          department: reqItem.department || this.usersDb.users[dupIdx].department,
-          whatsappNumber:
-            reqItem.whatsappNumber || this.usersDb.users[dupIdx].whatsappNumber,
-          passwordHash: reqItem.passwordHash,
-          passwordSalt: reqItem.passwordSalt,
-          isActive: true,
-          updatedAt: now,
-        };
-        this.usersDb.users[dupIdx] = createdUser;
-      } else {
-        createdUser = {
-          id: `stf-${crypto.randomUUID().slice(0, 8)}`,
-          authType: 'staff',
-          username: cleanUsername,
-          email: `${cleanUsername}@staff.astonmataram.local`,
-          ...(reqItem.contactEmail ? { contactEmail: reqItem.contactEmail } : {}),
-          passwordHash: reqItem.passwordHash,
-          passwordSalt: reqItem.passwordSalt,
-          displayName: reqItem.displayName,
-          department: reqItem.department,
-          whatsappNumber: reqItem.whatsappNumber,
-          isDepartmentAdmin: false,
-          isActive: true,
-          isOwner: false,
-          permissions: [],
-          createdAt: now,
-          updatedAt: now,
-        };
-        this.usersDb.users.push(createdUser);
-      }
+      createdUser = {
+        id: `stf-${crypto.randomUUID().slice(0, 8)}`,
+        authType: 'staff',
+        username: cleanUsername,
+        email: `${cleanUsername}@staff.astonmataram.local`,
+        ...(reqContactEmail ? { contactEmail: reqContactEmail } : {}),
+        passwordHash: reqItem.passwordHash,
+        passwordSalt: reqItem.passwordSalt,
+        displayName: reqItem.displayName,
+        department: reqItem.department,
+        whatsappNumber: reqItem.whatsappNumber,
+        isDepartmentAdmin: false,
+        isActive: true,
+        isOwner: false,
+        permissions: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.usersDb.users.push(createdUser);
     }
 
     const updatedReq: AccessRequestRecord = {
@@ -1877,30 +1874,38 @@ export class AstonHubDO implements DurableObject {
       for (const item of remote.users) {
         if (!item || typeof item !== 'object') continue;
         const raw = item as Partial<UserAccessRecord>;
-        const authType: UserAuthType =
-          raw.authType === 'staff' || raw.username ? 'staff' : 'google';
         const key = getCanonicalUserIdentityKey({
-          authType,
+          authType: 'staff',
           email: raw.email,
           username: raw.username,
           id: raw.id,
         });
         const localMatch =
           (raw.id ? existingById.get(raw.id) : undefined) ||
-          existingByIdentity.get(key);
+          existingByIdentity.get(key) ||
+          (raw.contactEmail
+            ? this.usersDb.users.find(
+                (u) =>
+                  normalizeEmail(u.contactEmail || '') ===
+                  normalizeEmail(raw.contactEmail || '')
+              )
+            : undefined);
         const now = new Date().toISOString();
+        const rawContact =
+          typeof raw.contactEmail === 'string' && raw.contactEmail
+            ? normalizeEmail(raw.contactEmail)
+            : raw.email &&
+                !normalizeEmail(raw.email).endsWith('@staff.astonmataram.local')
+              ? normalizeEmail(raw.email)
+              : localMatch?.contactEmail;
         nextUsers.push({
           id:
             typeof raw.id === 'string' && raw.id
               ? raw.id
-              : localMatch?.id || `usr-${crypto.randomUUID().slice(0, 8)}`,
-          authType,
+              : localMatch?.id || `stf-${crypto.randomUUID().slice(0, 8)}`,
+          authType: 'staff',
           email: raw.email ? normalizeEmail(raw.email) : localMatch?.email || '',
-          ...(raw.contactEmail
-            ? { contactEmail: normalizeEmail(raw.contactEmail) }
-            : localMatch?.contactEmail
-              ? { contactEmail: localMatch.contactEmail }
-              : {}),
+          ...(rawContact ? { contactEmail: rawContact } : {}),
           ...(raw.username
             ? { username: normalizeUsername(raw.username) }
             : localMatch?.username
@@ -1936,10 +1941,7 @@ export class AstonHubDO implements DurableObject {
             raw.isActive !== undefined
               ? Boolean(raw.isActive)
               : localMatch?.isActive ?? true,
-          isOwner:
-            Boolean(raw.isOwner) ||
-            (authType === 'google' &&
-              normalizeEmail(raw.email || '') === OWNER_ADMIN_EMAIL),
+          isOwner: Boolean(raw.isOwner) || isOwnerRecord(raw),
           permissions: sanitizePermissions(raw.permissions),
           createdAt:
             typeof raw.createdAt === 'string'
@@ -1973,7 +1975,7 @@ export class AstonHubDO implements DurableObject {
             raw.status === 'approved' || raw.status === 'rejected'
               ? raw.status
               : 'pending',
-          authType: raw.authType === 'google' ? 'google' : 'staff',
+          authType: 'staff',
           ...(raw.email ? { email: normalizeEmail(raw.email) } : {}),
           ...(raw.contactEmail
             ? { contactEmail: normalizeEmail(raw.contactEmail) }
@@ -2060,9 +2062,7 @@ export class AstonHubDO implements DurableObject {
     const cleanU = normalizeUsername(username);
     if (!cleanU || !password) return null;
     const idx = this.usersDb.users.findIndex(
-      (u) =>
-        (u.authType === 'staff' || Boolean(u.username)) &&
-        normalizeUsername(u.username || '') === cleanU
+      (u) => normalizeUsername(u.username || '') === cleanU
     );
     if (idx === -1) return null;
     const user = this.usersDb.users[idx];
@@ -2079,41 +2079,8 @@ export class AstonHubDO implements DurableObject {
     return toPublicUserRecord(this.usersDb.users[idx]);
   }
 
-  private recordUserLogin(
-    email: string,
-    profile: { name?: string; picture?: string }
-  ): UserAccessRecord | null {
-    const cleanEmail = normalizeEmail(email);
-    const idx = this.usersDb.users.findIndex(
-      (u) =>
-        (u.authType ?? (u.username ? 'staff' : 'google')) === 'google' &&
-        normalizeEmail(u.email) === cleanEmail
-    );
-    if (idx === -1) return null;
-
-    const existing = this.usersDb.users[idx];
-    const now = new Date().toISOString();
-    const updated: UserAccessRecord = {
-      ...existing,
-      avatarUrl: existing.profileUpdatedAt
-        ? existing.avatarUrl
-        : existing.avatarUrl || profile.picture,
-      displayName:
-        !existing.profileUpdatedAt &&
-        existing.displayName === existing.email.split('@')[0] &&
-        profile.name
-          ? profile.name.slice(0, 100)
-          : existing.displayName,
-      lastLoginAt: now,
-      updatedAt: now,
-    };
-    this.usersDb.users[idx] = updated;
-    this.saveUsersDb();
-    return updated;
-  }
-
   private updateSelfProfile(
-    identity: { authType?: UserAuthType; email?: string; username?: string },
+    identity: { authType?: UserAuthType | string; email?: string; username?: string },
     input: {
       displayName?: string;
       department?: string;
@@ -2122,21 +2089,20 @@ export class AstonHubDO implements DurableObject {
       avatarUrl?: string;
     }
   ): PublicUserAccessRecord {
-    const isStaffMode =
-      identity.authType === 'staff' || Boolean(identity.username);
+    const targetUsername = identity.username
+      ? normalizeUsername(identity.username)
+      : '';
+    const targetEmail = identity.email ? normalizeEmail(identity.email) : '';
     const idx = this.usersDb.users.findIndex((u) => {
-      if (isStaffMode && identity.username) {
-        return (
-          (u.authType === 'staff' || Boolean(u.username)) &&
-          normalizeUsername(u.username || '') ===
-            normalizeUsername(identity.username)
-        );
+      if (targetUsername && normalizeUsername(u.username || '') === targetUsername) {
+        return true;
       }
-      if (identity.email) {
-        return (
-          (u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === normalizeEmail(identity.email)
-        );
+      if (
+        targetEmail &&
+        (normalizeEmail(u.email) === targetEmail ||
+          normalizeEmail(u.contactEmail || '') === targetEmail)
+      ) {
+        return true;
       }
       return false;
     });
@@ -2146,7 +2112,6 @@ export class AstonHubDO implements DurableObject {
     }
 
     const existing = this.usersDb.users[idx];
-    const isStaff = existing.authType === 'staff' || Boolean(existing.username);
 
     let nextDisplayName = existing.displayName;
     if (input.displayName !== undefined) {
@@ -2177,7 +2142,7 @@ export class AstonHubDO implements DurableObject {
     }
 
     let nextContactEmail = existing.contactEmail;
-    if (input.contactEmail !== undefined && isStaff) {
+    if (input.contactEmail !== undefined) {
       const trimmedEmail = normalizeEmail(input.contactEmail);
       if (!trimmedEmail) {
         nextContactEmail = undefined;
@@ -2212,26 +2177,29 @@ export class AstonHubDO implements DurableObject {
   }
 
   private async changeSelfPassword(
-    identity: { authType?: UserAuthType; email?: string; username?: string },
+    identity: { authType?: UserAuthType | string; email?: string; username?: string },
     currentPassword: string,
     newPassword: string
   ): Promise<PublicUserAccessRecord> {
-    const isStaffMode =
-      identity.authType === 'staff' || Boolean(identity.username);
-    if (!isStaffMode || !identity.username) {
-      throw new Error(
-        'Akun Google menggunakan kata sandi Akun Google Anda dan tidak diubah dari sini.'
-      );
-    }
-
-    const idx = this.usersDb.users.findIndex(
-      (u) =>
-        (u.authType === 'staff' || Boolean(u.username)) &&
-        normalizeUsername(u.username || '') ===
-          normalizeUsername(identity.username || '')
-    );
+    const targetUsername = identity.username
+      ? normalizeUsername(identity.username)
+      : '';
+    const targetEmail = identity.email ? normalizeEmail(identity.email) : '';
+    const idx = this.usersDb.users.findIndex((u) => {
+      if (targetUsername && normalizeUsername(u.username || '') === targetUsername) {
+        return true;
+      }
+      if (
+        targetEmail &&
+        (normalizeEmail(u.email) === targetEmail ||
+          normalizeEmail(u.contactEmail || '') === targetEmail)
+      ) {
+        return true;
+      }
+      return false;
+    });
     if (idx === -1) {
-      throw new Error('Akun karyawan tidak ditemukan.');
+      throw new Error('Akun pengguna tidak ditemukan.');
     }
 
     const existing = this.usersDb.users[idx];
@@ -2310,10 +2278,7 @@ export class AstonHubDO implements DurableObject {
   }
 
   private buildNotificationsForUser(authUser: ResolvedSessionUser) {
-    const actorKey =
-      authUser.authType === 'staff' && authUser.username
-        ? `staff:${authUser.username}`
-        : `google:${authUser.email}`;
+    const actorKey = this.getActorKeyForUser(authUser);
     const canMeal =
       authUser.permissions.includes('meal') ||
       authUser.permissions.includes('meal-canteen') ||
@@ -2491,146 +2456,21 @@ export class AstonHubDO implements DurableObject {
 
   private deleteUser(id: string): boolean {
     const targetEmail = normalizeEmail(id);
+    const targetUsername = normalizeUsername(id);
     const idx = this.usersDb.users.findIndex(
       (u) =>
         u.id === id ||
-        ((u.authType ?? 'google') === 'google' &&
-          normalizeEmail(u.email) === targetEmail)
+        (u.username && normalizeUsername(u.username) === targetUsername) ||
+        (targetEmail && normalizeEmail(u.email) === targetEmail)
     );
     if (idx === -1) return false;
     const target = this.usersDb.users[idx];
-    if (
-      target.isOwner ||
-      ((target.authType ?? 'google') === 'google' &&
-        normalizeEmail(target.email) === OWNER_ADMIN_EMAIL)
-    ) {
+    if (isOwnerRecord(target)) {
       throw new Error('Akun admin utama tidak dapat dihapus.');
     }
     this.usersDb.users.splice(idx, 1);
     this.saveUsersDb();
     return true;
-  }
-
-  private deleteUserByEmail(email: string): boolean {
-    const target = normalizeEmail(email);
-    if (!target || target === OWNER_ADMIN_EMAIL) return false;
-    const idx = this.usersDb.users.findIndex(
-      (u) =>
-        normalizeEmail(u.email) === target && (u.authType ?? 'google') === 'google'
-    );
-    if (idx === -1) return false;
-    if (this.usersDb.users[idx].isOwner) return false;
-    this.usersDb.users.splice(idx, 1);
-    this.saveUsersDb();
-    return true;
-  }
-
-  private async syncUserAccessFromFirestore(
-    email: string,
-    idToken: string,
-    profile: { name?: string; picture?: string }
-  ): Promise<void> {
-    const cleanEmail = normalizeEmail(email);
-    if (
-      !cleanEmail ||
-      !FIREBASE_PROJECT_ID ||
-      FIREBASE_PROJECT_ID === 'remixed-project-id' ||
-      !idToken
-    ) {
-      return;
-    }
-
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      FIREBASE_PROJECT_ID
-    )}/databases/${encodeURIComponent(
-      FIREBASE_DATABASE_ID
-    )}/documents/userAccess/${encodeURIComponent(cleanEmail)}`;
-
-    try {
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${idToken}` },
-        signal: AbortSignal.timeout(6000),
-      });
-      if (res.status === 404) {
-        if (cleanEmail === OWNER_ADMIN_EMAIL) {
-          this.recordUserLogin(cleanEmail, profile);
-        } else {
-          this.deleteUserByEmail(cleanEmail);
-        }
-        return;
-      }
-      if (!res.ok) return;
-
-      const docJson = (await res.json()) as {
-        fields?: Record<
-          string,
-          {
-            stringValue?: string;
-            booleanValue?: boolean;
-            arrayValue?: { values?: Array<{ stringValue?: string }> };
-          }
-        >;
-      };
-      const fields = docJson.fields ?? {};
-      const existingLocal = this.findUserByEmail(cleanEmail);
-      const hasCustomProfile = Boolean(existingLocal?.profileUpdatedAt);
-
-      const firestoreDisplayName =
-        typeof fields.displayName?.stringValue === 'string' &&
-        fields.displayName.stringValue.trim()
-          ? fields.displayName.stringValue.trim()
-          : profile.name || cleanEmail.split('@')[0];
-      const displayName = hasCustomProfile
-        ? existingLocal?.displayName || firestoreDisplayName
-        : firestoreDisplayName;
-      const isActive = Boolean(fields.isActive?.booleanValue);
-      const rawPerms =
-        fields.permissions?.arrayValue?.values
-          ?.map((v) => v.stringValue)
-          .filter((v): v is string => typeof v === 'string') ?? [];
-      const permissions = sanitizePermissions(rawPerms);
-      const firestoreDept =
-        typeof fields.department?.stringValue === 'string' &&
-        fields.department.stringValue.trim()
-          ? fields.department.stringValue.trim().slice(0, 80)
-          : undefined;
-      const department = hasCustomProfile
-        ? existingLocal?.department
-        : firestoreDept;
-      const whatsappRaw =
-        typeof fields.whatsappNumber?.stringValue === 'string'
-          ? normalizeWhatsAppNumber(fields.whatsappNumber.stringValue)
-          : '';
-      const firestoreWa = isValidWhatsAppNumber(whatsappRaw)
-        ? whatsappRaw
-        : undefined;
-      const whatsappNumber = hasCustomProfile
-        ? existingLocal?.whatsappNumber
-        : firestoreWa;
-      const hasDeptAdminField = fields.isDepartmentAdmin?.booleanValue !== undefined;
-      const isDepartmentAdmin = Boolean(fields.isDepartmentAdmin?.booleanValue);
-
-      this.upsertUser({
-        email: cleanEmail,
-        displayName,
-        ...(department !== undefined ? { department } : {}),
-        ...(whatsappNumber !== undefined ? { whatsappNumber } : {}),
-        ...(hasDeptAdminField ? { isDepartmentAdmin } : {}),
-        permissions,
-        isActive,
-      });
-      this.recordUserLogin(cleanEmail, {
-        name: profile.name || displayName,
-        picture: hasCustomProfile
-          ? undefined
-          : typeof fields.avatarUrl?.stringValue === 'string' &&
-              fields.avatarUrl.stringValue
-            ? fields.avatarUrl.stringValue
-            : profile.picture,
-      });
-    } catch {
-      // Fall back gracefully to DO-cached user permissions
-    }
   }
 
   private resolveSessionUser(payload: SessionTokenPayload): ResolvedSessionUser {
@@ -2644,7 +2484,7 @@ export class AstonHubDO implements DurableObject {
         email: payload.email,
         name: payload.name,
         picture: payload.picture,
-        authType: payload.authType === 'staff' ? 'staff' : 'google',
+        authType: 'staff',
         username: payload.username,
         isRegistered: false,
         isActive: false,
@@ -2659,7 +2499,7 @@ export class AstonHubDO implements DurableObject {
       picture: dbUser.profileUpdatedAt
         ? dbUser.avatarUrl
         : dbUser.avatarUrl || payload.picture,
-      authType: dbUser.authType ?? (dbUser.username ? 'staff' : 'google'),
+      authType: 'staff',
       username: dbUser.username,
       department: dbUser.department,
       whatsappNumber: dbUser.whatsappNumber,
@@ -2671,12 +2511,33 @@ export class AstonHubDO implements DurableObject {
     };
   }
 
+  private getActorKeyForUser(user: {
+    username?: string;
+    email?: string;
+  }): string {
+    if (user.username && user.username.trim()) {
+      return `staff:${user.username.trim().toLowerCase()}`;
+    }
+    return `staff:${(user.email || 'user').trim().toLowerCase()}`;
+  }
+
+  private resolveRequestOrigin(request: Request): string {
+    try {
+      const url = new URL(request.url);
+      const fwdHost = request.headers.get('x-forwarded-host')?.split(',')[0].trim();
+      const fwdProto = request.headers.get('x-forwarded-proto')?.split(',')[0].trim();
+      if (fwdHost) {
+        return `${fwdProto || url.protocol.replace(/:$/, '') || 'https'}://${fwdHost}`;
+      }
+      return url.origin;
+    } catch {
+      return '';
+    }
+  }
+
   private toFoActor(user: ResolvedSessionUser): FoActorInfo {
     return {
-      key:
-        user.authType === 'staff' && user.username
-          ? `staff:${user.username}`
-          : `google:${user.email}`,
+      key: this.getActorKeyForUser(user),
       name: user.name,
       department: user.department || '-',
       whatsappNumber: user.whatsappNumber,
@@ -2686,10 +2547,7 @@ export class AstonHubDO implements DurableObject {
 
   private toMealActor(user: ResolvedSessionUser): MealActorInfo {
     return {
-      userKey:
-        user.authType === 'staff' && user.username
-          ? `staff:${user.username}`
-          : `google:${user.email}`,
+      userKey: this.getActorKeyForUser(user),
       displayName: user.name,
       department: user.department || '-',
     };
@@ -2750,26 +2608,6 @@ export class AstonHubDO implements DurableObject {
       if (verified) {
         return { payload: verified, viaCookie: false };
       }
-      if (token.split('.').length === 3) {
-        const claims = await verifyFirebaseIdToken(token);
-        if (claims && claims.emailVerified) {
-          const displayName =
-            claims.name?.trim() || claims.email.split('@')[0];
-          await this.syncUserAccessFromFirestore(claims.email, token, {
-            name: displayName,
-            picture: claims.picture,
-          });
-          return {
-            payload: {
-              email: claims.email,
-              name: displayName,
-              picture: claims.picture,
-              exp: Date.now() + SESSION_TTL_MS,
-            },
-            viaCookie: false,
-          };
-        }
-      }
     }
 
     const cookies = parseCookieHeader(request.headers.get('cookie'));
@@ -2798,7 +2636,7 @@ export class AstonHubDO implements DurableObject {
     if (!payload) {
       return {
         errorResponse: jsonResponse(
-          { error: 'Silakan login dengan Google terlebih dahulu.' },
+          { error: 'Silakan login terlebih dahulu.' },
           401
         ),
       };
@@ -2817,7 +2655,7 @@ export class AstonHubDO implements DurableObject {
         errorResponse: jsonResponse(
           {
             error:
-              'Akun Google Anda belum terdaftar atau sedang dinonaktifkan oleh admin.',
+              'Akun Anda belum terdaftar atau sedang dinonaktifkan oleh admin.',
           },
           403
         ),
@@ -2843,7 +2681,7 @@ export class AstonHubDO implements DurableObject {
     if (!payload) {
       return {
         errorResponse: jsonResponse(
-          { error: 'Silakan login dengan Google terlebih dahulu.' },
+          { error: 'Silakan login terlebih dahulu.' },
           401
         ),
       };
@@ -2891,58 +2729,6 @@ export class AstonHubDO implements DurableObject {
       return true;
     }
     return false;
-  }
-
-  private isGoogleOAuthConfigured(): boolean {
-    const clientId = (this.env.GOOGLE_CLIENT_ID || '').trim();
-    const clientSecret = (this.env.GOOGLE_CLIENT_SECRET || '').trim();
-    return Boolean(
-      clientId &&
-        clientSecret &&
-        clientId !== 'MY_GOOGLE_CLIENT_ID' &&
-        clientSecret !== 'MY_GOOGLE_CLIENT_SECRET'
-    );
-  }
-
-  private resolveRequestOrigin(request: Request): string {
-    const envUrl = (this.env.APP_URL || '').trim();
-    if (envUrl && envUrl !== 'MY_APP_URL') {
-      try {
-        const parsed = new URL(envUrl);
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-          return parsed.origin;
-        }
-      } catch {
-        // Fall through
-      }
-    }
-    const reqUrl = new URL(request.url);
-    const host =
-      request.headers.get('x-forwarded-host')?.split(',')[0].trim() ||
-      request.headers.get('host') ||
-      reqUrl.host;
-    const proto =
-      host.startsWith('localhost') || host.startsWith('127.0.0.1')
-        ? reqUrl.protocol.replace(':', '')
-        : 'https';
-    return `${proto}://${host}`;
-  }
-
-  private getCallbackUrls(request: Request): string[] {
-    const current = `${this.resolveRequestOrigin(request)}/auth/callback`;
-    return Array.from(new Set([current, ...KNOWN_CLOUD_RUN_CALLBACKS]));
-  }
-
-  private cleanupOAuthMaps(): void {
-    const now = Date.now();
-    for (const [k, v] of this.oauthStates.entries()) {
-      if (now - v.createdAt > OAUTH_STATE_TTL_MS) this.oauthStates.delete(k);
-    }
-    for (const [k, v] of this.oauthExchangeCodes.entries()) {
-      if (now - v.createdAt > OAUTH_EXCHANGE_TTL_MS) {
-        this.oauthExchangeCodes.delete(k);
-      }
-    }
   }
 
   // ============================================================================
@@ -3221,32 +3007,11 @@ export class AstonHubDO implements DurableObject {
     if (!rawToken) return false;
     const secret = this.getSessionSecret();
     const hmac = await verifySessionToken(rawToken, secret);
-    if (hmac) {
-      const user = this.resolveSessionUser(hmac);
-      return Boolean(
-        user.isRegistered && user.isActive && user.permissions.includes('remote')
-      );
-    }
-    if (rawToken.split('.').length === 3) {
-      const claims = await verifyFirebaseIdToken(rawToken);
-      if (claims && claims.emailVerified) {
-        await this.syncUserAccessFromFirestore(claims.email, rawToken, {
-          name: claims.name,
-          picture: claims.picture,
-        });
-        const user = this.resolveSessionUser({
-          email: claims.email,
-          name: claims.name || claims.email,
-          exp: Date.now() + SESSION_TTL_MS,
-        });
-        return Boolean(
-          user.isRegistered &&
-            user.isActive &&
-            user.permissions.includes('remote')
-        );
-      }
-    }
-    return false;
+    if (!hmac) return false;
+    const user = this.resolveSessionUser(hmac);
+    return Boolean(
+      user.isRegistered && user.isActive && user.permissions.includes('remote')
+    );
   }
 
   private terminateRemoteSession(
@@ -3790,6 +3555,8 @@ export class AstonHubDO implements DurableObject {
     if (pathname === '/api/auth/session' && method === 'GET') {
       const { payload } = await this.extractSessionAuth(request);
       const user = payload ? this.resolveSessionUser(payload) : null;
+      const needsSetup = this.needsOwnerPasswordSetup();
+      const setupCandidate = needsSetup ? this.getOwnerSetupCandidate() : null;
       const canSeeUsers = Boolean(
         user?.isRegistered && user?.isActive && user.permissions.includes('users')
       );
@@ -3806,14 +3573,8 @@ export class AstonHubDO implements DurableObject {
       return jsonResponse(
         {
           authenticated: Boolean(user),
-          firebaseAuthEnabled:
-            Boolean(FIREBASE_PROJECT_ID) &&
-            FIREBASE_PROJECT_ID !== 'remixed-project-id',
-          googleOAuthConfigured:
-            (Boolean(FIREBASE_PROJECT_ID) &&
-              FIREBASE_PROJECT_ID !== 'remixed-project-id') ||
-            this.isGoogleOAuthConfigured(),
-          callbackUrls: this.getCallbackUrls(request),
+          ownerNeedsPasswordSetup: needsSetup,
+          ...(setupCandidate ? { ownerSuggestedUsername: setupCandidate.username } : {}),
           ...(refreshedToken ? { token: refreshedToken } : {}),
           user,
           ...(canSeeUsers
@@ -3838,324 +3599,70 @@ export class AstonHubDO implements DurableObject {
       );
     }
 
-    if (pathname === '/api/auth/firebase-session' && method === 'POST') {
-      if (!FIREBASE_PROJECT_ID || FIREBASE_PROJECT_ID === 'remixed-project-id') {
+    if (pathname === '/api/auth/setup-owner' && method === 'POST') {
+      if (!passesCsrfCheck(request)) {
         return jsonResponse(
-          { error: 'Firebase Authentication belum dikonfigurasi di server.' },
-          503
-        );
-      }
-      const body = (await request.json().catch(() => ({}))) as {
-        idToken?: string;
-      };
-      const authHeader = request.headers.get('authorization') || '';
-      const headerToken = authHeader.startsWith('Bearer ')
-        ? authHeader.slice(7).trim()
-        : '';
-      const bodyToken =
-        typeof body?.idToken === 'string' ? body.idToken.trim() : '';
-      const idToken = bodyToken || headerToken;
-      if (!idToken) {
-        return jsonResponse({ error: 'Token Firebase tidak ditemukan.' }, 400);
-      }
-
-      const decoded = await verifyFirebaseIdToken(idToken);
-      if (!decoded) {
-        return jsonResponse(
-          {
-            error:
-              'Sesi Google Firebase tidak valid atau sudah kedaluwarsa. Silakan login ulang.',
-          },
-          401
-        );
-      }
-      if (!decoded.emailVerified) {
-        return jsonResponse(
-          { error: 'Akun Google Anda belum memiliki email terverifikasi.' },
+          { error: 'Validasi keamanan permintaan gagal.' },
           403
         );
       }
-
-      const cleanEmail = normalizeEmail(decoded.email);
-      const displayName = (
-        decoded.name?.trim() || cleanEmail.split('@')[0]
-      ).slice(0, 120);
-
-      await this.syncUserAccessFromFirestore(cleanEmail, idToken, {
-        name: displayName,
-        picture: decoded.picture,
-      });
-
-      const sessionToken = await signSessionToken(
-        {
-          email: cleanEmail,
-          name: displayName,
-          picture: decoded.picture,
-          exp: Date.now() + SESSION_TTL_MS,
-        },
-        this.getSessionSecret()
-      );
-
-      const user = this.resolveSessionUser({
-        email: cleanEmail,
-        name: displayName,
-        picture: decoded.picture,
-        exp: Date.now() + SESSION_TTL_MS,
-      });
-
-      return jsonResponse(
-        {
-          authenticated: true,
-          firebaseAuthEnabled: true,
-          googleOAuthConfigured: true,
-          callbackUrls: this.getCallbackUrls(request),
-          token: sessionToken,
-          user,
-        },
-        200,
-        {
-          'Set-Cookie': buildSessionSetCookieHeader(
-            sessionToken,
-            isHttpsRequest(request)
-          ),
-        }
-      );
-    }
-
-    if (pathname === '/api/auth/google/url' && method === 'GET') {
-      this.cleanupOAuthMaps();
-      const callbackUrls = this.getCallbackUrls(request);
-      if (!this.isGoogleOAuthConfigured()) {
+      if (!this.needsOwnerPasswordSetup()) {
         return jsonResponse(
           {
-            missingConfig: true,
-            callbackUrls,
             error:
-              'Google Sign-In OAuth langsung belum dikonfigurasi di Cloudflare Secrets.',
+              'Akun Admin Utama sudah aktif dan memiliki kata sandi. Silakan login seperti biasa.',
           },
-          503
+          409
         );
       }
-      const clientId = (this.env.GOOGLE_CLIENT_ID || '').trim();
-      const redirectUri = `${this.resolveRequestOrigin(request)}/auth/callback`;
-      const state = randomHex(24);
-      this.oauthStates.set(state, { createdAt: Date.now(), redirectUri });
-      const params = new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: redirectUri,
-        response_type: 'code',
-        scope: 'openid email profile',
-        access_type: 'online',
-        prompt: 'select_account',
-        state,
-      });
-      return jsonResponse({
-        url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
-        callbackUrls,
-      });
-    }
-
-    if (
-      (pathname === '/auth/callback' || pathname === '/auth/callback/') &&
-      method === 'GET'
-    ) {
-      this.cleanupOAuthMaps();
-      const renderPopup = (
-        html: string,
-        status = 200,
-        setCookieHeader?: string
-      ) => {
-        const headers: Record<string, string> = {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-        };
-        if (setCookieHeader) headers['Set-Cookie'] = setCookieHeader;
-        return new Response(html, { status, headers });
+      const body = (await request.json().catch(() => ({}))) as {
+        username?: string;
+        password?: string;
       };
-
-      const rawError = url.searchParams.get('error') || '';
-      if (rawError) {
-        return renderPopup(
-          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Dibatalkan</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Login Google Dibatalkan</h2><p style="margin:0 0 16px;color:#475569;">${escapeHtmlText(
-            rawError
-          )}</p><script>if(window.opener){window.opener.postMessage({type:'GOOGLE_OAUTH_ERROR',error:${JSON.stringify(
-            rawError
-          ).replace(/</g, '\\u003c')}},'*');}setTimeout(function(){window.close();},1200);</script></body></html>`,
-          400
-        );
-      }
-
-      const code = url.searchParams.get('code') || '';
-      const state = url.searchParams.get('state') || '';
-      const storedState = state ? this.oauthStates.get(state) : undefined;
-      if (state) this.oauthStates.delete(state);
-
-      if (
-        !code ||
-        !storedState ||
-        Date.now() - storedState.createdAt > OAUTH_STATE_TTL_MS
-      ) {
-        return renderPopup(
-          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Sesi OAuth Kedaluwarsa</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Sesi Login Tidak Valid</h2><p style="margin:0;color:#475569;">Silakan tutup jendela ini dan ulangi proses Login dengan Google.</p></body></html>`,
-          400
-        );
-      }
-
-      if (!this.isGoogleOAuthConfigured()) {
-        return renderPopup(
-          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Konfigurasi Belum Lengkap</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Konfigurasi Google OAuth Belum Tersedia</h2><p style="margin:0;color:#475569;">GOOGLE_CLIENT_ID atau GOOGLE_CLIENT_SECRET belum diatur.</p></body></html>`,
-          503
-        );
-      }
-
+      const username = typeof body.username === 'string' ? body.username : '';
+      const password = typeof body.password === 'string' ? body.password : '';
       try {
-        const tokenParams = new URLSearchParams({
-          code,
-          client_id: (this.env.GOOGLE_CLIENT_ID || '').trim(),
-          client_secret: (this.env.GOOGLE_CLIENT_SECRET || '').trim(),
-          redirect_uri: storedState.redirectUri,
-          grant_type: 'authorization_code',
-        });
-        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: tokenParams.toString(),
-          signal: AbortSignal.timeout(10000),
-        });
-        const tokenJson = (await tokenRes.json()) as {
-          access_token?: string;
-          error_description?: string;
-          error?: string;
+        const ownerRecord = await this.setupOwnerCredentials(username, password);
+        const tokenPayload: SessionTokenPayload = {
+          email: ownerRecord.email,
+          name: ownerRecord.displayName,
+          authType: 'staff',
+          username: ownerRecord.username,
+          exp: Date.now() + SESSION_TTL_MS,
         };
-        if (!tokenRes.ok || !tokenJson.access_token) {
-          throw new Error(
-            tokenJson.error_description ||
-              tokenJson.error ||
-              'Gagal menukar kode otorisasi Google.'
-          );
-        }
-
-        const profileRes = await fetch(
-          'https://www.googleapis.com/oauth2/v3/userinfo',
-          {
-            headers: { Authorization: `Bearer ${tokenJson.access_token}` },
-            signal: AbortSignal.timeout(8000),
-          }
-        );
-        const profile = (await profileRes.json()) as {
-          email?: string;
-          email_verified?: boolean;
-          name?: string;
-          picture?: string;
-        };
-        if (
-          !profileRes.ok ||
-          !profile.email ||
-          profile.email_verified !== true
-        ) {
-          throw new Error('Akun Google tidak memiliki email terverifikasi.');
-        }
-
-        const cleanEmail = normalizeEmail(profile.email);
-        const displayName = (profile.name || cleanEmail.split('@')[0]).slice(
-          0,
-          120
-        );
-        const picture =
-          typeof profile.picture === 'string' ? profile.picture : undefined;
-
-        this.recordUserLogin(cleanEmail, { name: displayName, picture });
-
         const sessionToken = await signSessionToken(
-          {
-            email: cleanEmail,
-            name: displayName,
-            picture,
-            exp: Date.now() + SESSION_TTL_MS,
-          },
+          tokenPayload,
           this.getSessionSecret()
         );
-
-        const exchangeCode = randomHex(24);
-        this.oauthExchangeCodes.set(exchangeCode, {
-          createdAt: Date.now(),
-          token: sessionToken,
-          email: cleanEmail,
-          name: displayName,
-          picture,
-        });
-
-        const payloadScript = JSON.stringify({
-          type: 'GOOGLE_OAUTH_SUCCESS',
-          exchangeCode,
-        }).replace(/</g, '\\u003c');
-
-        return renderPopup(
-          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Berhasil — Aston Inn Mataram - Dashboard</title></head><body style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#faf8f4;color:#14213d;text-align:center;padding:24px;"><div style="background:#fff;border:1px solid #e8e3d9;border-radius:16px;padding:24px 28px;max-width:360px;box-shadow:0 10px 25px rgba(15,23,42,.08);"><h2 style="margin:0 0 8px;font-size:18px;">Login Google Berhasil</h2><p style="margin:0;font-size:13px;color:#475569;">Jendela ini akan tertutup otomatis...</p></div><script>(function(){var msg=${payloadScript};try{if(window.opener&&!window.opener.closed){window.opener.postMessage(msg,'*');}}catch(e){}setTimeout(function(){window.close();},350);})();</script></body></html>`,
-          200,
-          buildSessionSetCookieHeader(sessionToken, isHttpsRequest(request))
-        );
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Autentikasi Google gagal.';
-        return renderPopup(
-          `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Login Gagal</title></head><body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a;background:#faf8f4;"><h2 style="margin:0 0 8px">Login Google Gagal</h2><p style="margin:0;color:#b91c1c;">${escapeHtmlText(
-            message
-          )}</p><script>if(window.opener){window.opener.postMessage({type:'GOOGLE_OAUTH_ERROR',error:${JSON.stringify(
-            message
-          ).replace(/</g, '\\u003c')}},'*');}</script></body></html>`,
-          400
-        );
-      }
-    }
-
-    if (pathname === '/api/auth/exchange' && method === 'POST') {
-      this.cleanupOAuthMaps();
-      const body = (await request.json().catch(() => ({}))) as {
-        exchangeCode?: string;
-      };
-      const exchangeCode =
-        typeof body?.exchangeCode === 'string' ? body.exchangeCode.trim() : '';
-      if (!exchangeCode) {
-        return jsonResponse(
-          { error: 'Kode pertukaran sesi tidak valid.' },
-          400
-        );
-      }
-      const entry = this.oauthExchangeCodes.get(exchangeCode);
-      this.oauthExchangeCodes.delete(exchangeCode);
-      if (!entry || Date.now() - entry.createdAt > OAUTH_EXCHANGE_TTL_MS) {
+        const user = this.resolveSessionUser(tokenPayload);
+        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
         return jsonResponse(
           {
-            error: 'Kode sesi Google sudah kedaluwarsa. Silakan login ulang.',
+            ok: true,
+            authenticated: true,
+            ownerNeedsPasswordSetup: false,
+            token: sessionToken,
+            user,
           },
-          401
+          201,
+          {
+            'Set-Cookie': buildSessionSetCookieHeader(
+              sessionToken,
+              isHttpsRequest(request)
+            ),
+          }
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal mengaktifkan akun Admin Utama.',
+          },
+          400
         );
       }
-      const payload = await verifySessionToken(
-        entry.token,
-        this.getSessionSecret()
-      );
-      if (!payload) {
-        return jsonResponse({ error: 'Token sesi tidak valid.' }, 401);
-      }
-      const user = this.resolveSessionUser(payload);
-      return jsonResponse(
-        {
-          authenticated: true,
-          googleOAuthConfigured: this.isGoogleOAuthConfigured(),
-          callbackUrls: this.getCallbackUrls(request),
-          token: entry.token,
-          user,
-        },
-        200,
-        {
-          'Set-Cookie': buildSessionSetCookieHeader(
-            entry.token,
-            isHttpsRequest(request)
-          ),
-        }
-      );
     }
 
     if (pathname === '/api/auth/staff-login' && method === 'POST') {
@@ -4179,13 +3686,13 @@ export class AstonHubDO implements DurableObject {
       );
       if (!verifiedUser) {
         return jsonResponse(
-          { error: 'Username atau password karyawan salah.' },
+          { error: 'Username atau password salah.' },
           401
         );
       }
       if (!verifiedUser.isActive) {
         return jsonResponse(
-          { error: 'Akun karyawan Anda sedang dinonaktifkan oleh admin.' },
+          { error: 'Akun Anda sedang dinonaktifkan oleh admin.' },
           403
         );
       }
@@ -4204,14 +3711,7 @@ export class AstonHubDO implements DurableObject {
       return jsonResponse(
         {
           authenticated: true,
-          firebaseAuthEnabled:
-            Boolean(FIREBASE_PROJECT_ID) &&
-            FIREBASE_PROJECT_ID !== 'remixed-project-id',
-          googleOAuthConfigured:
-            (Boolean(FIREBASE_PROJECT_ID) &&
-              FIREBASE_PROJECT_ID !== 'remixed-project-id') ||
-            this.isGoogleOAuthConfigured(),
-          callbackUrls: this.getCallbackUrls(request),
+          ownerNeedsPasswordSetup: this.needsOwnerPasswordSetup(),
           token: sessionToken,
           user,
         },
@@ -4277,7 +3777,7 @@ export class AstonHubDO implements DurableObject {
           email: updatedRecord.email,
           name: updatedRecord.displayName,
           picture: updatedRecord.avatarUrl,
-          authType: updatedRecord.authType ?? authUser.authType,
+          authType: 'staff',
           username: updatedRecord.username,
           exp: Date.now() + SESSION_TTL_MS,
         });
@@ -4354,10 +3854,7 @@ export class AstonHubDO implements DurableObject {
         id?: string;
         markAll?: boolean;
       };
-      const actorKey =
-        authUser.authType === 'staff' && authUser.username
-          ? `staff:${authUser.username}`
-          : `google:${authUser.email}`;
+      const actorKey = this.getActorKeyForUser(authUser);
       this.markNotificationsRead(actorKey, {
         id: typeof body.id === 'string' ? body.id : undefined,
         markAll: Boolean(body.markAll),
@@ -4495,7 +3992,6 @@ export class AstonHubDO implements DurableObject {
       );
       if (errorResponse) return errorResponse;
       return jsonResponse({
-        ownerEmail: OWNER_ADMIN_EMAIL,
         departments: this.foStore.getDepartments(),
         users: this.usersDb.users.map(toPublicUserRecord),
         accessRequests: this.listAccessRequestsSorted(),
@@ -4515,8 +4011,6 @@ export class AstonHubDO implements DurableObject {
           string,
           unknown
         >;
-        const authType: UserAuthType =
-          body.authType === 'staff' ? 'staff' : 'google';
         const displayName =
           typeof body.displayName === 'string' ? body.displayName : '';
         const department = sanitizeDepartment(body.department);
@@ -4533,28 +4027,13 @@ export class AstonHubDO implements DurableObject {
         const isDepartmentAdmin = Boolean(body.isDepartmentAdmin);
         const permissions = sanitizePermissions(body.permissions);
         const isActive = body.isActive !== false;
-
-        if (authType === 'staff') {
-          const user = await this.upsertStaffUser({
-            username: typeof body.username === 'string' ? body.username : '',
-            password: typeof body.password === 'string' ? body.password : undefined,
-            contactEmail:
-              typeof body.contactEmail === 'string'
-                ? body.contactEmail
-                : undefined,
-            displayName,
-            department,
-            whatsappNumber,
-            isDepartmentAdmin,
-            permissions,
-            isActive,
-          });
-          this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
-          return jsonResponse({ ok: true, user }, 201);
-        }
-
-        const user = this.upsertUser({
-          email: typeof body.email === 'string' ? body.email : '',
+        const user = await this.upsertStaffUser({
+          username: typeof body.username === 'string' ? body.username : '',
+          password: typeof body.password === 'string' ? body.password : undefined,
+          contactEmail:
+            typeof body.contactEmail === 'string'
+              ? body.contactEmail
+              : undefined,
           displayName,
           department,
           whatsappNumber,
@@ -4664,10 +4143,11 @@ export class AstonHubDO implements DurableObject {
       }
       if (
         authUser &&
-        ((existing.authType === 'staff' &&
-          authUser.authType === 'staff' &&
-          existing.username === authUser.username) ||
-          ((existing.authType ?? 'google') === 'google' &&
+        ((existing.username &&
+          authUser.username &&
+          existing.username.toLowerCase() === authUser.username.toLowerCase()) ||
+          (existing.email &&
+            authUser.email &&
             normalizeEmail(existing.email) === normalizeEmail(authUser.email)))
       ) {
         return jsonResponse(
@@ -4710,10 +4190,8 @@ export class AstonHubDO implements DurableObject {
           string,
           unknown
         >;
-        const authType: UserAuthType =
-          body.authType === 'google' ? 'google' : 'staff';
         const requestItem = await this.createAccessRequest({
-          authType,
+          authType: 'staff',
           email: typeof body.email === 'string' ? body.email : undefined,
           contactEmail:
             typeof body.contactEmail === 'string'
@@ -4729,10 +4207,7 @@ export class AstonHubDO implements DurableObject {
             typeof body.whatsappNumber === 'string' ? body.whatsappNumber : '',
         });
         this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
-        const identityLabel =
-          requestItem.authType === 'staff'
-            ? `@${requestItem.username || '-'}`
-            : requestItem.email || '-';
+        const identityLabel = `@${requestItem.username || '-'}`;
         this.ctx.waitUntil(
           this.dispatchPushToUsers(
             (u) => u.isOwner || u.permissions.includes('users'),
@@ -4792,7 +4267,7 @@ export class AstonHubDO implements DurableObject {
       try {
         const result = this.approveAccessRequest(
           reqId,
-          authUser?.name || authUser?.email || 'Admin'
+          authUser?.name || authUser?.username || 'Admin'
         );
         this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
         return jsonResponse({
@@ -4834,7 +4309,7 @@ export class AstonHubDO implements DurableObject {
       try {
         const updated = this.rejectAccessRequest(
           reqId,
-          authUser?.name || authUser?.email || 'Admin',
+          authUser?.name || authUser?.username || 'Admin',
           typeof body.reason === 'string' ? body.reason : undefined
         );
         this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
@@ -5428,144 +4903,6 @@ export class AstonHubDO implements DurableObject {
       }
       this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, state: this.foStore.getSnapshot() });
-    }
-
-    // ------------------------------------------------------------------------
-    // IT Wi-Fi Signal & Channel Scanner + Live Relay Agent API
-    // ------------------------------------------------------------------------
-    if (pathname === '/api/it/wifi-scan' && method === 'GET') {
-      const { errorResponse } = await this.requireMenuPermission(
-        request,
-        'it-wifi'
-      );
-      if (errorResponse) return errorResponse;
-      return jsonResponse({
-        ok: true,
-        available: false,
-        source: 'host-os',
-        osPlatform: 'Cloudflare Worker',
-        scannedAt: new Date().toISOString(),
-        reason:
-          'Cloudflare Edge tidak memiliki adaptor Wi-Fi fisik. Jalankan Agen Wi-Fi Scanner pada laptop Windows/Mac/Linux atau HP Termux untuk memantau kekuatan sinyal dBm & channel real-time.',
-        connected: null,
-        accessPoints: [],
-      });
-    }
-
-    if (pathname === '/api/it/wifi-relay/session' && method === 'POST') {
-      const { user: authUser, errorResponse } = await this.requireMenuPermission(
-        request,
-        'it-wifi'
-      );
-      if (errorResponse || !authUser) return errorResponse!;
-      const relay = this.getOrCreateWifiRelay(authUser);
-      const origin = this.resolveRequestOrigin(request);
-      return jsonResponse({
-        ok: true,
-        code: relay.code,
-        secret: relay.secret,
-        pushUrl: `${origin}/api/it/wifi-relay/push`,
-        updatedAt: relay.updatedAt,
-      });
-    }
-
-    if (
-      pathname.startsWith('/api/it/wifi-relay/agent/') &&
-      method === 'GET'
-    ) {
-      const { user: authUser, errorResponse } = await this.requireMenuPermission(
-        request,
-        'it-wifi'
-      );
-      if (errorResponse || !authUser) return errorResponse!;
-      const relay = this.getOrCreateWifiRelay(authUser);
-      const origin = this.resolveRequestOrigin(request);
-      const pushUrl = `${origin}/api/it/wifi-relay/push`;
-      const platform = pathname
-        .slice('/api/it/wifi-relay/agent/'.length)
-        .toLowerCase();
-
-      if (platform === 'windows') {
-        const bat = buildWifiWindowsAgentBat({
-          relayPushUrl: pushUrl,
-          relayCode: relay.code,
-          relaySecret: relay.secret,
-        });
-        return new Response(bat, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'Content-Disposition':
-              'attachment; filename="Aston-WiFi-Scanner.bat"',
-            'Cache-Control': 'no-store',
-          },
-        });
-      }
-
-      const mjs = buildWifiCrossPlatformAgentMjs({
-        relayPushUrl: pushUrl,
-        relayCode: relay.code,
-        relaySecret: relay.secret,
-      });
-      return new Response(mjs, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/javascript; charset=utf-8',
-          'Content-Disposition':
-            'attachment; filename="aston-wifi-scanner.mjs"',
-          'Cache-Control': 'no-store',
-        },
-      });
-    }
-
-    if (pathname === '/api/it/wifi-relay/push' && method === 'POST') {
-      const body = (await request.json().catch(() => null)) as
-        | { code?: unknown; secret?: unknown; snapshot?: unknown }
-        | null;
-      const code = String(body?.code || '').trim().toUpperCase();
-      const secret = String(body?.secret || '').trim();
-      const relay = code ? this.wifiRelays.get(code) : undefined;
-      if (!relay || !secret || relay.secret !== secret) {
-        return jsonResponse(
-          { error: 'Kode atau secret relay tidak valid.' },
-          401
-        );
-      }
-      const sanitized = sanitizeWifiSnapshotPayload(
-        body?.snapshot,
-        'agent-push'
-      );
-      if (!sanitized) {
-        return jsonResponse(
-          { error: 'Format data Wi-Fi tidak valid.' },
-          400
-        );
-      }
-      relay.snapshot = sanitized;
-      relay.updatedAt = Date.now();
-      return jsonResponse({ ok: true, updatedAt: relay.updatedAt });
-    }
-
-    if (pathname === '/api/it/wifi-relay/latest' && method === 'GET') {
-      const { errorResponse } = await this.requireMenuPermission(
-        request,
-        'it-wifi'
-      );
-      if (errorResponse) return errorResponse;
-      const code = (url.searchParams.get('code') || '').trim().toUpperCase();
-      const relay = code ? this.wifiRelays.get(code) : undefined;
-      if (!relay) {
-        return jsonResponse(
-          { error: 'Sesi relay Wi-Fi tidak ditemukan.' },
-          404
-        );
-      }
-      return jsonResponse({
-        ok: true,
-        code: relay.code,
-        updatedAt: relay.updatedAt,
-        snapshot: relay.snapshot,
-      });
     }
 
     // ------------------------------------------------------------------------
@@ -6571,10 +5908,7 @@ export class AstonHubDO implements DurableObject {
               u.permissions.includes('mod-settings'))
         )
         .map((u) => ({
-          userKey:
-            u.authType === 'staff' && u.username
-              ? `staff:${u.username}`
-              : `google:${u.email}`,
+          userKey: this.getActorKeyForUser(u),
           displayName: u.displayName,
           department: u.department || '-',
         }))
@@ -6606,10 +5940,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireAnyMenuPermission(request, ['mod', 'mod-settings']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -6644,10 +5975,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireAnyMenuPermission(request, ['mod', 'mod-settings']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -6748,10 +6076,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireAnyMenuPermission(request, ['mod', 'mod-settings']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -6822,10 +6147,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireMenuPermission(request, 'mod-settings');
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -6863,10 +6185,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireMenuPermission(request, 'mod-settings');
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -6899,10 +6218,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireMenuPermission(request, 'mod-settings');
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -6965,10 +6281,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireMenuPermission(request, 'mod-settings');
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -7001,10 +6314,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireMenuPermission(request, 'mod-settings');
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -7087,10 +6397,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireMenuPermission(request, 'mod-settings');
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -7131,10 +6438,7 @@ export class AstonHubDO implements DurableObject {
           await this.requireMenuPermission(request, 'mod-settings');
         if (errorResponse || !authUser) return errorResponse!;
         const actor: ModActorInfo = {
-          userKey:
-            authUser.authType === 'staff' && authUser.username
-              ? `staff:${authUser.username}`
-              : `google:${authUser.email}`,
+          userKey: this.getActorKeyForUser(authUser),
           displayName: authUser.name,
           department: authUser.department || '-',
         };
@@ -7198,10 +6502,7 @@ export class AstonHubDO implements DurableObject {
           await this.requireMenuPermission(request, 'mod-settings');
         if (errorResponse || !authUser) return errorResponse!;
         const actor: ModActorInfo = {
-          userKey:
-            authUser.authType === 'staff' && authUser.username
-              ? `staff:${authUser.username}`
-              : `google:${authUser.email}`,
+          userKey: this.getActorKeyForUser(authUser),
           displayName: authUser.name,
           department: authUser.department || '-',
         };
@@ -7263,10 +6564,7 @@ export class AstonHubDO implements DurableObject {
           await this.requireMenuPermission(request, 'mod-settings');
         if (errorResponse || !authUser) return errorResponse!;
         const actor: ModActorInfo = {
-          userKey:
-            authUser.authType === 'staff' && authUser.username
-              ? `staff:${authUser.username}`
-              : `google:${authUser.email}`,
+          userKey: this.getActorKeyForUser(authUser),
           displayName: authUser.name,
           department: authUser.department || '-',
         };
@@ -7308,10 +6606,7 @@ export class AstonHubDO implements DurableObject {
           await this.requireMenuPermission(request, 'mod-settings');
         if (errorResponse || !authUser) return errorResponse!;
         const actor: ModActorInfo = {
-          userKey:
-            authUser.authType === 'staff' && authUser.username
-              ? `staff:${authUser.username}`
-              : `google:${authUser.email}`,
+          userKey: this.getActorKeyForUser(authUser),
           displayName: authUser.name,
           department: authUser.department || '-',
         };
@@ -7374,10 +6669,7 @@ export class AstonHubDO implements DurableObject {
           await this.requireMenuPermission(request, 'mod-settings');
         if (errorResponse || !authUser) return errorResponse!;
         const actor: ModActorInfo = {
-          userKey:
-            authUser.authType === 'staff' && authUser.username
-              ? `staff:${authUser.username}`
-              : `google:${authUser.email}`,
+          userKey: this.getActorKeyForUser(authUser),
           displayName: authUser.name,
           department: authUser.department || '-',
         };
@@ -7424,10 +6716,7 @@ export class AstonHubDO implements DurableObject {
           await this.requireMenuPermission(request, 'mod-settings');
         if (errorResponse || !authUser) return errorResponse!;
         const actor: ModActorInfo = {
-          userKey:
-            authUser.authType === 'staff' && authUser.username
-              ? `staff:${authUser.username}`
-              : `google:${authUser.email}`,
+          userKey: this.getActorKeyForUser(authUser),
           displayName: authUser.name,
           department: authUser.department || '-',
         };
@@ -7487,10 +6776,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireMenuPermission(request, 'mod-settings');
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -7575,10 +6861,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireMenuPermission(request, 'mod-settings');
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -7607,10 +6890,7 @@ export class AstonHubDO implements DurableObject {
         await this.requireMenuPermission(request, 'mod-settings');
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
-        userKey:
-          authUser.authType === 'staff' && authUser.username
-            ? `staff:${authUser.username}`
-            : `google:${authUser.email}`,
+        userKey: this.getActorKeyForUser(authUser),
         displayName: authUser.name,
         department: authUser.department || '-',
       };
@@ -9041,40 +8321,5 @@ export class AstonHubDO implements DurableObject {
     }
 
     return jsonResponse({ error: 'Endpoint tidak ditemukan.' }, 404);
-  }
-
-  private getOrCreateWifiRelay(user: ResolvedSessionUser) {
-    const cutoff = Date.now() - 4 * 60 * 60 * 1000;
-    for (const [k, v] of this.wifiRelays.entries()) {
-      if (v.updatedAt < cutoff) this.wifiRelays.delete(k);
-    }
-    while (this.wifiRelays.size > 60) {
-      const oldest = this.wifiRelays.keys().next().value;
-      if (!oldest) break;
-      this.wifiRelays.delete(oldest);
-    }
-    const ownerKey = (user.email || user.username || 'it').toLowerCase();
-    for (const entry of this.wifiRelays.values()) {
-      if (entry.ownerKey === ownerKey) {
-        entry.updatedAt = Date.now();
-        return entry;
-      }
-    }
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = '';
-    for (let i = 0; i < 6; i++) {
-      code += chars[Math.floor(Math.random() * chars.length)];
-    }
-    const secret = randomHex(18);
-    const created = {
-      code,
-      secret,
-      ownerKey,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      snapshot: null,
-    };
-    this.wifiRelays.set(code, created);
-    return created;
   }
 }

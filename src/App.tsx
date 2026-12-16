@@ -1,5 +1,4 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
 import {
   Briefcase,
   Check,
@@ -35,28 +34,18 @@ import { RequestAccessPanel } from './components/RequestAccessPanel';
 import { SalesWorkspace } from './components/sales/SalesWorkspace';
 import { TvSignagePlayer } from './components/TvSignagePlayer';
 import { WorkOrderWorkspace } from './components/workorder/WorkOrderWorkspace';
-import { auth } from './firebase';
 import { usePmsMonitor } from './hooks/usePmsMonitor';
 import { useSignageAdmin } from './hooks/useSignageAdmin';
 import { appTranslations } from './i18n/appTranslations';
 import { SUPPORTED_LOCALES } from './i18n/translations';
 import {
-  clearInMemoryDriveAccessToken,
   fetchAuthSession,
-  getActiveAuthMode,
   getInMemoryAuthToken,
-  isDriveLinkPopupActive,
-  setInMemoryAuthToken,
-  syncSessionWithBackend,
   type MenuPermissionKey,
   type NotificationTargetSubTab,
   type NotificationTargetTab,
   type SessionStatusResponse,
 } from './services/authClient';
-import {
-  ensureOwnerOrRecordLogin,
-  subscribeMyUserAccess,
-} from './services/firebaseUsersService';
 import type { SupportedLocale } from './types/fleet';
 
 type TabKey =
@@ -154,9 +143,6 @@ function AdminApp() {
     Partial<Record<NotificationTargetTab, number>>
   >({});
   const langMenuRef = useRef<HTMLDivElement | null>(null);
-  const lastSyncedSigRef = useRef<string | null>(null);
-  const authSessionRef = useRef<SessionStatusResponse | null>(null);
-  authSessionRef.current = authSession;
   const tabHistoryRef = useRef<TabKey[]>([activeTab]);
   const activeTabRef = useRef<TabKey>(activeTab);
   activeTabRef.current = activeTab;
@@ -173,19 +159,6 @@ function AdminApp() {
 
   const refreshAuthSession = useCallback(async () => {
     try {
-      const currentUser = auth.currentUser;
-      if (
-        currentUser &&
-        currentUser.emailVerified &&
-        getActiveAuthMode() !== 'staff'
-      ) {
-        const idToken = await currentUser.getIdToken();
-        const synced = await syncSessionWithBackend(idToken);
-        setWsAuthToken(getInMemoryAuthToken() ?? idToken);
-        setAuthSession(synced);
-        setAuthInitialized(true);
-        return;
-      }
       const next = await fetchAuthSession();
       setWsAuthToken(getInMemoryAuthToken());
       setAuthSession(next);
@@ -198,141 +171,19 @@ function AdminApp() {
 
   useEffect(() => {
     let active = true;
-    let unsubscribeMyAccess: (() => void) | null = null;
 
-    // Immediately verify existing HttpOnly cookie session on mount so refresh only updates data
     void fetchAuthSession()
       .then((cookieSession) => {
         if (!active) return;
-        if (cookieSession.authenticated && cookieSession.user) {
-          setWsAuthToken(getInMemoryAuthToken());
-          setAuthSession(cookieSession);
-          setAuthInitialized(true);
-        }
-      })
-      .catch(() => undefined);
-
-    const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (unsubscribeMyAccess) {
-        unsubscribeMyAccess();
-        unsubscribeMyAccess = null;
-      }
-
-      if (!firebaseUser || !firebaseUser.email) {
-        if (isDriveLinkPopupActive()) {
-          return;
-        }
-        try {
-          const cookieSession = await fetchAuthSession();
-          if (!active) return;
-          if (cookieSession.authenticated && cookieSession.user) {
-            setWsAuthToken(getInMemoryAuthToken());
-            setAuthSession(cookieSession);
-            setAuthInitialized(true);
-            return;
-          }
-        } catch {
-          // If network blipped during refresh while already authenticated, keep session intact
-          if (active && authSessionRef.current?.authenticated) {
-            setAuthInitialized(true);
-            return;
-          }
-        }
-        lastSyncedSigRef.current = null;
-        setInMemoryAuthToken(null);
-        clearInMemoryDriveAccessToken();
-        if (active) {
-          setWsAuthToken(null);
-          setAuthSession({
-            authenticated: false,
-            firebaseAuthEnabled: true,
-            googleOAuthConfigured: true,
-            callbackUrls: [],
-            user: null,
-          });
-          setAuthInitialized(true);
-        }
-        return;
-      }
-
-      if (isDriveLinkPopupActive()) {
-        return;
-      }
-
-      try {
-        if (firebaseUser.emailVerified) {
-          await ensureOwnerOrRecordLogin(firebaseUser).catch(() => undefined);
-        }
-        const idToken = await firebaseUser.getIdToken();
-        const synced = await syncSessionWithBackend(idToken);
-        if (!active) return;
-
-        lastSyncedSigRef.current = synced.user
-          ? `${synced.user.isRegistered}:${synced.user.isActive}:${synced.user.permissions.join(',')}:${synced.user.department || ''}:${synced.user.whatsappNumber || ''}:${Boolean(synced.user.isDepartmentAdmin)}`
-          : 'none';
-        setWsAuthToken(getInMemoryAuthToken() ?? idToken);
-        setAuthSession(synced);
+        setWsAuthToken(getInMemoryAuthToken());
+        setAuthSession(cookieSession);
         setAuthInitialized(true);
-
-        if (firebaseUser.emailVerified && firebaseUser.email) {
-          unsubscribeMyAccess = subscribeMyUserAccess(
-            firebaseUser.email,
-            (record) => {
-              if (!active) return;
-              const sig = record
-                ? `true:${record.isActive}:${record.permissions.join(',')}:${record.department || ''}:${record.whatsappNumber || ''}:${Boolean(record.isDepartmentAdmin)}`
-                : 'false:false::::';
-
-              setAuthSession((prev) => {
-                if (!prev?.user) return prev;
-                const keepLocalAvatar =
-                  prev.user.picture?.startsWith('data:image/') ||
-                  prev.user.picture === '';
-                return {
-                  ...prev,
-                  user: {
-                    ...prev.user,
-                    name: prev.user.name || record?.displayName || prev.user.email,
-                    picture: keepLocalAvatar
-                      ? prev.user.picture
-                      : record?.avatarUrl || prev.user.picture,
-                    isRegistered: Boolean(record),
-                    isActive: Boolean(record?.isActive),
-                    isOwner: Boolean(record?.isOwner),
-                    department: prev.user.department || record?.department,
-                    whatsappNumber:
-                      prev.user.whatsappNumber || record?.whatsappNumber,
-                    isDepartmentAdmin: Boolean(record?.isDepartmentAdmin),
-                    permissions: record?.isActive ? record.permissions : [],
-                  },
-                };
-              });
-
-              if (
-                lastSyncedSigRef.current !== null &&
-                sig !== lastSyncedSigRef.current
-              ) {
-                lastSyncedSigRef.current = sig;
-                void firebaseUser
-                  .getIdToken()
-                  .then(async (freshToken) => {
-                    const updated = await syncSessionWithBackend(freshToken);
-                    if (active) {
-                      setWsAuthToken(getInMemoryAuthToken() ?? freshToken);
-                      setAuthSession(updated);
-                    }
-                  })
-                  .catch(() => undefined);
-              }
-            }
-          );
-        }
-      } catch {
+      })
+      .catch(() => {
         if (active) {
-          void refreshAuthSession();
+          setAuthInitialized(true);
         }
-      }
-    });
+      });
 
     const handlePageShow = (e: PageTransitionEvent) => {
       if (e.persisted) {
@@ -344,10 +195,6 @@ function AdminApp() {
     return () => {
       active = false;
       window.removeEventListener('pageshow', handlePageShow);
-      unsubscribeAuth();
-      if (unsubscribeMyAccess) {
-        unsubscribeMyAccess();
-      }
     };
   }, [refreshAuthSession]);
 
@@ -551,8 +398,60 @@ function AdminApp() {
     []
   );
 
+  const handleAppBackNavigation = useCallback((): {
+    handled: boolean;
+    targetForGuard: TabKey;
+  } => {
+    if (loginModalOpenRef.current) {
+      setLoginModalOpen(false);
+      return { handled: true, targetForGuard: activeTabRef.current };
+    }
+    if (langMenuOpenRef.current) {
+      setLangMenuOpen(false);
+      return { handled: true, targetForGuard: activeTabRef.current };
+    }
+    if (previewSlugRef.current) {
+      setPreviewSlug(null);
+      return { handled: true, targetForGuard: activeTabRef.current };
+    }
+    if (tabHistoryRef.current.length > 1) {
+      const stack = [...tabHistoryRef.current];
+      stack.pop();
+      let nextPrev: TabKey = 'dashboard';
+      while (stack.length > 0) {
+        const candidate = stack[stack.length - 1];
+        if (visibleNavTabsRef.current.some((t) => t.id === candidate)) {
+          nextPrev = candidate;
+          break;
+        }
+        stack.pop();
+      }
+      tabHistoryRef.current = stack.length > 0 ? stack : ['dashboard'];
+      setActiveTab(nextPrev);
+      saveActiveTab(nextPrev);
+      return { handled: true, targetForGuard: nextPrev };
+    }
+    if (activeTabRef.current !== 'dashboard') {
+      tabHistoryRef.current = ['dashboard'];
+      setActiveTab('dashboard');
+      saveActiveTab('dashboard');
+      return { handled: true, targetForGuard: 'dashboard' };
+    }
+    tabHistoryRef.current = ['dashboard'];
+    return { handled: false, targetForGuard: 'dashboard' };
+  }, []);
+
   // Trap Android/browser Back button inside the app: return to previous tab or stay on Dashboard
   useEffect(() => {
+    (
+      window as Window & {
+        __astonHandleBack?: () => boolean;
+      }
+    ).__astonHandleBack = () => {
+      const res = handleAppBackNavigation();
+      return res.handled;
+    };
+
     const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     try {
       const state = window.history.state as {
@@ -583,38 +482,7 @@ function AdminApp() {
 
     const handlePopState = () => {
       const urlNow = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      let targetForGuard: TabKey = activeTabRef.current;
-
-      if (loginModalOpenRef.current) {
-        setLoginModalOpen(false);
-      } else if (langMenuOpenRef.current) {
-        setLangMenuOpen(false);
-      } else if (previewSlugRef.current) {
-        setPreviewSlug(null);
-      } else if (tabHistoryRef.current.length > 1) {
-        const stack = [...tabHistoryRef.current];
-        stack.pop();
-        let nextPrev: TabKey = 'dashboard';
-        while (stack.length > 0) {
-          const candidate = stack[stack.length - 1];
-          if (visibleNavTabsRef.current.some((t) => t.id === candidate)) {
-            nextPrev = candidate;
-            break;
-          }
-          stack.pop();
-        }
-        tabHistoryRef.current = stack.length > 0 ? stack : ['dashboard'];
-        targetForGuard = nextPrev;
-        setActiveTab(nextPrev);
-        saveActiveTab(nextPrev);
-      } else {
-        targetForGuard = 'dashboard';
-        tabHistoryRef.current = ['dashboard'];
-        if (activeTabRef.current !== 'dashboard') {
-          setActiveTab('dashboard');
-          saveActiveTab('dashboard');
-        }
-      }
+      const { targetForGuard } = handleAppBackNavigation();
 
       try {
         window.history.pushState(
@@ -630,8 +498,13 @@ function AdminApp() {
     window.addEventListener('popstate', handlePopState);
     return () => {
       window.removeEventListener('popstate', handlePopState);
+      delete (
+        window as Window & {
+          __astonHandleBack?: () => boolean;
+        }
+      ).__astonHandleBack;
     };
-  }, []);
+  }, [handleAppBackNavigation]);
 
   useEffect(() => {
     if (!authInitialized) return;
@@ -951,9 +824,9 @@ function AdminApp() {
             {isRegisteredActiveUser && signedInUser && (
               <NotificationBell
                 userKey={
-                  signedInUser.authType === 'staff' && signedInUser.username
+                  signedInUser.username
                     ? `staff:${signedInUser.username.toLowerCase()}`
-                    : `google:${signedInUser.email.toLowerCase()}`
+                    : `staff:${(signedInUser.email || '').toLowerCase()}`
                 }
                 onNavigate={handleNotificationNavigate}
                 onUnreadByTabChange={setUnreadByTab}
@@ -965,13 +838,13 @@ function AdminApp() {
               <button
                 type="button"
                 onClick={() => setLoginModalOpen(true)}
-                aria-label={signedInUser.name}
+                aria-label={signedInUser.name || signedInUser.username || 'Akun'}
                 className="inline-flex items-center justify-center gap-1.5 min-h-[34px] min-w-[34px] sm:min-h-[40px] px-1.5 sm:px-3 py-1 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-semibold text-white hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0"
               >
                 {signedInUser.picture ? (
                   <img
                     src={signedInUser.picture}
-                    alt={signedInUser.name}
+                    alt={signedInUser.name || signedInUser.username || 'Profil'}
                     referrerPolicy="no-referrer"
                     className="w-5 h-5 rounded-full object-cover shrink-0 border border-[#254578]"
                   />
@@ -979,7 +852,7 @@ function AdminApp() {
                   <UserCheck className="w-3.5 h-3.5 text-[#E7C675] shrink-0" aria-hidden="true" />
                 )}
                 <span className="hidden sm:inline max-w-[110px] truncate">
-                  {signedInUser.name.split(' ')[0]}
+                  {(signedInUser.name || signedInUser.username || 'User').split(' ')[0]}
                 </span>
               </button>
             )}
@@ -995,12 +868,6 @@ function AdminApp() {
 
         {activeTab === 'request-access' && canRequestAccess && (
           <RequestAccessPanel
-            defaultEmail={
-              signedInUser && !signedInUser.isRegistered ? signedInUser.email : ''
-            }
-            defaultName={
-              signedInUser && !signedInUser.isRegistered ? signedInUser.name : ''
-            }
             onBackToLogin={() => setLoginModalOpen(true)}
           />
         )}

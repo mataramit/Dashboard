@@ -1370,7 +1370,7 @@ function mapUserRow(item) {
   delete safeCopy.passwordSalt;
   return [
     safeCopy.id || '',
-    safeCopy.authType || (safeCopy.username ? 'staff' : 'google'),
+    safeCopy.authType || 'staff',
     safeCopy.username || '',
     safeCopy.email || '',
     safeCopy.contactEmail || '',

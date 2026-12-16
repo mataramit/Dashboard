@@ -405,18 +405,18 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
   users: {
     key: 'users',
     title: 'Manual Pengguna & Akses',
-    subtitle: 'Kelola akun Google & karyawan beserta departemen, peran Admin Departemen, nomor WhatsApp, dan izin menu.',
+    subtitle: 'Kelola akun pengguna, username & kata sandi, departemen, peran Admin Departemen, nomor WhatsApp, dan izin menu.',
     icon: Users,
     steps: [
       {
-        heading: '1. Login Admin (Google) atau Karyawan (Username)',
+        heading: '1. Login Menggunakan Username & Kata Sandi',
         detail:
-          'Admin masuk menggunakan akun Google terdaftar, sedangkan karyawan dapat masuk menggunakan username dan kata sandi pada modal Login.',
+          'Seluruh pengguna termasuk Admin Utama dan karyawan masuk melalui jendela Login menggunakan username dan kata sandi masing-masing.',
       },
       {
         heading: '2. Tambah Akun, Departemen & Nomor WhatsApp Wajib',
         detail:
-          'Klik Tambah Akun, pilih mode Karyawan atau Admin (Google), isi nama, departemen, nomor WhatsApp (wajib untuk semua user), serta centang apakah menjadi Admin Departemen dan menu yang diizinkan.',
+          'Klik Tambah Akun, isi username, kata sandi awal, nama lengkap, departemen, nomor WhatsApp (wajib untuk semua user), serta centang Admin Departemen dan menu yang diizinkan.',
       },
       {
         heading: '3. Atur Admin Departemen & Akses Sub-Menu FO / Work Order / Meal',
@@ -424,9 +424,9 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
           'Pilih akses per sub-menu FO (BBM, Car Log, Offer Handle, Pengaturan), Work Order, dan Meal (Karyawan, Ibu Kantin, HR). Aktifkan Admin Dept pada perwakilan tiap departemen agar menerima notifikasi WhatsApp Work Order.',
       },
       {
-        heading: '4. Nonaktifkan atau Hapus Akses',
+        heading: '4. Edit Akun, Reset Kata Sandi atau Hapus Akses',
         detail:
-          'Klik tombol Aktif/Nonaktif untuk menangguhkan akses sementara tanpa menghapus data akun, atau tekan ikon tempat sampah untuk menghapus akun.',
+          'Klik tombol Edit di samping nama pengguna untuk melihat atau mengubah hak akses menu, mengatur kata sandi baru, menonaktifkan akun sementara, atau menghapus akun.',
       },
     ],
   },
@@ -784,18 +784,18 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
   users: {
     key: 'users',
     title: 'Users & Access Manual',
-    subtitle: 'Control Google admins, staff accounts, departments, WhatsApp numbers, and department admin roles.',
+    subtitle: 'Control user accounts, username & password credentials, departments, WhatsApp numbers, and department admin roles.',
     icon: Users,
     steps: [
       {
-        heading: '1. Google Admin or Staff Login',
+        heading: '1. Username & Password Sign-In',
         detail:
-          'Admins sign in with their registered Google account, while employees sign in with username and password.',
+          'All users including the Main Admin and staff sign in through the Login modal using their username and password.',
       },
       {
         heading: '2. Register Account, Department & WhatsApp Number',
         detail:
-          'Click Add Account, pick Staff or Google Admin, enter name, department, required WhatsApp number, Department Admin role if applicable, and allowed menus.',
+          'Click Add Account, enter username, initial password, full name, department, required WhatsApp number, Department Admin role if applicable, and allowed menus.',
       },
       {
         heading: '3. Assign Department Admins & Granular Menu Access',
@@ -803,9 +803,9 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
           'Grant individual FO sub-menus (Fuel, Car Log, Offer Handle, Settings), Work Order, and Meal roles (Employee, Ibu Kantin, HR). Mark Department Admin per department so they receive Work Order WhatsApp alerts.',
       },
       {
-        heading: '4. Suspend or Remove Access',
+        heading: '4. Edit Access, Reset Password or Remove Account',
         detail:
-          'Toggle Active/Inactive to temporarily suspend access without deleting the record, or use the trash icon to remove it.',
+          'Click Edit next to any user to view or change menu permissions, set a new password, suspend access, or remove the account.',
       },
     ],
   },

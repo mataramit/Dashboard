@@ -19,7 +19,6 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import {
   approveAccessRequest,
   createOrUpdateUserAccess,
@@ -36,13 +35,7 @@ import {
   type AccessRequestDto,
   type MenuPermissionKey,
   type UserAccessRecordDto,
-  type UserAuthType,
 } from '../services/authClient';
-import {
-  deleteGmailUserAccess,
-  saveGmailUserAccess,
-  subscribeAllUserAccess,
-} from '../services/firebaseUsersService';
 import type { SheetsSyncConfig } from '../services/foClient';
 import type { SupportedLocale } from '../types/fleet';
 import { FeatureManualButton } from './FeatureManualButton';
@@ -77,12 +70,10 @@ const FO_SUB_PERMISSIONS: MenuPermissionKey[] = [
 ];
 
 function getCanonicalUserKey(u: UserAccessRecordDto): string {
-  const mode: UserAuthType =
-    u.authType ?? (u.username ? 'staff' : 'google');
-  if (mode === 'staff' && u.username) {
+  if (u.username && u.username.trim()) {
     return `staff:${u.username.trim().toLowerCase()}`;
   }
-  return `google:${u.email.trim().toLowerCase()}`;
+  return `staff:${(u.email || u.id).trim().toLowerCase()}`;
 }
 
 function hasEffectivePermission(
@@ -223,7 +214,6 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
   locale = 'id',
 }) => {
   const [backendUsers, setBackendUsers] = useState<UserAccessRecordDto[]>([]);
-  const [firestoreUsers, setFirestoreUsers] = useState<UserAccessRecordDto[]>([]);
   const [departments, setDepartments] = useState<string[]>(DEFAULT_DEPARTMENTS);
   const [accessRequests, setAccessRequests] = useState<AccessRequestDto[]>([]);
   const [showRequestHistory, setShowRequestHistory] = useState(false);
@@ -241,8 +231,6 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
 
   // Add Form state
   const [showAddForm, setShowAddForm] = useState(false);
-  const [authTypeInput, setAuthTypeInput] = useState<UserAuthType>('staff');
-  const [emailInput, setEmailInput] = useState('');
   const [contactEmailInput, setContactEmailInput] = useState('');
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -263,7 +251,6 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editUsername, setEditUsername] = useState('');
-  const [editEmail, setEditEmail] = useState('');
   const [editContactEmail, setEditContactEmail] = useState('');
   const [editPassword, setEditPassword] = useState('');
   const [editDepartment, setEditDepartment] = useState('Front Office');
@@ -318,64 +305,14 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
   useEffect(() => {
     setLoading(true);
     void loadDirectory();
-
-    if (!auth.currentUser) {
-      setFirestoreUsers([]);
-      return;
-    }
-
-    const unsubscribe = subscribeAllUserAccess(
-      (list) => {
-        setFirestoreUsers(list);
-        setLoading(false);
-      },
-      () => {
-        setLoading(false);
-      }
-    );
-    return () => {
-      unsubscribe();
-    };
   }, [loadDirectory, refreshKey]);
 
-  // Combine backend directory (authoritative) with Firestore using canonical identity keys (never duplicates)
   const users = useMemo(() => {
-    const map = new Map<string, UserAccessRecordDto>();
-    for (const u of firestoreUsers) {
-      const normalized: UserAccessRecordDto = {
-        ...u,
-        authType: u.authType ?? 'google',
-      };
-      map.set(getCanonicalUserKey(normalized), normalized);
-    }
-    for (const u of backendUsers) {
-      const key = getCanonicalUserKey(u);
-      const fsMatch = map.get(key);
-      if (fsMatch && (u.authType ?? 'google') === 'google') {
-        map.set(key, {
-          ...fsMatch,
-          ...u,
-          department: u.department || fsMatch.department,
-          whatsappNumber: u.whatsappNumber || fsMatch.whatsappNumber,
-          isDepartmentAdmin:
-            u.isDepartmentAdmin !== undefined
-              ? u.isDepartmentAdmin
-              : fsMatch.isDepartmentAdmin,
-          avatarUrl: u.avatarUrl || fsMatch.avatarUrl,
-          lastLoginAt: u.lastLoginAt || fsMatch.lastLoginAt,
-        });
-      } else {
-        map.set(key, u);
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => {
+    return backendUsers.slice().sort((a, b) => {
       if (a.isOwner !== b.isOwner) return a.isOwner ? -1 : 1;
-      const aStaff = (a.authType ?? 'google') === 'staff';
-      const bStaff = (b.authType ?? 'google') === 'staff';
-      if (aStaff !== bStaff) return aStaff ? 1 : -1;
-      return a.displayName.localeCompare(b.displayName);
+      return a.displayName.localeCompare(b.displayName, 'id');
     });
-  }, [backendUsers, firestoreUsers]);
+  }, [backendUsers]);
 
   const pendingRequests = useMemo(
     () => accessRequests.filter((r) => r.status === 'pending'),
@@ -421,8 +358,7 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
       setEditingUserId(user.id);
       setConfirmDeleteId(null);
       setEditDisplayName(user.displayName);
-      setEditUsername(user.username || '');
-      setEditEmail(user.email);
+      setEditUsername(user.username || (user.email ? user.email.split('@')[0] : ''));
       setEditContactEmail(user.contactEmail || '');
       setEditPassword('');
       const dept = user.department || '';
@@ -470,58 +406,6 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
       return;
     }
 
-    if (authTypeInput === 'google') {
-      const cleanEmail = emailInput.trim().toLowerCase();
-      if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanEmail)) {
-        setError('Masukkan alamat Gmail / Google yang valid.');
-        return;
-      }
-
-      setSubmitting(true);
-      try {
-        if (auth.currentUser?.uid) {
-          await saveGmailUserAccess({
-            email: cleanEmail,
-            displayName: nameInput.trim(),
-            department: resolvedFormDepartment,
-            whatsappNumber: normalizedWa,
-            isDepartmentAdmin: isDeptAdminInput,
-            permissions: permInputs,
-            isActive: activeInput,
-            actorUid: auth.currentUser.uid,
-          }).catch(() => undefined);
-        }
-
-        await createOrUpdateUserAccess({
-          authType: 'google',
-          email: cleanEmail,
-          displayName: nameInput.trim() || cleanEmail.split('@')[0],
-          department: resolvedFormDepartment,
-          whatsappNumber: normalizedWa,
-          isDepartmentAdmin: isDeptAdminInput,
-          permissions: permInputs,
-          isActive: activeInput,
-        });
-
-        setEmailInput('');
-        setNameInput('');
-        setCustomDepartmentInput('');
-        setWhatsappInput('');
-        setIsDeptAdminInput(false);
-        setPermInputs(['workorder', 'fo-fuel', 'fo-car-log']);
-        setActiveInput(true);
-        setShowAddForm(false);
-        await loadDirectory();
-        onUsersChanged?.();
-      } catch (err) {
-        setError(formatFirebaseAuthError(err));
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
-
-    // Staff username/password account
     const cleanUsername = usernameInput.trim().toLowerCase();
     if (!/^[a-z0-9._-]{3,40}$/.test(cleanUsername)) {
       setError(
@@ -530,7 +414,7 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
       return;
     }
     if (passwordInput.length < 4) {
-      setError('Kata sandi karyawan minimal 4 karakter.');
+      setError('Kata sandi minimal 4 karakter.');
       return;
     }
     const cleanContactEmail = contactEmailInput.trim().toLowerCase();
@@ -582,7 +466,6 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
   ) => {
     e.preventDefault();
     setError(null);
-    const isStaff = (user.authType ?? 'google') === 'staff';
     const resolvedDept =
       editDepartment === '__custom__'
         ? editCustomDepartment.trim()
@@ -602,66 +485,39 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
       setError('Nama lengkap wajib diisi.');
       return;
     }
-    if (isStaff) {
-      const cleanUsername = editUsername.trim().toLowerCase();
-      if (!/^[a-z0-9._-]{3,40}$/.test(cleanUsername)) {
-        setError(
-          'Username minimal 3 karakter (huruf, angka, titik, garis bawah, atau hubung).'
-        );
-        return;
-      }
-      if (editPassword && editPassword.length < 4) {
-        setError('Kata sandi baru minimal 4 karakter.');
-        return;
-      }
-      const cleanContactEmail = editContactEmail.trim().toLowerCase();
-      if (
-        cleanContactEmail &&
-        !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanContactEmail)
-      ) {
-        setError('Format email tidak valid. Kosongkan jika tidak diperlukan.');
-        return;
-      }
-    } else if (!user.isOwner) {
-      const cleanEmail = editEmail.trim().toLowerCase();
-      if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanEmail)) {
-        setError('Format email Google tidak valid.');
-        return;
-      }
+    const cleanUsername = editUsername.trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,40}$/.test(cleanUsername)) {
+      setError(
+        'Username minimal 3 karakter (huruf, angka, titik, garis bawah, atau hubung).'
+      );
+      return;
+    }
+    if (editPassword && editPassword.length < 4) {
+      setError('Kata sandi baru minimal 4 karakter.');
+      return;
+    }
+    const cleanContactEmail = editContactEmail.trim().toLowerCase();
+    if (
+      cleanContactEmail &&
+      !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanContactEmail)
+    ) {
+      setError('Format email tidak valid. Kosongkan jika tidak diperlukan.');
+      return;
     }
 
     setEditSubmitting(true);
     try {
-      const updated = await updateUserAccess(user.id, {
+      await updateUserAccess(user.id, {
         displayName: editDisplayName.trim(),
         department: resolvedDept,
         whatsappNumber: normalizedWa,
         isDepartmentAdmin: editIsDeptAdmin,
         isActive: user.isOwner ? true : editIsActive,
         permissions: editPermissions,
-        ...(isStaff
-          ? {
-              username: editUsername.trim().toLowerCase(),
-              contactEmail: editContactEmail.trim().toLowerCase(),
-              ...(editPassword ? { password: editPassword } : {}),
-            }
-          : !user.isOwner
-            ? { email: editEmail.trim().toLowerCase() }
-            : {}),
+        username: cleanUsername,
+        contactEmail: cleanContactEmail,
+        ...(editPassword ? { password: editPassword } : {}),
       });
-
-      if (!isStaff && auth.currentUser?.uid) {
-        await saveGmailUserAccess({
-          email: updated.email,
-          displayName: updated.displayName,
-          department: updated.department,
-          whatsappNumber: updated.whatsappNumber,
-          isDepartmentAdmin: updated.isDepartmentAdmin,
-          permissions: updated.permissions,
-          isActive: updated.isActive,
-          actorUid: auth.currentUser.uid,
-        }).catch(() => undefined);
-      }
 
       setEditingUserId(null);
       setEditPassword('');
@@ -680,18 +536,6 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
     setRequestNotice(null);
     try {
       const res = await approveAccessRequest(req.id);
-      if (res.user.authType === 'google' && auth.currentUser?.uid) {
-        await saveGmailUserAccess({
-          email: res.user.email,
-          displayName: res.user.displayName,
-          department: res.user.department,
-          whatsappNumber: res.user.whatsappNumber,
-          isDepartmentAdmin: false,
-          permissions: res.user.permissions,
-          isActive: res.user.isActive,
-          actorUid: auth.currentUser.uid,
-        }).catch(() => undefined);
-      }
       await loadDirectory();
       onUsersChanged?.();
       setRequestNotice(
@@ -702,8 +546,9 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
       setCollapsedDepts((prev) => ({ ...prev, [deptKey]: false }));
       setEditingUserId(res.user.id);
       setEditDisplayName(res.user.displayName);
-      setEditUsername(res.user.username || '');
-      setEditEmail(res.user.email);
+      setEditUsername(
+        res.user.username || (res.user.email ? res.user.email.split('@')[0] : '')
+      );
       setEditContactEmail(res.user.contactEmail || '');
       setEditPassword('');
       const dept = res.user.department || '';
@@ -747,10 +592,6 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
     setSavingId(user.id);
     setError(null);
     try {
-      const isGoogle = (user.authType ?? 'google') === 'google';
-      if (isGoogle && auth.currentUser?.uid) {
-        await deleteGmailUserAccess(user.email).catch(() => undefined);
-      }
       await deleteUserAccess(user.id);
       setConfirmDeleteId(null);
       if (editingUserId === user.id) setEditingUserId(null);
@@ -776,7 +617,7 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
               Pengguna, Departemen &amp; Hak Akses Menu
             </h1>
             <p className="text-xs text-slate-300 mt-0.5">
-              Kelola akun Google (Admin) dan Username/Password (Karyawan), persetujuan Request Access, nomor WhatsApp wajib, dan sinkronisasi Spreadsheet Dashboard.
+              Kelola akun Username &amp; Password, persetujuan Request Access, nomor WhatsApp wajib, dan sinkronisasi Spreadsheet Dashboard.
             </p>
           </div>
         </div>
@@ -905,14 +746,12 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-300">
                         <span>
-                          {req.authType === 'staff'
-                            ? `Karyawan · @${req.username}`
-                            : `Gmail · ${req.email}`}
+                          @{req.username || (req.email ? req.email.split('@')[0] : 'staff')}
                         </span>
-                        {req.authType === 'staff' && req.contactEmail && (
+                        {(req.contactEmail || req.email) && (
                           <span className="inline-flex items-center gap-1 text-slate-300">
                             <Mail className="w-3 h-3 text-slate-400" />
-                            {req.contactEmail}
+                            {req.contactEmail || req.email}
                           </span>
                         )}
                         <span className="inline-flex items-center gap-1 text-emerald-300 tabular-nums">
@@ -1000,11 +839,7 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
                       {req.displayName}
                     </span>{' '}
                     <span className="text-slate-400">
-                      (
-                      {req.authType === 'staff'
-                        ? `@${req.username}`
-                        : req.email}{' '}
-                      · {req.department})
+                      (@{req.username || (req.email ? req.email.split('@')[0] : 'staff')} · {req.department})
                     </span>
                     {req.rejectReason && (
                       <span className="block text-[11px] text-red-300 mt-0.5">
@@ -1041,113 +876,64 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
           onSubmit={handleCreateUser}
           className="bg-[#0E2242] border border-[#D4A853]/45 rounded-2xl p-4 sm:p-6 space-y-4"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-white">
-              <UserPlus className="w-4 h-4 text-[#E7C675]" />
-              <span>Tambah / Perbarui Akun Staf &amp; Admin</span>
-            </div>
-
-            <div className="inline-flex p-1 rounded-xl bg-[#071122] border border-[#1E3A63] self-start">
-              <button
-                type="button"
-                onClick={() => setAuthTypeInput('staff')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  authTypeInput === 'staff'
-                    ? 'bg-[#D4A853] text-[#081428]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Karyawan (Username)
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuthTypeInput('google')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  authTypeInput === 'google'
-                    ? 'bg-[#D4A853] text-[#081428]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Admin (Google)
-              </button>
-            </div>
+          <div className="flex items-center gap-2 text-sm font-bold text-white">
+            <UserPlus className="w-4 h-4 text-[#E7C675]" />
+            <span>Tambah Akun Staf &amp; Admin</span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {authTypeInput === 'google' ? (
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="user-email-input"
-                  className="block text-xs font-semibold text-slate-300"
-                >
-                  Email Google / Gmail
-                </label>
-                <input
-                  id="user-email-input"
-                  type="email"
-                  required
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="admin.fo@gmail.com"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                />
-              </div>
-            ) : (
-              <>
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="user-username-input"
-                    className="block text-xs font-semibold text-slate-300"
-                  >
-                    Username Login
-                  </label>
-                  <input
-                    id="user-username-input"
-                    type="text"
-                    required
-                    value={usernameInput}
-                    onChange={(e) => setUsernameInput(e.target.value)}
-                    placeholder="contoh: lia.finance"
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                  />
-                </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="user-username-input"
+                className="block text-xs font-semibold text-slate-300"
+              >
+                Username Login
+              </label>
+              <input
+                id="user-username-input"
+                type="text"
+                required
+                value={usernameInput}
+                onChange={(e) => setUsernameInput(e.target.value)}
+                placeholder="contoh: lia.finance"
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+              />
+            </div>
 
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="user-password-input"
-                    className="block text-xs font-semibold text-slate-300"
-                  >
-                    Kata Sandi Awal
-                  </label>
-                  <input
-                    id="user-password-input"
-                    type="password"
-                    required
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="Min. 4 karakter"
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                  />
-                </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="user-password-input"
+                className="block text-xs font-semibold text-slate-300"
+              >
+                Kata Sandi Awal
+              </label>
+              <input
+                id="user-password-input"
+                type="password"
+                required
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="Min. 4 karakter"
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+              />
+            </div>
 
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="user-contact-email-input"
-                    className="block text-xs font-semibold text-slate-300"
-                  >
-                    Email (Opsional)
-                  </label>
-                  <input
-                    id="user-contact-email-input"
-                    type="email"
-                    value={contactEmailInput}
-                    onChange={(e) => setContactEmailInput(e.target.value)}
-                    placeholder="contoh: lia@gmail.com (opsional)"
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                  />
-                </div>
-              </>
-            )}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="user-contact-email-input"
+                className="block text-xs font-semibold text-slate-300"
+              >
+                Email Kontak (Opsional)
+              </label>
+              <input
+                id="user-contact-email-input"
+                type="email"
+                value={contactEmailInput}
+                onChange={(e) => setContactEmailInput(e.target.value)}
+                placeholder="contoh: lia@email.com (opsional)"
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+              />
+            </div>
 
             <div className="space-y-1.5">
               <label
@@ -1371,11 +1157,11 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
                       {members.map((user) => {
                         const isSelf =
                           Boolean(currentUserEmail) &&
-                          user.email.toLowerCase() ===
-                            currentUserEmail?.toLowerCase() &&
-                          (user.authType ?? 'google') === 'google';
+                          (user.email.toLowerCase() ===
+                            currentUserEmail?.toLowerCase() ||
+                            (user.username || '').toLowerCase() ===
+                              currentUserEmail?.toLowerCase());
                         const isBusy = savingId === user.id;
-                        const isStaff = (user.authType ?? 'google') === 'staff';
                         const isEditingThis = editingUserId === user.id;
 
                         return (
@@ -1414,6 +1200,11 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
                                   >
                                     {user.displayName}
                                   </span>
+                                  {user.hasPassword === false && (
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/30">
+                                      Belum atur password
+                                    </span>
+                                  )}
                                   {!user.isActive && (
                                     <span className="text-[10px] font-semibold text-slate-400">
                                       (Nonaktif)
@@ -1502,9 +1293,7 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
                                       )}
                                     </div>
                                     <p className="text-[11px] text-slate-400">
-                                      {isStaff
-                                        ? `Karyawan · @${user.username || user.email.split('@')[0]}`
-                                        : `Google · ${user.email}`}{' '}
+                                      @{user.username || (user.email ? user.email.split('@')[0] : 'staff')}{' '}
                                       ·{' '}
                                       {user.lastLoginAt
                                         ? `Login: ${new Date(user.lastLoginAt).toLocaleString('id-ID')}`
@@ -1537,68 +1326,54 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
                                     />
                                   </div>
 
-                                  {isStaff ? (
-                                    <>
-                                      <div className="space-y-1">
-                                        <label className="block text-[11px] font-semibold text-slate-300">
-                                          Username Login
-                                        </label>
-                                        <input
-                                          type="text"
-                                          required
-                                          value={editUsername}
-                                          onChange={(e) =>
-                                            setEditUsername(e.target.value)
-                                          }
-                                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
-                                        />
-                                      </div>
-                                      <div className="space-y-1">
-                                        <label className="block text-[11px] font-semibold text-slate-300">
-                                          Email (Opsional)
-                                        </label>
-                                        <input
-                                          type="email"
-                                          value={editContactEmail}
-                                          onChange={(e) =>
-                                            setEditContactEmail(e.target.value)
-                                          }
-                                          placeholder="Kosongkan jika tidak perlu"
-                                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-                                        />
-                                      </div>
-                                      <div className="space-y-1">
-                                        <label className="block text-[11px] font-semibold text-slate-300">
-                                          Kata Sandi Baru (Opsional)
-                                        </label>
-                                        <input
-                                          type="password"
-                                          value={editPassword}
-                                          onChange={(e) =>
-                                            setEditPassword(e.target.value)
-                                          }
-                                          placeholder="Kosongkan jika tetap"
-                                          className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-                                        />
-                                      </div>
-                                    </>
-                                  ) : (
-                                    <div className="space-y-1">
-                                      <label className="block text-[11px] font-semibold text-slate-300">
-                                        Email Google / Gmail
-                                      </label>
-                                      <input
-                                        type="email"
-                                        required
-                                        disabled={user.isOwner}
-                                        value={editEmail}
-                                        onChange={(e) =>
-                                          setEditEmail(e.target.value)
-                                        }
-                                        className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] disabled:opacity-60 text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
-                                      />
-                                    </div>
-                                  )}
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-300">
+                                      Username Login
+                                    </label>
+                                    <input
+                                      type="text"
+                                      required
+                                      value={editUsername}
+                                      onChange={(e) =>
+                                        setEditUsername(e.target.value)
+                                      }
+                                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white focus:outline-none focus:border-[#D4A853]"
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-300">
+                                      Email Kontak (Opsional)
+                                    </label>
+                                    <input
+                                      type="email"
+                                      value={editContactEmail}
+                                      onChange={(e) =>
+                                        setEditContactEmail(e.target.value)
+                                      }
+                                      placeholder="Kosongkan jika tidak perlu"
+                                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-semibold text-slate-300">
+                                      {user.hasPassword === false
+                                        ? 'Atur Kata Sandi Baru'
+                                        : 'Kata Sandi Baru (Opsional)'}
+                                    </label>
+                                    <input
+                                      type="password"
+                                      value={editPassword}
+                                      onChange={(e) =>
+                                        setEditPassword(e.target.value)
+                                      }
+                                      placeholder={
+                                        user.hasPassword === false
+                                          ? 'Min. 4 karakter'
+                                          : 'Kosongkan jika tetap'
+                                      }
+                                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                                    />
+                                  </div>
 
                                   <div className="space-y-1">
                                     <label className="block text-[11px] font-semibold text-slate-300">

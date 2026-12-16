@@ -1409,9 +1409,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
 
   const currentUserKey = useMemo(() => {
     if (!user) return '';
-    return user.authType === 'staff' && user.username
-      ? `staff:${user.username}`
-      : `google:${user.email}`;
+    if (user.username && user.username.trim()) {
+      return `staff:${user.username.trim().toLowerCase()}`;
+    }
+    return user.email ? `staff:${user.email.trim().toLowerCase()}` : '';
   }, [user]);
 
   const yesterdayHPlusOnePending = useMemo(() => {

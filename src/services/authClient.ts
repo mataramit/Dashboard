@@ -1,6 +1,5 @@
 import { GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
-import { ensureOwnerOrRecordLogin } from './firebaseUsersService';
 import type { SheetsSyncConfig } from './foClient';
 
 export type MenuPermissionKey =
@@ -25,7 +24,7 @@ export type MenuPermissionKey =
   | 'remote'
   | 'users';
 
-export type UserAuthType = 'google' | 'staff';
+export type UserAuthType = 'staff';
 export type AccessRequestStatus = 'pending' | 'approved' | 'rejected';
 
 export interface AuthUserSession {
@@ -46,9 +45,8 @@ export interface AuthUserSession {
 
 export interface SessionStatusResponse {
   authenticated: boolean;
-  firebaseAuthEnabled?: boolean;
-  googleOAuthConfigured: boolean;
-  callbackUrls: string[];
+  ownerNeedsPasswordSetup?: boolean;
+  ownerSuggestedUsername?: string;
   pendingAccessRequestsCount?: number;
   token?: string;
   user: AuthUserSession | null;
@@ -60,6 +58,7 @@ export interface UserAccessRecordDto {
   email: string;
   contactEmail?: string;
   username?: string;
+  hasPassword?: boolean;
   displayName: string;
   department?: string;
   whatsappNumber?: string;
@@ -100,8 +99,6 @@ export function normalizeWhatsAppDisplay(raw?: string): string {
 // Stored strictly in JS memory (never localStorage or sessionStorage)
 let inMemoryBearerToken: string | null = null;
 let inMemoryDriveAccessToken: string | null = null;
-let activeAuthMode: UserAuthType | null = null;
-let drivePopupLinking = false;
 
 export function setInMemoryAuthToken(token: string | null): void {
   inMemoryBearerToken = token;
@@ -109,18 +106,6 @@ export function setInMemoryAuthToken(token: string | null): void {
 
 export function getInMemoryAuthToken(): string | null {
   return inMemoryBearerToken;
-}
-
-export function setActiveAuthMode(mode: UserAuthType | null): void {
-  activeAuthMode = mode;
-}
-
-export function getActiveAuthMode(): UserAuthType | null {
-  return activeAuthMode;
-}
-
-export function isDriveLinkPopupActive(): boolean {
-  return drivePopupLinking;
 }
 
 export function setInMemoryDriveAccessToken(token: string | null): void {
@@ -205,56 +190,51 @@ export async function fetchAuthSession(): Promise<SessionStatusResponse> {
     if (typeof data.token === 'string' && data.token) {
       setInMemoryAuthToken(data.token);
     }
-    setActiveAuthMode(
-      data.user.authType ?? (data.user.username ? 'staff' : 'google')
-    );
   } else {
     setInMemoryAuthToken(null);
-    setActiveAuthMode(null);
   }
-  return data;
-}
-
-export async function syncSessionWithBackend(
-  idToken: string
-): Promise<SessionStatusResponse> {
-  const res = await authFetch('/api/auth/firebase-session', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Gagal menyinkronkan sesi Google.');
-  }
-  if (typeof data.token === 'string' && data.token) {
-    setInMemoryAuthToken(data.token);
-  }
-  setActiveAuthMode('google');
   return {
     authenticated: Boolean(data.authenticated),
-    firebaseAuthEnabled: Boolean(data.firebaseAuthEnabled),
-    googleOAuthConfigured: Boolean(data.googleOAuthConfigured),
-    callbackUrls: Array.isArray(data.callbackUrls) ? data.callbackUrls : [],
+    ownerNeedsPasswordSetup: Boolean(data.ownerNeedsPasswordSetup),
+    ownerSuggestedUsername:
+      typeof data.ownerSuggestedUsername === 'string'
+        ? data.ownerSuggestedUsername
+        : undefined,
     pendingAccessRequestsCount:
       typeof data.pendingAccessRequestsCount === 'number'
         ? data.pendingAccessRequestsCount
         : 0,
+    token: typeof data.token === 'string' ? data.token : undefined,
     user: data.user ?? null,
   };
 }
 
-export async function signInWithFirebaseGoogle(): Promise<SessionStatusResponse> {
-  const credential = await signInWithPopup(auth, googleProvider);
-  const oauthCredential = GoogleAuthProvider.credentialFromResult(credential);
-  if (oauthCredential?.accessToken) {
-    setInMemoryDriveAccessToken(oauthCredential.accessToken);
+export async function setupOwnerCredentials(
+  username: string,
+  password: string
+): Promise<SessionStatusResponse> {
+  const res = await authFetch('/api/auth/setup-owner', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: username.trim(), password }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mengaktifkan akun Admin Utama.');
   }
-  if (credential.user.emailVerified) {
-    await ensureOwnerOrRecordLogin(credential.user).catch(() => undefined);
+  if (typeof data.token === 'string' && data.token) {
+    setInMemoryAuthToken(data.token);
   }
-  const idToken = await credential.user.getIdToken();
-  return syncSessionWithBackend(idToken);
+  return {
+    authenticated: Boolean(data.authenticated),
+    ownerNeedsPasswordSetup: false,
+    pendingAccessRequestsCount:
+      typeof data.pendingAccessRequestsCount === 'number'
+        ? data.pendingAccessRequestsCount
+        : 0,
+    token: typeof data.token === 'string' ? data.token : undefined,
+    user: data.user ?? null,
+  };
 }
 
 export async function loginWithStaffCredentials(
@@ -268,54 +248,41 @@ export async function loginWithStaffCredentials(
   });
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.error || 'Username atau password karyawan salah.');
+    throw new Error(data.error || 'Username atau password salah.');
   }
   if (typeof data.token === 'string' && data.token) {
     setInMemoryAuthToken(data.token);
   }
-  setActiveAuthMode('staff');
   return {
     authenticated: Boolean(data.authenticated),
-    firebaseAuthEnabled: Boolean(data.firebaseAuthEnabled),
-    googleOAuthConfigured: Boolean(data.googleOAuthConfigured),
-    callbackUrls: Array.isArray(data.callbackUrls) ? data.callbackUrls : [],
+    ownerNeedsPasswordSetup: Boolean(data.ownerNeedsPasswordSetup),
     pendingAccessRequestsCount:
       typeof data.pendingAccessRequestsCount === 'number'
         ? data.pendingAccessRequestsCount
         : 0,
+    token: typeof data.token === 'string' ? data.token : undefined,
     user: data.user ?? null,
   };
 }
 
 /**
- * Connects Google Drive access token via popup.
- * If currently signed in as a username/password staff user, keeps their staff
- * session intact without overwriting it with the Drive popup Google profile.
+ * Connects Google Drive access token via popup for uploading media/receipts.
+ * Immediately signs out of Firebase Auth afterwards so it never creates a login session.
  */
 export async function connectGoogleDriveWithPopup(): Promise<string> {
-  const isStaffSession = activeAuthMode === 'staff';
-  drivePopupLinking = isStaffSession;
   try {
     const credential = await signInWithPopup(auth, googleProvider);
     const oauthCredential = GoogleAuthProvider.credentialFromResult(credential);
     const accessToken = oauthCredential?.accessToken;
     if (!accessToken) {
       throw new Error(
-        'Izin akses Google Drive tidak diterima. Pastikan Anda mencentang izin Google Drive saat login.'
+        'Izin akses Google Drive tidak diterima. Pastikan Anda mencentang izin Google Drive saat memilih akun.'
       );
     }
     setInMemoryDriveAccessToken(accessToken);
-
-    if (isStaffSession) {
-      await signOut(auth).catch(() => undefined);
-    } else if (credential.user.emailVerified) {
-      await ensureOwnerOrRecordLogin(credential.user).catch(() => undefined);
-      const idToken = await credential.user.getIdToken();
-      await syncSessionWithBackend(idToken).catch(() => undefined);
-    }
     return accessToken;
   } finally {
-    drivePopupLinking = false;
+    await signOut(auth).catch(() => undefined);
   }
 }
 
@@ -325,7 +292,6 @@ export async function logoutAuthSession(): Promise<void> {
     await authFetch('/api/auth/logout', { method: 'POST' });
   } finally {
     setInMemoryAuthToken(null);
-    setActiveAuthMode(null);
     clearInMemoryDriveAccessToken();
   }
 }

@@ -342,16 +342,16 @@ export function isOfferOverdueOrNewCycle(
 }
 
 export function buildActorKeyFromSessionUser(user?: {
-  authType?: 'google' | 'staff';
+  authType?: 'staff' | string;
   username?: string;
   email?: string;
 } | null): string {
   if (!user) return '';
-  if (user.authType === 'staff' && user.username) {
+  if (user.username && user.username.trim()) {
     return `staff:${user.username.trim().toLowerCase()}`;
   }
-  if (user.email) {
-    return `google:${user.email.trim().toLowerCase()}`;
+  if (user.email && user.email.trim()) {
+    return `staff:${user.email.trim().toLowerCase()}`;
   }
   return '';
 }

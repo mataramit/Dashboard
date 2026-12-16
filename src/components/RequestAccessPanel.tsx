@@ -4,10 +4,8 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
-  KeyRound,
   Loader2,
   LogIn,
-  Mail,
   Send,
   UserPlus,
 } from 'lucide-react';
@@ -16,12 +14,9 @@ import {
   normalizeWhatsAppDisplay,
   submitAccessRequest,
   type AccessRequestDto,
-  type UserAuthType,
 } from '../services/authClient';
 
 interface RequestAccessPanelProps {
-  defaultEmail?: string;
-  defaultName?: string;
   onBackToLogin?: () => void;
   onRequestSubmitted?: () => void;
 }
@@ -41,21 +36,15 @@ const DEFAULT_DEPARTMENTS = [
 ];
 
 export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
-  defaultEmail = '',
-  defaultName = '',
   onBackToLogin,
   onRequestSubmitted,
 }) => {
-  const [authType, setAuthType] = useState<UserAuthType>(
-    defaultEmail ? 'google' : 'staff'
-  );
   const [departments, setDepartments] = useState<string[]>(DEFAULT_DEPARTMENTS);
-  const [email, setEmail] = useState(defaultEmail);
   const [contactEmail, setContactEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [displayName, setDisplayName] = useState(defaultName);
+  const [displayName, setDisplayName] = useState('');
   const [department, setDepartment] = useState('Front Office');
   const [customDepartment, setCustomDepartment] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
@@ -77,16 +66,6 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
       active = false;
     };
   }, []);
-
-  useEffect(() => {
-    if (defaultEmail && !email) {
-      setEmail(defaultEmail);
-      setAuthType('google');
-    }
-    if (defaultName && !displayName) {
-      setDisplayName(defaultName);
-    }
-  }, [defaultEmail, defaultName, email, displayName]);
 
   const resolvedDepartment =
     department === '__custom__' ? customDepartment.trim() : department.trim();
@@ -112,73 +91,45 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
       return;
     }
 
-    if (authType === 'staff') {
-      const cleanUsername = username.trim().toLowerCase();
-      if (!/^[a-z0-9._-]{3,40}$/.test(cleanUsername)) {
-        setError(
-          'Username minimal 3 karakter (huruf, angka, titik, garis bawah, atau hubung).'
-        );
-        return;
-      }
-      if (password.length < 4) {
-        setError('Kata sandi minimal 4 karakter.');
-        return;
-      }
-      const cleanContactEmail = contactEmail.trim().toLowerCase();
-      if (
-        cleanContactEmail &&
-        !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanContactEmail)
-      ) {
-        setError('Format email tidak valid. Kosongkan jika tidak diperlukan.');
-        return;
-      }
-
-      setSubmitting(true);
-      try {
-        const req = await submitAccessRequest({
-          authType: 'staff',
-          username: cleanUsername,
-          password,
-          contactEmail: cleanContactEmail || undefined,
-          displayName: displayName.trim(),
-          department: resolvedDepartment,
-          whatsappNumber: normalizedWa,
-        });
-        setSubmittedRequest(req);
-        setPassword('');
-        onRequestSubmitted?.();
-      } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Gagal mengirim permintaan akses.'
-        );
-      } finally {
-        setSubmitting(false);
-      }
+    const cleanUsername = username.trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,40}$/.test(cleanUsername)) {
+      setError(
+        'Username minimal 3 karakter (huruf, angka, titik, garis bawah, atau hubung).'
+      );
       return;
     }
-
-    const cleanGmail = email.trim().toLowerCase();
-    if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanGmail)) {
-      setError('Masukkan alamat Gmail / Google yang valid.');
+    if (password.length < 4) {
+      setError('Kata sandi minimal 4 karakter.');
+      return;
+    }
+    const cleanContactEmail = contactEmail.trim().toLowerCase();
+    if (
+      cleanContactEmail &&
+      !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanContactEmail)
+    ) {
+      setError('Format email tidak valid. Kosongkan jika tidak diperlukan.');
       return;
     }
 
     setSubmitting(true);
     try {
       const req = await submitAccessRequest({
-        authType: 'google',
-        email: cleanGmail,
+        authType: 'staff',
+        username: cleanUsername,
+        password,
+        contactEmail: cleanContactEmail || undefined,
         displayName: displayName.trim(),
         department: resolvedDepartment,
         whatsappNumber: normalizedWa,
       });
       setSubmittedRequest(req);
+      setPassword('');
       onRequestSubmitted?.();
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Gagal mengirim permintaan akses.'
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengirim permintaan akses.'
       );
     } finally {
       setSubmitting(false);
@@ -191,8 +142,7 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
     setUsername('');
     setPassword('');
     setContactEmail('');
-    setEmail(defaultEmail || '');
-    setDisplayName(defaultName || '');
+    setDisplayName('');
     setWhatsappNumber('');
     setCustomDepartment('');
   };
@@ -210,7 +160,7 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
                 Request Access Akun
               </h1>
               <p className="text-xs text-slate-300 mt-0.5">
-                Ajukan pendaftaran akun baru menggunakan Username/Password atau Gmail. Admin akan menyetujui dan mengatur hak akses menu Anda.
+                Ajukan pendaftaran akun baru menggunakan Username dan Kata Sandi. Admin akan menyetujui dan mengatur hak akses menu Anda.
               </p>
             </div>
           </div>
@@ -247,13 +197,10 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
                   <strong className="text-[#E7C675]">
                     {submittedRequest.displayName}
                   </strong>{' '}
-                  (
-                  {submittedRequest.authType === 'staff'
-                    ? `@${submittedRequest.username}`
-                    : submittedRequest.email}
-                  , Departemen {submittedRequest.department}) telah masuk ke daftar
+                  (@{submittedRequest.username}, Departemen{' '}
+                  {submittedRequest.department}) telah masuk ke daftar
                   persetujuan Admin. Setelah disetujui Admin, Anda dapat langsung
-                  login.
+                  login menggunakan username dan kata sandi.
                 </p>
               </div>
             </div>
@@ -280,141 +227,60 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
-            {/* Switcher Username/Password vs Gmail */}
-            <div
-              role="tablist"
-              aria-label="Pilih metode akun"
-              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#071122] border border-[#1E3A63] max-w-md"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authType === 'staff'}
-                onClick={() => {
-                  setAuthType('staff');
-                  setError(null);
-                }}
-                className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 ${
-                  authType === 'staff'
-                    ? 'bg-[#D4A853] text-[#081428]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                <span>Username &amp; Sandi</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authType === 'google'}
-                onClick={() => {
-                  setAuthType('google');
-                  setError(null);
-                }}
-                className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 ${
-                  authType === 'google'
-                    ? 'bg-[#D4A853] text-[#081428]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <Mail className="w-3.5 h-3.5 shrink-0" />
-                <span>Gmail / Google</span>
-              </button>
-            </div>
-
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {authType === 'google' ? (
-                <div className="space-y-1.5 sm:col-span-2">
-                  <label
-                    htmlFor="req-gmail-input"
-                    className="block text-xs font-semibold text-slate-300"
-                  >
-                    Email Google / Gmail
-                  </label>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="req-username-input"
+                  className="block text-xs font-semibold text-slate-300"
+                >
+                  Username Login
+                </label>
+                <input
+                  id="req-username-input"
+                  type="text"
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="contoh: budi.fo"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="req-password-input"
+                  className="block text-xs font-semibold text-slate-300"
+                >
+                  Kata Sandi
+                </label>
+                <div className="relative">
                   <input
-                    id="req-gmail-input"
-                    type="email"
+                    id="req-password-input"
+                    type={showPassword ? 'text' : 'password'}
                     required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="nama.anda@gmail.com"
-                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Min. 4 karakter"
+                    className="w-full min-h-[42px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={
+                      showPassword
+                        ? 'Sembunyikan kata sandi'
+                        : 'Tampilkan kata sandi'
+                    }
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
                 </div>
-              ) : (
-                <>
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="req-username-input"
-                      className="block text-xs font-semibold text-slate-300"
-                    >
-                      Username Login
-                    </label>
-                    <input
-                      id="req-username-input"
-                      type="text"
-                      required
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="contoh: budi.fo"
-                      className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="req-password-input"
-                      className="block text-xs font-semibold text-slate-300"
-                    >
-                      Kata Sandi
-                    </label>
-                    <div className="relative">
-                      <input
-                        id="req-password-input"
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Min. 4 karakter"
-                        className="w-full min-h-[42px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((v) => !v)}
-                        aria-label={
-                          showPassword
-                            ? 'Sembunyikan kata sandi'
-                            : 'Tampilkan kata sandi'
-                        }
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
-                      >
-                        {showPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <label
-                      htmlFor="req-contact-email-input"
-                      className="block text-xs font-semibold text-slate-300"
-                    >
-                      Email (Opsional)
-                    </label>
-                    <input
-                      id="req-contact-email-input"
-                      type="email"
-                      value={contactEmail}
-                      onChange={(e) => setContactEmail(e.target.value)}
-                      placeholder="contoh: budi@gmail.com (opsional)"
-                      className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                    />
-                  </div>
-                </>
-              )}
+              </div>
 
               <div className="space-y-1.5">
                 <label
@@ -476,7 +342,7 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
                 </div>
               )}
 
-              <div className="space-y-1.5 sm:col-span-2">
+              <div className="space-y-1.5">
                 <label
                   htmlFor="req-wa-input"
                   className="block text-xs font-semibold text-slate-300"
@@ -491,6 +357,23 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
                   onChange={(e) => setWhatsappNumber(e.target.value)}
                   placeholder="081234567890 / 62812..."
                   className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white tabular-nums placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="req-contact-email-input"
+                  className="block text-xs font-semibold text-slate-300"
+                >
+                  Email Kontak (Opsional)
+                </label>
+                <input
+                  id="req-contact-email-input"
+                  type="email"
+                  value={contactEmail}
+                  onChange={(e) => setContactEmail(e.target.value)}
+                  placeholder="contoh: budi@email.com (opsional)"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
                 />
               </div>
             </div>

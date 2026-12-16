@@ -9,8 +9,8 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
-  LogOut,
   Lock,
+  LogOut,
   Save,
   ShieldCheck,
   Trash2,
@@ -23,10 +23,9 @@ import {
   changeMyPassword,
   fetchAccessRequestDepartments,
   fetchAuthSession,
-  formatFirebaseAuthError,
   loginWithStaffCredentials,
   logoutAuthSession,
-  signInWithFirebaseGoogle,
+  setupOwnerCredentials,
   updateMyProfile,
   type SessionStatusResponse,
 } from '../services/authClient';
@@ -40,7 +39,6 @@ interface LoginModalProps {
   onOpenRequestAccess?: () => void;
 }
 
-type LoginTabMode = 'staff' | 'admin';
 type AccountTabMode = 'overview' | 'profile' | 'password';
 
 const FALLBACK_DEPARTMENTS = [
@@ -109,11 +107,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onLoginSuccess,
   onOpenRequestAccess,
 }) => {
-  const [loginMode, setLoginMode] = useState<LoginTabMode>('staff');
   const [accountTab, setAccountTab] = useState<AccountTabMode>('overview');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  // First-time Admin Utama activation state
+  const [setupUsername, setSetupUsername] = useState('admin');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
+  const [showSetupPassword, setShowSetupPassword] = useState(false);
+
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -128,7 +132,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // Password change state (staff only)
+  // Password change state
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
@@ -137,6 +141,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [savingPassword, setSavingPassword] = useState(false);
 
   const user = session?.user ?? null;
+  const needsOwnerSetup = !user && Boolean(session?.ownerNeedsPasswordSetup);
 
   useEffect(() => {
     if (!open) {
@@ -145,6 +150,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       setIsLoading(false);
       setPassword('');
       setShowPassword(false);
+      setSetupPassword('');
+      setSetupConfirmPassword('');
+      setShowSetupPassword(false);
       setAccountTab('overview');
       setCurrentPw('');
       setNewPw('');
@@ -152,6 +160,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       setShowCurrentPw(false);
       setShowNewPw(false);
       return;
+    }
+
+    if (session?.ownerSuggestedUsername) {
+      setSetupUsername(session.ownerSuggestedUsername);
     }
 
     if (user) {
@@ -172,7 +184,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose, user]);
+  }, [open, onClose, session?.ownerSuggestedUsername, user]);
 
   useEffect(() => {
     if (!open || !user?.isRegistered) return;
@@ -199,7 +211,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setSuccessMsg(null);
     const cleanUsername = username.trim();
     if (!cleanUsername || !password) {
-      setErrorMsg('Masukkan username dan password karyawan.');
+      setErrorMsg('Masukkan username dan kata sandi.');
       return;
     }
 
@@ -212,26 +224,47 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       onClose();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Username atau password karyawan salah.'
+        err instanceof Error ? err.message : 'Username atau kata sandi salah.'
       );
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleOwnerActivation = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
+    const cleanUsername = setupUsername.trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,40}$/.test(cleanUsername)) {
+      setErrorMsg(
+        'Username minimal 3 karakter (huruf, angka, titik, garis bawah, atau hubung).'
+      );
+      return;
+    }
+    if (setupPassword.length < 4) {
+      setErrorMsg('Kata sandi minimal 4 karakter.');
+      return;
+    }
+    if (setupPassword !== setupConfirmPassword) {
+      setErrorMsg('Konfirmasi kata sandi tidak cocok.');
+      return;
+    }
+
     setIsLoading(true);
     try {
-      const updated = await signInWithFirebaseGoogle();
+      const updated = await setupOwnerCredentials(cleanUsername, setupPassword);
       onSessionChange(updated);
+      setSetupPassword('');
+      setSetupConfirmPassword('');
       onLoginSuccess?.(updated);
       onClose();
     } catch (err) {
-      setErrorMsg(formatFirebaseAuthError(err));
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengaktifkan akun Admin Utama.'
+      );
     } finally {
       setIsLoading(false);
     }
@@ -249,9 +282,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     } catch {
       onSessionChange({
         authenticated: false,
-        firebaseAuthEnabled: Boolean(session?.firebaseAuthEnabled),
-        googleOAuthConfigured: Boolean(session?.googleOAuthConfigured),
-        callbackUrls: session?.callbackUrls ?? [],
+        ownerNeedsPasswordSetup: Boolean(session?.ownerNeedsPasswordSetup),
+        ownerSuggestedUsername: session?.ownerSuggestedUsername,
         user: null,
       });
       onClose();
@@ -295,9 +327,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         displayName: profileName.trim(),
         department: profileDept.trim(),
         whatsappNumber: profileWa.trim(),
-        ...(user.authType === 'staff'
-          ? { contactEmail: profileContactEmail.trim() }
-          : {}),
+        contactEmail: profileContactEmail.trim(),
         avatarUrl: profileAvatar,
       });
       onSessionChange({
@@ -348,13 +378,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   };
 
+  const displayHandle = user
+    ? `@${user.username || (user.email ? user.email.split('@')[0] : 'user')}`
+    : '';
+
   const identitySubtitle = user
-    ? user.authType === 'staff'
-      ? `Karyawan · @${user.username || user.email.split('@')[0]}`
-      : user.email
-    : loginMode === 'staff'
-      ? 'Login karyawan menggunakan username dan kata sandi.'
-      : 'Login admin menggunakan akun Google terdaftar.';
+    ? user.isOwner
+      ? `Admin Utama · ${displayHandle}`
+      : `Karyawan · ${displayHandle}`
+    : needsOwnerSetup
+      ? 'Atur username dan kata sandi awal untuk akun Admin Utama.'
+      : 'Masuk menggunakan username dan kata sandi Anda.';
 
   const deptOptions = Array.from(
     new Set([
@@ -384,7 +418,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               id="aston-login-modal-title"
               className="font-display text-base sm:text-lg font-bold text-white leading-snug"
             >
-              {user ? 'Akun Pengguna' : 'Login Aston Inn Mataram - Dashboard'}
+              {user
+                ? 'Akun Pengguna'
+                : needsOwnerSetup
+                  ? 'Aktivasi Akun Admin Utama'
+                  : 'Login Aston Inn Mataram - Dashboard'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-300 leading-snug truncate">
               {identitySubtitle}
@@ -489,13 +527,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     {user.picture ? (
                       <img
                         src={user.picture}
-                        alt={user.name}
+                        alt={user.name || user.username || 'Profil'}
                         referrerPolicy="no-referrer"
                         className="w-12 h-12 rounded-full object-cover border border-[#254578] shrink-0"
                       />
                     ) : (
                       <div className="w-12 h-12 rounded-full bg-[#081428] text-[#E7C675] flex items-center justify-center font-bold text-base shrink-0 border border-[#254578]">
-                        {(user.name || user.username || user.email)
+                        {(user.name || user.username || user.email || 'U')
                           .charAt(0)
                           .toUpperCase()}
                       </div>
@@ -503,7 +541,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <p className="font-semibold text-sm text-white truncate">
-                          {user.name}
+                          {user.name || user.username || 'Pengguna'}
                         </p>
                         {user.isOwner && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded bg-[#D4A853] text-[#081428]">
@@ -513,11 +551,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                         )}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-300">
-                        <span className="truncate">
-                          {user.authType === 'staff'
-                            ? `@${user.username || user.email.split('@')[0]}`
-                            : user.email}
-                        </span>
+                        <span className="truncate">{displayHandle}</span>
                         {user.department && (
                           <>
                             <span aria-hidden="true" className="text-slate-500">
@@ -538,7 +572,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Access status (shown only if pending/inactive; permissions list hidden on login) */}
+                  {/* Access status (shown only if pending/inactive) */}
                   {(!user.isRegistered || !user.isActive) && (
                     <div className="rounded-xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs sm:text-sm text-amber-200 space-y-2.5">
                       <div className="space-y-1">
@@ -574,13 +608,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     {profileAvatar ? (
                       <img
                         src={profileAvatar}
-                        alt={profileName || user.name}
+                        alt={profileName || user.name || 'Profil'}
                         referrerPolicy="no-referrer"
                         className="w-16 h-16 rounded-full object-cover border-2 border-[#D4A853] shrink-0"
                       />
                     ) : (
                       <div className="w-16 h-16 rounded-full bg-[#081428] text-[#E7C675] flex items-center justify-center font-bold text-xl shrink-0 border-2 border-[#254578]">
-                        {(profileName || user.name || user.email)
+                        {(profileName || user.name || user.username || 'U')
                           .charAt(0)
                           .toUpperCase()}
                       </div>
@@ -682,24 +716,22 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     </div>
                   </div>
 
-                  {user.authType === 'staff' && (
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="self-profile-email"
-                        className="block text-xs font-semibold text-slate-300"
-                      >
-                        Email Kontak (Opsional)
-                      </label>
-                      <input
-                        id="self-profile-email"
-                        type="email"
-                        value={profileContactEmail}
-                        onChange={(e) => setProfileContactEmail(e.target.value)}
-                        placeholder="nama@email.com"
-                        className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                      />
-                    </div>
-                  )}
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="self-profile-email"
+                      className="block text-xs font-semibold text-slate-300"
+                    >
+                      Email Kontak (Opsional)
+                    </label>
+                    <input
+                      id="self-profile-email"
+                      type="email"
+                      value={profileContactEmail}
+                      onChange={(e) => setProfileContactEmail(e.target.value)}
+                      placeholder="nama@email.com"
+                      className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                    />
+                  </div>
 
                   <button
                     type="submit"
@@ -719,233 +751,36 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               )}
 
               {user.isRegistered && user.isActive && accountTab === 'password' && (
-                user.authType === 'staff' ? (
-                  <form onSubmit={handleChangePassword} className="space-y-3">
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="self-current-password"
-                        className="block text-xs font-semibold text-slate-300"
-                      >
-                        Kata Sandi Saat Ini
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="self-current-password"
-                          type={showCurrentPw ? 'text' : 'password'}
-                          autoComplete="current-password"
-                          required
-                          value={currentPw}
-                          onChange={(e) => setCurrentPw(e.target.value)}
-                          placeholder="Masukkan kata sandi saat ini"
-                          className="w-full min-h-[42px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowCurrentPw((v) => !v)}
-                          aria-label={
-                            showCurrentPw
-                              ? 'Sembunyikan kata sandi saat ini'
-                              : 'Tampilkan kata sandi saat ini'
-                          }
-                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
-                        >
-                          {showCurrentPw ? (
-                            <EyeOff className="w-4 h-4" />
-                          ) : (
-                            <Eye className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="self-new-password"
-                        className="block text-xs font-semibold text-slate-300"
-                      >
-                        Kata Sandi Baru (min. 4 karakter)
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="self-new-password"
-                          type={showNewPw ? 'text' : 'password'}
-                          autoComplete="new-password"
-                          required
-                          minLength={4}
-                          value={newPw}
-                          onChange={(e) => setNewPw(e.target.value)}
-                          placeholder="Masukkan kata sandi baru"
-                          className="w-full min-h-[42px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowNewPw((v) => !v)}
-                          aria-label={
-                            showNewPw
-                              ? 'Sembunyikan kata sandi baru'
-                              : 'Tampilkan kata sandi baru'
-                          }
-                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
-                        >
-                          {showNewPw ? (
-                            <EyeOff className="w-4 h-4" />
-                          ) : (
-                            <Eye className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="self-confirm-password"
-                        className="block text-xs font-semibold text-slate-300"
-                      >
-                        Ulangi Kata Sandi Baru
-                      </label>
-                      <input
-                        id="self-confirm-password"
-                        type={showNewPw ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        required
-                        minLength={4}
-                        value={confirmPw}
-                        onChange={(e) => setConfirmPw(e.target.value)}
-                        placeholder="Ketik ulang kata sandi baru"
-                        className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={savingPassword}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-                    >
-                      {savingPassword ? (
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      ) : (
-                        <KeyRound className="w-4 h-4 shrink-0" />
-                      )}
-                      <span>
-                        {savingPassword
-                          ? 'Memperbarui...'
-                          : 'Simpan Kata Sandi Baru'}
-                      </span>
-                    </button>
-                  </form>
-                ) : (
-                  <div className="rounded-xl border border-[#254578] bg-[#132B52] p-4 space-y-2 text-xs text-slate-200 leading-relaxed">
-                    <div className="flex items-center gap-2 font-semibold text-[#E7C675]">
-                      <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <span>Akun Google</span>
-                    </div>
-                    <p className="text-slate-300">
-                      Anda masuk menggunakan akun Google ({user.email}). Penggantian
-                      kata sandi dikelola langsung melalui pengaturan keamanan Akun
-                      Google Anda.
-                    </p>
-                    <p className="text-slate-400">
-                      Anda tetap dapat mengganti foto profil, nama, departemen, dan
-                      nomor WhatsApp di tab <strong className="text-white">Edit Profil</strong>.
-                    </p>
-                  </div>
-                )
-              )}
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {/* 2 Login Options Switcher: Karyawan (User/Password) vs Admin (Google) */}
-              <div
-                role="tablist"
-                aria-label="Pilihan metode login"
-                className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#071122] border border-[#1E3A63]"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={loginMode === 'staff'}
-                  onClick={() => {
-                    setLoginMode('staff');
-                    setErrorMsg(null);
-                  }}
-                  className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 ${
-                    loginMode === 'staff'
-                      ? 'bg-[#D4A853] text-[#081428]'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                  <span>Karyawan</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={loginMode === 'admin'}
-                  onClick={() => {
-                    setLoginMode('admin');
-                    setErrorMsg(null);
-                  }}
-                  className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 ${
-                    loginMode === 'admin'
-                      ? 'bg-[#D4A853] text-[#081428]'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span>Admin (Google)</span>
-                </button>
-              </div>
-
-              {loginMode === 'staff' ? (
-                <form onSubmit={handleStaffLogin} className="space-y-3">
+                <form onSubmit={handleChangePassword} className="space-y-3">
                   <div className="space-y-1.5">
                     <label
-                      htmlFor="staff-login-username"
+                      htmlFor="self-current-password"
                       className="block text-xs font-semibold text-slate-300"
                     >
-                      Username Karyawan
-                    </label>
-                    <input
-                      id="staff-login-username"
-                      type="text"
-                      autoComplete="username"
-                      required
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="contoh: lia.finance"
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="staff-login-password"
-                      className="block text-xs font-semibold text-slate-300"
-                    >
-                      Kata Sandi
+                      Kata Sandi Saat Ini
                     </label>
                     <div className="relative">
                       <input
-                        id="staff-login-password"
-                        type={showPassword ? 'text' : 'password'}
+                        id="self-current-password"
+                        type={showCurrentPw ? 'text' : 'password'}
                         autoComplete="current-password"
                         required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Masukkan kata sandi"
-                        className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                        value={currentPw}
+                        onChange={(e) => setCurrentPw(e.target.value)}
+                        placeholder="Masukkan kata sandi saat ini"
+                        className="w-full min-h-[42px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
                       />
                       <button
                         type="button"
-                        onClick={() => setShowPassword((v) => !v)}
+                        onClick={() => setShowCurrentPw((v) => !v)}
                         aria-label={
-                          showPassword
-                            ? 'Sembunyikan kata sandi'
-                            : 'Tampilkan kata sandi'
+                          showCurrentPw
+                            ? 'Sembunyikan kata sandi saat ini'
+                            : 'Tampilkan kata sandi saat ini'
                         }
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
                       >
-                        {showPassword ? (
+                        {showCurrentPw ? (
                           <EyeOff className="w-4 h-4" />
                         ) : (
                           <Eye className="w-4 h-4" />
@@ -954,63 +789,261 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     </div>
                   </div>
 
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="self-new-password"
+                      className="block text-xs font-semibold text-slate-300"
+                    >
+                      Kata Sandi Baru (min. 4 karakter)
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="self-new-password"
+                        type={showNewPw ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        required
+                        minLength={4}
+                        value={newPw}
+                        onChange={(e) => setNewPw(e.target.value)}
+                        placeholder="Masukkan kata sandi baru"
+                        className="w-full min-h-[42px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPw((v) => !v)}
+                        aria-label={
+                          showNewPw
+                            ? 'Sembunyikan kata sandi baru'
+                            : 'Tampilkan kata sandi baru'
+                        }
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
+                      >
+                        {showNewPw ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="self-confirm-password"
+                      className="block text-xs font-semibold text-slate-300"
+                    >
+                      Ulangi Kata Sandi Baru
+                    </label>
+                    <input
+                      id="self-confirm-password"
+                      type={showNewPw ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={4}
+                      value={confirmPw}
+                      onChange={(e) => setConfirmPw(e.target.value)}
+                      placeholder="Ketik ulang kata sandi baru"
+                      className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                    />
+                  </div>
+
                   <button
                     type="submit"
-                    disabled={isLoading}
-                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                    disabled={savingPassword}
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                   >
-                    {isLoading ? (
+                    {savingPassword ? (
                       <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                     ) : (
                       <KeyRound className="w-4 h-4 shrink-0" />
                     )}
                     <span>
-                      {isLoading ? 'Memverifikasi...' : 'Masuk Karyawan'}
+                      {savingPassword
+                        ? 'Memperbarui...'
+                        : 'Simpan Kata Sandi Baru'}
                     </span>
                   </button>
                 </form>
-              ) : (
-                <div className="space-y-3">
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    Khusus Admin / Supervisor yang terdaftar menggunakan akun
-                    Google.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleGoogleSignIn}
-                    disabled={isLoading}
-                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2.5 shadow-sm transition-colors whitespace-nowrap"
-                  >
-                    <svg
-                      className="w-4 h-4 shrink-0"
-                      viewBox="0 0 24 24"
-                      aria-hidden="true"
-                    >
-                      <path
-                        fill="#EA4335"
-                        d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.04 3.02l3.3 2.56c1.92-1.77 3.03-4.38 3.03-7.48 0-.72-.06-1.41-.19-2.08H12z"
-                      />
-                      <path
-                        fill="#4285F4"
-                        d="M12 22c2.7 0 4.97-.9 6.63-2.44l-3.3-2.56c-.91.61-2.08.97-3.33.97-2.56 0-4.73-1.73-5.51-4.05H3.08v2.64A9.99 9.99 0 0 0 12 22z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M6.49 13.92A5.98 5.98 0 0 1 6.18 12c0-.66.11-1.31.31-1.92V7.44H3.08A9.99 9.99 0 0 0 2 12c0 1.61.39 3.14 1.08 4.56l3.41-2.64z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 6.03c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.96 3.04 14.7 2 12 2 8.09 2 4.71 4.24 3.08 7.44l3.41 2.64c.78-2.32 2.95-4.05 5.51-4.05z"
-                      />
-                    </svg>
-                    <span>
-                      {isLoading
-                        ? 'Menghubungkan...'
-                        : 'Masuk dengan Google (Admin)'}
-                    </span>
-                  </button>
-                </div>
               )}
+            </div>
+          ) : needsOwnerSetup ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-[#D4A853]/45 bg-[#D4A853]/10 p-3.5 text-xs text-slate-200 leading-relaxed flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-[#E7C675] shrink-0 mt-0.5" />
+                <p>
+                  Login Google telah dinonaktifkan. Buat username dan kata sandi
+                  awal untuk mengaktifkan akun <strong className="text-white">Admin Utama</strong>.
+                </p>
+              </div>
+
+              <form onSubmit={handleOwnerActivation} className="space-y-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="owner-setup-username"
+                    className="block text-xs font-semibold text-slate-300"
+                  >
+                    Username Admin Utama
+                  </label>
+                  <input
+                    id="owner-setup-username"
+                    type="text"
+                    autoComplete="username"
+                    required
+                    value={setupUsername}
+                    onChange={(e) => setSetupUsername(e.target.value)}
+                    placeholder="contoh: admin"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="owner-setup-password"
+                    className="block text-xs font-semibold text-slate-300"
+                  >
+                    Kata Sandi Baru (min. 4 karakter)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="owner-setup-password"
+                      type={showSetupPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={4}
+                      value={setupPassword}
+                      onChange={(e) => setSetupPassword(e.target.value)}
+                      placeholder="Buat kata sandi admin"
+                      className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSetupPassword((v) => !v)}
+                      aria-label={
+                        showSetupPassword
+                          ? 'Sembunyikan kata sandi'
+                          : 'Tampilkan kata sandi'
+                      }
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
+                    >
+                      {showSetupPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="owner-setup-confirm"
+                    className="block text-xs font-semibold text-slate-300"
+                  >
+                    Ulangi Kata Sandi
+                  </label>
+                  <input
+                    id="owner-setup-confirm"
+                    type={showSetupPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    minLength={4}
+                    value={setupConfirmPassword}
+                    onChange={(e) => setSetupConfirmPassword(e.target.value)}
+                    placeholder="Ketik ulang kata sandi"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  {isLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {isLoading
+                      ? 'Mengaktifkan...'
+                      : 'Aktifkan & Masuk sebagai Admin'}
+                  </span>
+                </button>
+              </form>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <form onSubmit={handleStaffLogin} className="space-y-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="staff-login-username"
+                    className="block text-xs font-semibold text-slate-300"
+                  >
+                    Username
+                  </label>
+                  <input
+                    id="staff-login-username"
+                    type="text"
+                    autoComplete="username"
+                    required
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="contoh: admin atau lia.finance"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="staff-login-password"
+                    className="block text-xs font-semibold text-slate-300"
+                  >
+                    Kata Sandi
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="staff-login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Masukkan kata sandi"
+                      className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={
+                        showPassword
+                          ? 'Sembunyikan kata sandi'
+                          : 'Tampilkan kata sandi'
+                      }
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  {isLoading ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <KeyRound className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{isLoading ? 'Memverifikasi...' : 'Masuk'}</span>
+                </button>
+              </form>
 
               {onOpenRequestAccess && (
                 <div className="pt-2 border-t border-[#1E3A63] flex items-center justify-between gap-2 text-xs">

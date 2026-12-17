@@ -347,10 +347,9 @@ function saveDatabase(db: UsersDatabase): void {
 
 function isOwnerRecord(user: Partial<UserAccessRecord>): boolean {
   return Boolean(
-    user.isOwner ||
-      user.id === 'usr-owner-aston-it' ||
-      normalizeEmail(user.email || '') === OWNER_ADMIN_EMAIL ||
-      normalizeEmail(user.contactEmail || '') === OWNER_ADMIN_EMAIL
+    user.id === 'usr-owner-aston-it' ||
+      Boolean(user.isOwner) ||
+      normalizeEmail(user.email || '') === OWNER_ADMIN_EMAIL
   );
 }
 
@@ -444,7 +443,10 @@ function ensureOwnerInvariant(db: UsersDatabase): UsersDatabase {
     changed = true;
   }
 
-  let ownerIdx = db.users.findIndex((u) => isOwnerRecord(u));
+  let ownerIdx = db.users.findIndex((u) => u.id === 'usr-owner-aston-it');
+  if (ownerIdx === -1) {
+    ownerIdx = db.users.findIndex((u) => isOwnerRecord(u));
+  }
   if (ownerIdx === -1) {
     db.users.unshift({
       id: 'usr-owner-aston-it',
@@ -632,22 +634,15 @@ export const usersStore = {
 
   needsOwnerPasswordSetup(): boolean {
     const db = loadDatabase();
-    const owner = db.users.find((u) => isOwnerRecord(u));
+    const owner =
+      db.users.find((u) => u.id === 'usr-owner-aston-it') ||
+      db.users.find((u) => isOwnerRecord(u));
     return Boolean(!owner || !owner.passwordHash || !owner.passwordSalt);
   },
 
-  getOwnerSetupCandidate(): {
-    username: string;
-    displayName: string;
-    contactEmail?: string;
-  } {
+  isUnseededDatabase(): boolean {
     const db = loadDatabase();
-    const owner = db.users.find((u) => isOwnerRecord(u));
-    return {
-      username: owner?.username || DEFAULT_OWNER_USERNAME,
-      displayName: owner?.displayName || 'Aston Inn Mataram IT',
-      contactEmail: owner?.contactEmail,
-    };
+    return !db.users.some((u) => Boolean(u.passwordHash && u.passwordSalt));
   },
 
   async applyEnvDefaultAdminPasswordIfNeeded(
@@ -657,7 +652,10 @@ export const usersStore = {
     const cleanPassword = (envPassword || '').trim();
     if (cleanPassword.length < 4) return;
     const db = loadDatabase();
-    const idx = db.users.findIndex((u) => isOwnerRecord(u));
+    let idx = db.users.findIndex((u) => u.id === 'usr-owner-aston-it');
+    if (idx === -1) {
+      idx = db.users.findIndex((u) => isOwnerRecord(u));
+    }
     if (idx === -1) return;
     const owner = db.users[idx];
     if (owner.passwordHash && owner.passwordSalt) return;
@@ -682,59 +680,6 @@ export const usersStore = {
       updatedAt: new Date().toISOString(),
     };
     saveDatabase(db);
-  },
-
-  async setupOwnerCredentials(
-    usernameInput: string,
-    passwordInput: string
-  ): Promise<PublicUserAccessRecord> {
-    const db = loadDatabase();
-    const idx = db.users.findIndex((u) => isOwnerRecord(u));
-    if (idx === -1) {
-      throw new Error('Akun Admin Utama tidak ditemukan.');
-    }
-    const owner = db.users[idx];
-    if (owner.passwordHash && owner.passwordSalt) {
-      throw new Error(
-        'Akun Admin Utama sudah aktif dan memiliki kata sandi. Silakan login seperti biasa.'
-      );
-    }
-
-    const cleanUsername = normalizeUsername(usernameInput || owner.username || DEFAULT_OWNER_USERNAME);
-    if (!isValidUsernameFormat(cleanUsername)) {
-      throw new Error(
-        'Username harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
-      );
-    }
-    const conflict = db.users.some(
-      (u, i) => i !== idx && normalizeUsername(u.username || '') === cleanUsername
-    );
-    if (conflict) {
-      throw new Error(`Username "${cleanUsername}" sudah digunakan pengguna lain.`);
-    }
-
-    const cleanPassword = (passwordInput || '').trim();
-    if (cleanPassword.length < 4 || cleanPassword.length > 128) {
-      throw new Error('Kata sandi Admin Utama minimal 4 karakter (maksimal 128 karakter).');
-    }
-
-    const hashed = await hashPasswordPbkdf2(cleanPassword);
-    const now = new Date().toISOString();
-    const updated: UserAccessRecord = {
-      ...owner,
-      authType: 'staff',
-      username: cleanUsername,
-      email: `${cleanUsername}@staff.astonmataram.local`,
-      passwordHash: hashed.hashHex,
-      passwordSalt: hashed.saltHex,
-      isOwner: true,
-      isActive: true,
-      lastLoginAt: now,
-      updatedAt: now,
-    };
-    db.users[idx] = updated;
-    saveDatabase(db);
-    return toPublicUserRecord(updated);
   },
 
   findUserById(id: string): UserAccessRecord | null {
@@ -1724,8 +1669,14 @@ export const usersStore = {
     }
 
     const payload = {
-      users: db.users.map(toPublicUserRecord),
-      accessRequests: db.accessRequests.map(toPublicAccessRequest),
+      users: db.users.map((u) => ({
+        ...u,
+        authType: 'staff',
+      })),
+      accessRequests: db.accessRequests.map((r) => ({
+        ...r,
+        authType: 'staff',
+      })),
       ...(salesCalls !== undefined
         ? { salesCalls, salesPhotosById }
         : {}),
@@ -1875,7 +1826,8 @@ export const usersStore = {
   },
 
   async pullFromGoogleSheets(
-    signageProvider: DashboardSyncSnapshotProvider
+    signageProvider: DashboardSyncSnapshotProvider,
+    timeoutMs = 25000
   ): Promise<{
     spreadsheetName: string;
     restoredCounts: Record<string, number>;
@@ -1892,7 +1844,7 @@ export const usersStore = {
       scriptUrl: cfg.scriptUrl,
       scriptSecret: cfg.scriptSecret,
       action: 'fetch_all',
-      timeoutMs: 25000,
+      timeoutMs,
     });
     const remote = (result.payload || {}) as Record<string, unknown>;
     const db = loadDatabase();
@@ -1932,6 +1884,33 @@ export const usersStore = {
             : raw.email && !normalizeEmail(raw.email).endsWith('@staff.astonmataram.local')
               ? normalizeEmail(raw.email)
               : localMatch?.contactEmail;
+        let incomingHash =
+          typeof raw.passwordHash === 'string' && raw.passwordHash
+            ? raw.passwordHash
+            : undefined;
+        let incomingSalt =
+          typeof raw.passwordSalt === 'string' && raw.passwordSalt
+            ? raw.passwordSalt
+            : undefined;
+        if (!incomingHash || !incomingSalt) {
+          const sheetPwdRaw =
+            typeof (raw as { sheetPassword?: unknown }).sheetPassword === 'string'
+              ? (raw as { sheetPassword: string }).sheetPassword.trim()
+              : typeof (raw as { password?: unknown }).password === 'string'
+                ? (raw as { password: string }).password.trim()
+                : '';
+          if (sheetPwdRaw.length >= 4) {
+            const hashed = await hashPasswordPbkdf2(sheetPwdRaw);
+            incomingHash = hashed.hashHex;
+            incomingSalt = hashed.saltHex;
+          }
+        }
+        const preferIncomingAuth =
+          Boolean(incomingHash && incomingSalt) &&
+          (!localMatch?.passwordHash ||
+            !localMatch?.passwordSalt ||
+            String(raw.updatedAt || '') >= String(localMatch.updatedAt || ''));
+
         nextUsers.push({
           id:
             typeof raw.id === 'string' && raw.id
@@ -1945,8 +1924,12 @@ export const usersStore = {
             : localMatch?.username
               ? { username: localMatch.username }
               : {}),
-          passwordHash: localMatch?.passwordHash,
-          passwordSalt: localMatch?.passwordSalt,
+          passwordHash: preferIncomingAuth
+            ? incomingHash
+            : localMatch?.passwordHash || incomingHash,
+          passwordSalt: preferIncomingAuth
+            ? incomingSalt
+            : localMatch?.passwordSalt || incomingSalt,
           displayName:
             typeof raw.displayName === 'string' && raw.displayName.trim()
               ? raw.displayName.trim().slice(0, 100)
@@ -2013,8 +1996,14 @@ export const usersStore = {
           ...(raw.username
             ? { username: normalizeUsername(raw.username) }
             : {}),
-          passwordHash: prevReq?.passwordHash,
-          passwordSalt: prevReq?.passwordSalt,
+          passwordHash:
+            typeof raw.passwordHash === 'string' && raw.passwordHash
+              ? raw.passwordHash
+              : prevReq?.passwordHash,
+          passwordSalt:
+            typeof raw.passwordSalt === 'string' && raw.passwordSalt
+              ? raw.passwordSalt
+              : prevReq?.passwordSalt,
           displayName: String(raw.displayName).slice(0, 100),
           department: sanitizeDepartment(raw.department) || 'Front Office',
           whatsappNumber: normalizeWhatsAppNumber(raw.whatsappNumber),

@@ -1044,6 +1044,20 @@ const requireRemoteAdmin: express.RequestHandler = (req, res, next) => {
 };
 
 async function startServer() {
+  const dashboardBootSyncProvider = {
+    getSignage: getSignageSnapshotForSync,
+    restoreSignage: restoreSignageFromSync,
+    getSalesCalls: () => salesStore.getRawState().calls,
+    restoreSalesCalls: (calls: Parameters<typeof salesStore.restoreCalls>[0]) =>
+      salesStore.restoreCalls(calls),
+  };
+  if (usersStore.isUnseededDatabase()) {
+    try {
+      await usersStore.pullFromGoogleSheets(dashboardBootSyncProvider, 8000);
+    } catch {
+      // Non-fatal if offline or Sheets unavailable at boot
+    }
+  }
   await usersStore.applyEnvDefaultAdminPasswordIfNeeded(
     process.env.ADMIN_DEFAULT_USERNAME,
     process.env.ADMIN_DEFAULT_PASSWORD
@@ -1247,7 +1261,6 @@ async function startServer() {
     const { payload } = extractSessionAuth(req);
     const user = payload ? resolveSessionUser(payload) : null;
     const needsSetup = usersStore.needsOwnerPasswordSetup();
-    const setupCandidate = needsSetup ? usersStore.getOwnerSetupCandidate() : null;
     const canSeeUsers = Boolean(
       user?.isRegistered && user?.isActive && user.permissions.includes('users')
     );
@@ -1264,7 +1277,6 @@ async function startServer() {
     res.json({
       authenticated: Boolean(user),
       ownerNeedsPasswordSetup: needsSetup,
-      ...(setupCandidate ? { ownerSuggestedUsername: setupCandidate.username } : {}),
       ...(refreshedToken ? { token: refreshedToken } : {}),
       user,
       ...(canSeeUsers
@@ -1276,50 +1288,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/setup-owner', async (req, res) => {
-    if (!passesCsrfCheck(req)) {
-      res.status(403).json({ error: 'Validasi keamanan permintaan gagal.' });
-      return;
-    }
-    if (!usersStore.needsOwnerPasswordSetup()) {
-      res.status(409).json({
-        error: 'Akun Admin Utama sudah aktif dan memiliki kata sandi. Silakan login seperti biasa.',
-      });
-      return;
-    }
-    const username =
-      typeof req.body?.username === 'string' ? req.body.username : '';
-    const password =
-      typeof req.body?.password === 'string' ? req.body.password : '';
-    try {
-      const ownerRecord = await usersStore.setupOwnerCredentials(username, password);
-      const tokenPayload: SessionTokenPayload = {
-        email: ownerRecord.email,
-        name: ownerRecord.displayName,
-        authType: 'staff',
-        username: ownerRecord.username,
-        exp: Date.now() + SESSION_TTL_MS,
-      };
-      const sessionToken = signSessionToken(tokenPayload);
-      setSessionCookie(res, sessionToken, req);
-      const user = resolveSessionUser(tokenPayload);
-      autoSyncDashboardSheets();
-      res.status(201).json({
-        ok: true,
-        authenticated: true,
-        ownerNeedsPasswordSetup: false,
-        token: sessionToken,
-        user,
-      });
-    } catch (err) {
-      res.status(400).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Gagal mengaktifkan akun Admin Utama.',
-      });
-    }
-  });
+  let lastFallbackSheetsPullAt = 0;
 
   app.post('/api/auth/staff-login', async (req, res) => {
     const username =
@@ -1332,8 +1301,39 @@ async function startServer() {
       return;
     }
 
-    const verifiedUser = await usersStore.verifyStaffCredentials(username, password);
+    let verifiedUser = await usersStore.verifyStaffCredentials(username, password);
     if (!verifiedUser) {
+      const candidateUser = usersStore.findUserByUsername(username);
+      const candidateNeedsSync =
+        usersStore.isUnseededDatabase() ||
+        !candidateUser ||
+        !candidateUser.passwordHash ||
+        !candidateUser.passwordSalt;
+      if (candidateNeedsSync) {
+        const nowMs = Date.now();
+        if (nowMs - lastFallbackSheetsPullAt >= 15_000) {
+          lastFallbackSheetsPullAt = nowMs;
+          try {
+            await usersStore.pullFromGoogleSheets(dashboardSignageSyncProvider, 8000);
+          } catch {
+            // Ignore network errors during fallback pull
+          }
+        }
+        await usersStore.applyEnvDefaultAdminPasswordIfNeeded(
+          process.env.ADMIN_DEFAULT_USERNAME,
+          process.env.ADMIN_DEFAULT_PASSWORD
+        );
+        verifiedUser = await usersStore.verifyStaffCredentials(username, password);
+      }
+    }
+    if (!verifiedUser) {
+      if (usersStore.needsOwnerPasswordSetup()) {
+        res.status(401).json({
+          error:
+            'Kata sandi admin belum tersedia di server ini maupun di Google Sheet. Isi ADMIN_DEFAULT_PASSWORD di Secrets/.env atau sinkronkan data user ber-password ke Google Sheet.',
+        });
+        return;
+      }
       res.status(401).json({ error: 'Username atau password salah.' });
       return;
     }

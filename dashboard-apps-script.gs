@@ -216,23 +216,84 @@ function replaceActiveAndUpsert(ss, sheetName, items, mapper) {
 function readRawJsonRows(ss, sheetName) {
   const sheet = ss.getSheetByName(sheetName);
   if (!sheet || sheet.getLastRow() <= 1) return [];
-  const cols = SHEET_SCHEMAS[sheetName].length;
-  const values = sheet.getRange(2, cols, sheet.getLastRow() - 1, 1).getValues();
+  const lastRow = sheet.getLastRow();
+  const lastCol = Math.max(sheet.getLastColumn(), SHEET_SCHEMAS[sheetName].length);
+  const headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const headers = [];
+  for (let h = 0; h < headerRow.length; h++) {
+    headers.push(String(headerRow[h] || '').trim());
+  }
+  let rawJsonCol = headers.indexOf('_rawJson');
+  if (rawJsonCol === -1) {
+    rawJsonCol = SHEET_SCHEMAS[sheetName].length - 1;
+  }
+  let passwordCol = -1;
+  for (let h = 0; h < headers.length; h++) {
+    const lower = headers[h].toLowerCase();
+    if (lower === 'password' || lower === 'katasandi' || lower === 'kata sandi') {
+      passwordCol = h;
+      break;
+    }
+  }
+  const usernameCol = headers.indexOf('username');
+  const displayNameCol = headers.indexOf('displayName');
+  const departmentCol = headers.indexOf('department');
+  const whatsappCol = headers.indexOf('whatsappNumber');
+  const isActiveCol = headers.indexOf('isActive');
+
+  const rows = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
   const out = [];
-  for (let i = 0; i < values.length; i++) {
-    const raw = values[i][0];
-    if (!raw) continue;
-    try {
-      out.push(JSON.parse(String(raw)));
-    } catch (e) {}
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    let obj = null;
+    const raw = rawJsonCol >= 0 ? row[rawJsonCol] : '';
+    if (raw) {
+      try {
+        obj = JSON.parse(String(raw));
+      } catch (e) {}
+    }
+    if (!obj && sheetName === 'Users') {
+      const uname = usernameCol >= 0 ? String(row[usernameCol] || '').trim() : '';
+      if (uname) {
+        obj = { username: uname, authType: 'staff', isActive: true, permissions: [] };
+      }
+    }
+    if (!obj) continue;
+    if (sheetName === 'Users') {
+      if (usernameCol >= 0 && row[usernameCol]) {
+        obj.username = String(row[usernameCol]).trim();
+      }
+      if (displayNameCol >= 0 && row[displayNameCol]) {
+        obj.displayName = String(row[displayNameCol]).trim();
+      }
+      if (departmentCol >= 0 && row[departmentCol]) {
+        obj.department = String(row[departmentCol]).trim();
+      }
+      if (whatsappCol >= 0 && row[whatsappCol]) {
+        obj.whatsappNumber = String(row[whatsappCol]).trim();
+      }
+      if (isActiveCol >= 0 && row[isActiveCol] !== '' && row[isActiveCol] !== null && row[isActiveCol] !== undefined) {
+        const activeText = String(row[isActiveCol]).trim().toUpperCase();
+        if (activeText === 'AKTIF' || activeText === 'TRUE' || activeText === 'YA') {
+          obj.isActive = true;
+        } else if (activeText === 'NONAKTIF' || activeText === 'FALSE' || activeText === 'TIDAK') {
+          obj.isActive = false;
+        }
+      }
+      if (passwordCol >= 0 && row[passwordCol] !== '' && row[passwordCol] !== null && row[passwordCol] !== undefined) {
+        const sheetPwd = String(row[passwordCol]).trim();
+        if (sheetPwd) {
+          obj.sheetPassword = sheetPwd;
+        }
+      }
+    }
+    out.push(obj);
   }
   return out;
 }
 
 function mapUserRow(item) {
   const safeCopy = Object.assign({}, item);
-  delete safeCopy.passwordHash;
-  delete safeCopy.passwordSalt;
   return [
     safeCopy.id || '',
     safeCopy.authType || (safeCopy.username ? 'staff' : 'google'),
@@ -254,8 +315,6 @@ function mapUserRow(item) {
 
 function mapAccessRequestRow(item) {
   const safeCopy = Object.assign({}, item);
-  delete safeCopy.passwordHash;
-  delete safeCopy.passwordSalt;
   return [
     safeCopy.id || '',
     safeCopy.status || 'pending',

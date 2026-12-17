@@ -62,7 +62,7 @@ precacheAndRoute((self as unknown as SwScope).__WB_MANIFEST || []);
 if (import.meta.env.PROD) {
   const navHandler = createHandlerBoundToURL('/index.html');
   const navRoute = new NavigationRoute(navHandler, {
-    denylist: [/^\/api\//, /^\/uploads\//, /^\/downloads\//],
+    denylist: [/^\/api\//, /^\/uploads\//, /^\/downloads?\//i, /\.(?:apk|zip)$/i],
   });
   registerRoute(navRoute);
 }

@@ -25,7 +25,6 @@ import {
   fetchAuthSession,
   loginWithStaffCredentials,
   logoutAuthSession,
-  setupOwnerCredentials,
   updateMyProfile,
   type SessionStatusResponse,
 } from '../services/authClient';
@@ -112,12 +111,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // First-time Admin Utama activation state
-  const [setupUsername, setSetupUsername] = useState('admin');
-  const [setupPassword, setSetupPassword] = useState('');
-  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
-  const [showSetupPassword, setShowSetupPassword] = useState(false);
-
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -150,9 +143,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       setIsLoading(false);
       setPassword('');
       setShowPassword(false);
-      setSetupPassword('');
-      setSetupConfirmPassword('');
-      setShowSetupPassword(false);
       setAccountTab('overview');
       setCurrentPw('');
       setNewPw('');
@@ -160,10 +150,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       setShowCurrentPw(false);
       setShowNewPw(false);
       return;
-    }
-
-    if (session?.ownerSuggestedUsername) {
-      setSetupUsername(session.ownerSuggestedUsername);
     }
 
     if (user) {
@@ -184,7 +170,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose, session?.ownerSuggestedUsername, user]);
+  }, [open, onClose, user]);
 
   useEffect(() => {
     if (!open || !user?.isRegistered) return;
@@ -231,45 +217,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   };
 
-  const handleOwnerActivation = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    const cleanUsername = setupUsername.trim().toLowerCase();
-    if (!/^[a-z0-9._-]{3,40}$/.test(cleanUsername)) {
-      setErrorMsg(
-        'Username minimal 3 karakter (huruf, angka, titik, garis bawah, atau hubung).'
-      );
-      return;
-    }
-    if (setupPassword.length < 4) {
-      setErrorMsg('Kata sandi minimal 4 karakter.');
-      return;
-    }
-    if (setupPassword !== setupConfirmPassword) {
-      setErrorMsg('Konfirmasi kata sandi tidak cocok.');
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const updated = await setupOwnerCredentials(cleanUsername, setupPassword);
-      onSessionChange(updated);
-      setSetupPassword('');
-      setSetupConfirmPassword('');
-      onLoginSuccess?.(updated);
-      onClose();
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Gagal mengaktifkan akun Admin Utama.'
-      );
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const handleLogout = async () => {
     setIsLoading(true);
     setErrorMsg(null);
@@ -283,7 +230,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       onSessionChange({
         authenticated: false,
         ownerNeedsPasswordSetup: Boolean(session?.ownerNeedsPasswordSetup),
-        ownerSuggestedUsername: session?.ownerSuggestedUsername,
         user: null,
       });
       onClose();
@@ -386,9 +332,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     ? user.isOwner
       ? `Admin Utama · ${displayHandle}`
       : `Karyawan · ${displayHandle}`
-    : needsOwnerSetup
-      ? 'Atur username dan kata sandi awal untuk akun Admin Utama.'
-      : 'Masuk menggunakan username dan kata sandi Anda.';
+    : 'Masuk menggunakan username dan kata sandi Anda.';
 
   const deptOptions = Array.from(
     new Set([
@@ -418,11 +362,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               id="aston-login-modal-title"
               className="font-display text-base sm:text-lg font-bold text-white leading-snug"
             >
-              {user
-                ? 'Akun Pengguna'
-                : needsOwnerSetup
-                  ? 'Aktivasi Akun Admin Utama'
-                  : 'Login Aston Inn Mataram - Dashboard'}
+              {user ? 'Akun Pengguna' : 'Login Aston Inn Mataram - Dashboard'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-300 leading-snug truncate">
               {identitySubtitle}
@@ -866,114 +806,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 </form>
               )}
             </div>
-          ) : needsOwnerSetup ? (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-[#D4A853]/45 bg-[#D4A853]/10 p-3.5 text-xs text-slate-200 leading-relaxed flex items-start gap-2.5">
-                <ShieldCheck className="w-4 h-4 text-[#E7C675] shrink-0 mt-0.5" />
-                <p>
-                  Login Google telah dinonaktifkan. Buat username dan kata sandi
-                  awal untuk mengaktifkan akun <strong className="text-white">Admin Utama</strong>.
-                </p>
-              </div>
-
-              <form onSubmit={handleOwnerActivation} className="space-y-3">
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="owner-setup-username"
-                    className="block text-xs font-semibold text-slate-300"
-                  >
-                    Username Admin Utama
-                  </label>
-                  <input
-                    id="owner-setup-username"
-                    type="text"
-                    autoComplete="username"
-                    required
-                    value={setupUsername}
-                    onChange={(e) => setSetupUsername(e.target.value)}
-                    placeholder="contoh: admin"
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="owner-setup-password"
-                    className="block text-xs font-semibold text-slate-300"
-                  >
-                    Kata Sandi Baru (min. 4 karakter)
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="owner-setup-password"
-                      type={showSetupPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      required
-                      minLength={4}
-                      value={setupPassword}
-                      onChange={(e) => setSetupPassword(e.target.value)}
-                      placeholder="Buat kata sandi admin"
-                      className="w-full min-h-[44px] pl-3.5 pr-11 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSetupPassword((v) => !v)}
-                      aria-label={
-                        showSetupPassword
-                          ? 'Sembunyikan kata sandi'
-                          : 'Tampilkan kata sandi'
-                      }
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
-                    >
-                      {showSetupPassword ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="owner-setup-confirm"
-                    className="block text-xs font-semibold text-slate-300"
-                  >
-                    Ulangi Kata Sandi
-                  </label>
-                  <input
-                    id="owner-setup-confirm"
-                    type={showSetupPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    minLength={4}
-                    value={setupConfirmPassword}
-                    onChange={(e) => setSetupConfirmPassword(e.target.value)}
-                    placeholder="Ketik ulang kata sandi"
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-                >
-                  {isLoading ? (
-                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  ) : (
-                    <ShieldCheck className="w-4 h-4 shrink-0" />
-                  )}
-                  <span>
-                    {isLoading
-                      ? 'Mengaktifkan...'
-                      : 'Aktifkan & Masuk sebagai Admin'}
-                  </span>
-                </button>
-              </form>
-            </div>
           ) : (
             <div className="space-y-4">
+              {needsOwnerSetup && !errorMsg && (
+                <div className="rounded-xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs text-amber-100 leading-relaxed flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-[#E7C675] shrink-0 mt-0.5" />
+                  <p>
+                    Kata sandi Admin belum tersimpan di server ini/Google Sheet. Isi secret{' '}
+                    <code className="font-mono text-white">ADMIN_DEFAULT_PASSWORD</code>{' '}
+                    atau sinkronkan data user ber-password dari Google Sheet.
+                  </p>
+                </div>
+              )}
               <form onSubmit={handleStaffLogin} className="space-y-3">
                 <div className="space-y-1.5">
                   <label

@@ -1082,11 +1082,20 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
                 {autoTelemetry.edgeColo ? ` · POP ${autoTelemetry.edgeColo}` : ''}
                 {autoTelemetry.edgeCity ? ` (${autoTelemetry.edgeCity})` : ''}
               </p>
-              <p className="text-[11px] font-sans text-amber-200/90 pt-1.5 border-t border-[#1E3A63]/80 leading-relaxed">
-                {isId
-                  ? 'Browser Chrome memblokir akses langsung ke chip Wi-Fi HP sehingga angka di atas adalah estimasi dari ping server. Buka lewat APK Android Aston Mataram (folder android-wifi-app / GitHub Actions) untuk membaca RSSI dBm asli, SSID, dan Channel langsung dari HP.'
-                  : 'Web browsers block direct Wi-Fi chip access, so values above are server-latency estimates. Open inside the Aston Android APK (android-wifi-app) to read native hardware dBm, SSID, and Channel.'}
-              </p>
+              <div className="text-[11px] font-sans text-amber-200/90 pt-2 border-t border-[#1E3A63]/80 leading-relaxed space-y-2">
+                <p>
+                  {isId
+                    ? 'Browser Chrome memblokir akses langsung ke chip Wi-Fi HP sehingga angka di atas adalah estimasi dari ping server. Buka lewat APK Android Aston Mataram untuk membaca RSSI dBm asli, SSID, dan Channel langsung dari HP.'
+                    : 'Web browsers block direct Wi-Fi chip access, so values above are server-latency estimates. Open inside the Aston Android APK to read native hardware dBm, SSID, and Channel.'}
+                </p>
+                <a
+                  href="/Download/Aston%20Inn%20Mataram%20-%20Dashboard.apk"
+                  download="Aston Inn Mataram - Dashboard.apk"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold whitespace-nowrap transition-colors"
+                >
+                  <span>{isId ? 'Download APK Android' : 'Download Android APK'}</span>
+                </a>
+              </div>
             </div>
           )}
 

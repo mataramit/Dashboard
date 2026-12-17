@@ -46,7 +46,6 @@ export interface AuthUserSession {
 export interface SessionStatusResponse {
   authenticated: boolean;
   ownerNeedsPasswordSetup?: boolean;
-  ownerSuggestedUsername?: string;
   pendingAccessRequestsCount?: number;
   token?: string;
   user: AuthUserSession | null;
@@ -196,38 +195,6 @@ export async function fetchAuthSession(): Promise<SessionStatusResponse> {
   return {
     authenticated: Boolean(data.authenticated),
     ownerNeedsPasswordSetup: Boolean(data.ownerNeedsPasswordSetup),
-    ownerSuggestedUsername:
-      typeof data.ownerSuggestedUsername === 'string'
-        ? data.ownerSuggestedUsername
-        : undefined,
-    pendingAccessRequestsCount:
-      typeof data.pendingAccessRequestsCount === 'number'
-        ? data.pendingAccessRequestsCount
-        : 0,
-    token: typeof data.token === 'string' ? data.token : undefined,
-    user: data.user ?? null,
-  };
-}
-
-export async function setupOwnerCredentials(
-  username: string,
-  password: string
-): Promise<SessionStatusResponse> {
-  const res = await authFetch('/api/auth/setup-owner', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: username.trim(), password }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Gagal mengaktifkan akun Admin Utama.');
-  }
-  if (typeof data.token === 'string' && data.token) {
-    setInMemoryAuthToken(data.token);
-  }
-  return {
-    authenticated: Boolean(data.authenticated),
-    ownerNeedsPasswordSetup: false,
     pendingAccessRequestsCount:
       typeof data.pendingAccessRequestsCount === 'number'
         ? data.pendingAccessRequestsCount

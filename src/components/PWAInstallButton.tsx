@@ -5,6 +5,17 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { appTranslations, type AppTranslation } from '../i18n/appTranslations';
 
+export const ANDROID_APK_DOWNLOAD_URL =
+  '/Download/Aston%20Inn%20Mataram%20-%20Dashboard.apk';
+export const ANDROID_APK_FILENAME = 'Aston Inn Mataram - Dashboard.apk';
+
+function isRunningInsideNativeApk(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    (window as unknown as { AstonWifiBridge?: unknown }).AstonWifiBridge
+  );
+}
+
 interface PWAInstallButtonProps {
   labels?: AppTranslation['pwa'];
 }
@@ -15,23 +26,15 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
-  if (isInstalled) {
+  if (isInstalled || isRunningInsideNativeApk()) {
     return null;
   }
 
-  if (isInstallable) {
-    return (
-      <button
-        type="button"
-        onClick={install}
-        aria-label={labels.installApp}
-        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4A853] px-1.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-[#081428] hover:bg-[#E2BA6A] transition-colors whitespace-nowrap shrink-0 min-h-[34px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px]"
-      >
-        <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-        <span className="hidden sm:inline">{labels.installApp}</span>
-      </button>
-    );
-  }
+  const triggerLabel = isInstallable
+    ? labels.installApp
+    : isIOS
+      ? labels.installIphone
+      : labels.installPhone;
 
   const modalMarkup =
     showGuide && typeof document !== 'undefined'
@@ -71,6 +74,52 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 text-sm text-slate-200">
+                {!isIOS && (
+                  <div className="rounded-xl bg-[#132B52] border border-[#D4A853]/50 p-4 space-y-3">
+                    <div className="space-y-1">
+                      <p className="font-semibold text-[#E7C675] text-xs sm:text-sm">
+                        Aplikasi Android (.APK) — Rekomendasi
+                      </p>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        Unduh aplikasi Android resmi Aston Mataram (mendukung
+                        scanner sinyal Wi-Fi HP &amp; navigasi tombol Back).
+                      </p>
+                    </div>
+                    <a
+                      href={ANDROID_APK_DOWNLOAD_URL}
+                      download={ANDROID_APK_FILENAME}
+                      onClick={() => setShowGuide(false)}
+                      className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                    >
+                      <Download className="w-4 h-4 shrink-0" />
+                      <span>Download APK Android</span>
+                    </a>
+                    <p className="text-[11px] text-slate-400 leading-snug">
+                      Setelah selesai unduh, buka file <strong className="text-slate-200">.apk</strong> lalu izinkan pemasangan dari sumber ini bila diminta.
+                    </p>
+                  </div>
+                )}
+
+                {isInstallable && (
+                  <div className="rounded-xl bg-[#132B52] border border-[#254578] p-4 space-y-2.5">
+                    <p className="font-semibold text-white text-xs sm:text-sm">
+                      Pintasan Web Cepat (PWA)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void install().then((ok) => {
+                          if (ok) setShowGuide(false);
+                        });
+                      }}
+                      className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-[#254578] bg-[#0B1B36] hover:bg-[#193768] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                    >
+                      <Smartphone className="w-4 h-4 text-[#E7C675] shrink-0" />
+                      <span>{labels.installApp}</span>
+                    </button>
+                  </div>
+                )}
+
                 <div className="rounded-xl bg-[#132B52] border border-[#254578] p-4">
                   <p className="font-semibold text-[#E7C675] text-xs sm:text-sm">
                     {labels.appleTitle}
@@ -100,40 +149,42 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   </ol>
                 </div>
 
-                <div className="rounded-xl bg-[#132B52] border border-[#254578] p-4">
-                  <p className="font-semibold text-[#E7C675] text-xs sm:text-sm">
-                    {labels.androidTitle}
-                  </p>
-                  <ol className="mt-2 space-y-1.5 list-decimal list-inside text-xs sm:text-sm text-slate-300">
-                    <li>
-                      {labels.androidStep1Start} {labels.androidStep1End}
-                    </li>
-                    <li>
-                      {labels.androidStep2Start}{' '}
-                      <strong className="text-white">
-                        {labels.androidStep2Strong1}
-                      </strong>{' '}
-                      {labels.androidStep2Mid}{' '}
-                      <strong className="text-white">
-                        {labels.androidStep2Strong2}
-                      </strong>
-                    </li>
-                    <li>
-                      {labels.androidStep3Start}{' '}
-                      <strong className="text-white">
-                        {labels.androidStep3Strong}
-                      </strong>
-                      .
-                    </li>
-                  </ol>
-                </div>
+                {!isInstallable && (
+                  <div className="rounded-xl bg-[#132B52] border border-[#254578] p-4">
+                    <p className="font-semibold text-[#E7C675] text-xs sm:text-sm">
+                      {labels.androidTitle}
+                    </p>
+                    <ol className="mt-2 space-y-1.5 list-decimal list-inside text-xs sm:text-sm text-slate-300">
+                      <li>
+                        {labels.androidStep1Start} {labels.androidStep1End}
+                      </li>
+                      <li>
+                        {labels.androidStep2Start}{' '}
+                        <strong className="text-white">
+                          {labels.androidStep2Strong1}
+                        </strong>{' '}
+                        {labels.androidStep2Mid}{' '}
+                        <strong className="text-white">
+                          {labels.androidStep2Strong2}
+                        </strong>
+                      </li>
+                      <li>
+                        {labels.androidStep3Start}{' '}
+                        <strong className="text-white">
+                          {labels.androidStep3Strong}
+                        </strong>
+                        .
+                      </li>
+                    </ol>
+                  </div>
+                )}
               </div>
 
               <div className="px-4 sm:px-6 pb-4 sm:pb-5 pt-3 border-t border-[#1E3A63] shrink-0 bg-[#0B1B36]">
                 <button
                   type="button"
                   onClick={() => setShowGuide(false)}
-                  className="w-full min-h-[44px] rounded-xl bg-[#D4A853] py-2.5 text-sm font-bold text-[#081428] hover:bg-[#E2BA6A] transition-colors"
+                  className="w-full min-h-[44px] rounded-xl border border-[#254578] bg-[#132B52] py-2.5 text-sm font-semibold text-white hover:bg-[#193768] transition-colors"
                 >
                   {labels.understood}
                 </button>
@@ -149,13 +200,19 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={() => setShowGuide(true)}
-        aria-label={isIOS ? labels.installIphone : labels.installPhone}
-        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#254578] bg-[#132B52] px-1.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-medium text-slate-100 hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0 min-h-[34px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px]"
+        aria-label={triggerLabel}
+        className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-1.5 sm:px-3.5 py-1.5 sm:py-2 text-xs transition-colors whitespace-nowrap shrink-0 min-h-[34px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px] ${
+          isInstallable
+            ? 'bg-[#D4A853] font-bold text-[#081428] hover:bg-[#E2BA6A]'
+            : 'border border-[#254578] bg-[#132B52] font-medium text-slate-100 hover:bg-[#193768]'
+        }`}
       >
-        <Smartphone className="w-4 h-4 text-[#E7C675] shrink-0" aria-hidden="true" />
-        <span className="hidden sm:inline">
-          {isIOS ? labels.installIphone : labels.installPhone}
-        </span>
+        {isInstallable ? (
+          <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+        ) : (
+          <Smartphone className="w-4 h-4 text-[#E7C675] shrink-0" aria-hidden="true" />
+        )}
+        <span className="hidden sm:inline">{triggerLabel}</span>
       </button>
 
       {modalMarkup}

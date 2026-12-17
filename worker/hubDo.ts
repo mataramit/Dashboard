@@ -372,10 +372,9 @@ function deriveUniqueUsername(
 
 function isOwnerRecord(user: Partial<UserAccessRecord>): boolean {
   return Boolean(
-    user.isOwner ||
-      user.id === 'usr-owner-aston-it' ||
-      normalizeEmail(user.email || '') === OWNER_ADMIN_EMAIL ||
-      normalizeEmail(user.contactEmail || '') === OWNER_ADMIN_EMAIL
+    user.id === 'usr-owner-aston-it' ||
+      Boolean(user.isOwner) ||
+      normalizeEmail(user.email || '') === OWNER_ADMIN_EMAIL
   );
 }
 
@@ -535,6 +534,7 @@ export class AstonHubDO implements DurableObject {
     Set<WritableStreamDefaultWriter<Uint8Array>>
   >();
   private dispatchedTvAlertIds = new Set<string>();
+  private lastFallbackSheetsPullAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -592,8 +592,6 @@ export class AstonHubDO implements DurableObject {
         this.usersDb = createUsersSeed();
         await this.ctx.storage.put('usersDb', this.usersDb);
       }
-      await this.applyEnvDefaultAdminPasswordIfNeeded();
-      await this.applyEnvDefaultAdminPasswordIfNeeded();
 
       const storedSignage =
         await this.ctx.storage.get<SignageDatabase>('signageDb');
@@ -738,6 +736,11 @@ export class AstonHubDO implements DurableObject {
         },
       });
 
+      if (!this.hasAnyUserPassword()) {
+        await this.tryAutoPullDashboardFromSheetsOnBoot();
+      }
+      await this.applyEnvDefaultAdminPasswordIfNeeded();
+
       this.initialized = true;
     });
   }
@@ -843,7 +846,10 @@ export class AstonHubDO implements DurableObject {
       changed = true;
     }
 
-    let ownerIdx = db.users.findIndex((u) => isOwnerRecord(u));
+    let ownerIdx = db.users.findIndex((u) => u.id === 'usr-owner-aston-it');
+    if (ownerIdx === -1) {
+      ownerIdx = db.users.findIndex((u) => isOwnerRecord(u));
+    }
     if (ownerIdx === -1) {
       db.users.unshift({
         id: 'usr-owner-aston-it',
@@ -958,28 +964,26 @@ export class AstonHubDO implements DurableObject {
     return db;
   }
 
-  private needsOwnerPasswordSetup(): boolean {
-    const owner = this.usersDb.users.find((u) => isOwnerRecord(u));
-    return Boolean(!owner || !owner.passwordHash || !owner.passwordSalt);
+  private hasAnyUserPassword(): boolean {
+    return this.usersDb.users.some((u) =>
+      Boolean(u.passwordHash && u.passwordSalt)
+    );
   }
 
-  private getOwnerSetupCandidate(): {
-    username: string;
-    displayName: string;
-    contactEmail?: string;
-  } {
-    const owner = this.usersDb.users.find((u) => isOwnerRecord(u));
-    return {
-      username: owner?.username || DEFAULT_OWNER_USERNAME,
-      displayName: owner?.displayName || 'Aston Inn Mataram IT',
-      contactEmail: owner?.contactEmail,
-    };
+  private needsOwnerPasswordSetup(): boolean {
+    const owner =
+      this.usersDb.users.find((u) => u.id === 'usr-owner-aston-it') ||
+      this.usersDb.users.find((u) => isOwnerRecord(u));
+    return Boolean(!owner || !owner.passwordHash || !owner.passwordSalt);
   }
 
   private async applyEnvDefaultAdminPasswordIfNeeded(): Promise<void> {
     const cleanPassword = (this.env.ADMIN_DEFAULT_PASSWORD || '').trim();
     if (cleanPassword.length < 4) return;
-    const idx = this.usersDb.users.findIndex((u) => isOwnerRecord(u));
+    let idx = this.usersDb.users.findIndex((u) => u.id === 'usr-owner-aston-it');
+    if (idx === -1) {
+      idx = this.usersDb.users.findIndex((u) => isOwnerRecord(u));
+    }
     if (idx === -1) return;
     const owner = this.usersDb.users[idx];
     if (owner.passwordHash && owner.passwordSalt) return;
@@ -1005,62 +1009,6 @@ export class AstonHubDO implements DurableObject {
       updatedAt: new Date().toISOString(),
     };
     await this.ctx.storage.put('usersDb', this.usersDb);
-  }
-
-  private async setupOwnerCredentials(
-    usernameInput: string,
-    passwordInput: string
-  ): Promise<PublicUserAccessRecord> {
-    const idx = this.usersDb.users.findIndex((u) => isOwnerRecord(u));
-    if (idx === -1) {
-      throw new Error('Akun Admin Utama tidak ditemukan.');
-    }
-    const owner = this.usersDb.users[idx];
-    if (owner.passwordHash && owner.passwordSalt) {
-      throw new Error(
-        'Akun Admin Utama sudah aktif dan memiliki kata sandi. Silakan login seperti biasa.'
-      );
-    }
-
-    const cleanUsername = normalizeUsername(
-      usernameInput || owner.username || DEFAULT_OWNER_USERNAME
-    );
-    if (!isValidUsernameFormat(cleanUsername)) {
-      throw new Error(
-        'Username harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
-      );
-    }
-    const conflict = this.usersDb.users.some(
-      (u, i) => i !== idx && normalizeUsername(u.username || '') === cleanUsername
-    );
-    if (conflict) {
-      throw new Error(`Username "${cleanUsername}" sudah digunakan pengguna lain.`);
-    }
-
-    const cleanPassword = (passwordInput || '').trim();
-    if (cleanPassword.length < 4 || cleanPassword.length > 128) {
-      throw new Error(
-        'Kata sandi Admin Utama minimal 4 karakter (maksimal 128 karakter).'
-      );
-    }
-
-    const hashed = await hashPasswordPbkdf2(cleanPassword);
-    const now = new Date().toISOString();
-    const updated: UserAccessRecord = {
-      ...owner,
-      authType: 'staff',
-      username: cleanUsername,
-      email: `${cleanUsername}@staff.astonmataram.local`,
-      passwordHash: hashed.hashHex,
-      passwordSalt: hashed.saltHex,
-      isOwner: true,
-      isActive: true,
-      lastLoginAt: now,
-      updatedAt: now,
-    };
-    this.usersDb.users[idx] = updated;
-    this.saveUsersDb();
-    return toPublicUserRecord(updated);
   }
 
   private listAccessRequestsSorted(): PublicAccessRequestRecord[] {
@@ -1694,8 +1642,14 @@ export class AstonHubDO implements DurableObject {
     }
 
     const payload = {
-      users: this.usersDb.users.map(toPublicUserRecord),
-      accessRequests: this.usersDb.accessRequests.map(toPublicAccessRequest),
+      users: this.usersDb.users.map((u) => ({
+        ...u,
+        authType: 'staff',
+      })),
+      accessRequests: this.usersDb.accessRequests.map((r) => ({
+        ...r,
+        authType: 'staff',
+      })),
       salesCalls,
       salesPhotosById,
       signageScreens: this.signageDb.screens,
@@ -1842,7 +1796,17 @@ export class AstonHubDO implements DurableObject {
     }
   }
 
-  private async pullDashboardFromGoogleSheets(): Promise<{
+  private async tryAutoPullDashboardFromSheetsOnBoot(): Promise<void> {
+    const cfg = this.getDashboardSheetsStoredConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return;
+    try {
+      await this.pullDashboardFromGoogleSheets(8000);
+    } catch {
+      // Non-fatal on cold boot (e.g., offline or Apps Script timeout)
+    }
+  }
+
+  private async pullDashboardFromGoogleSheets(timeoutMs = 25000): Promise<{
     spreadsheetName: string;
     restoredCounts: Record<string, number>;
     sheetsSync: SheetsSyncPublicConfig;
@@ -1858,7 +1822,7 @@ export class AstonHubDO implements DurableObject {
       scriptUrl: cfg.scriptUrl,
       scriptSecret: cfg.scriptSecret,
       action: 'fetch_all',
-      timeoutMs: 25000,
+      timeoutMs,
     });
     const remote = (result.payload || {}) as Record<string, unknown>;
     const existingById = new Map<string, UserAccessRecord>(
@@ -1898,6 +1862,33 @@ export class AstonHubDO implements DurableObject {
                 !normalizeEmail(raw.email).endsWith('@staff.astonmataram.local')
               ? normalizeEmail(raw.email)
               : localMatch?.contactEmail;
+        let incomingHash =
+          typeof raw.passwordHash === 'string' && raw.passwordHash
+            ? raw.passwordHash
+            : undefined;
+        let incomingSalt =
+          typeof raw.passwordSalt === 'string' && raw.passwordSalt
+            ? raw.passwordSalt
+            : undefined;
+        if (!incomingHash || !incomingSalt) {
+          const sheetPwdRaw =
+            typeof (raw as { sheetPassword?: unknown }).sheetPassword === 'string'
+              ? (raw as { sheetPassword: string }).sheetPassword.trim()
+              : typeof (raw as { password?: unknown }).password === 'string'
+                ? (raw as { password: string }).password.trim()
+                : '';
+          if (sheetPwdRaw.length >= 4) {
+            const hashed = await hashPasswordPbkdf2(sheetPwdRaw);
+            incomingHash = hashed.hashHex;
+            incomingSalt = hashed.saltHex;
+          }
+        }
+        const preferIncomingAuth =
+          Boolean(incomingHash && incomingSalt) &&
+          (!localMatch?.passwordHash ||
+            !localMatch?.passwordSalt ||
+            String(raw.updatedAt || '') >= String(localMatch.updatedAt || ''));
+
         nextUsers.push({
           id:
             typeof raw.id === 'string' && raw.id
@@ -1911,8 +1902,12 @@ export class AstonHubDO implements DurableObject {
             : localMatch?.username
               ? { username: localMatch.username }
               : {}),
-          passwordHash: localMatch?.passwordHash,
-          passwordSalt: localMatch?.passwordSalt,
+          passwordHash: preferIncomingAuth
+            ? incomingHash
+            : localMatch?.passwordHash || incomingHash,
+          passwordSalt: preferIncomingAuth
+            ? incomingSalt
+            : localMatch?.passwordSalt || incomingSalt,
           displayName:
             typeof raw.displayName === 'string' && raw.displayName.trim()
               ? raw.displayName.trim().slice(0, 100)
@@ -1983,8 +1978,14 @@ export class AstonHubDO implements DurableObject {
           ...(raw.username
             ? { username: normalizeUsername(raw.username) }
             : {}),
-          passwordHash: prevReq?.passwordHash,
-          passwordSalt: prevReq?.passwordSalt,
+          passwordHash:
+            typeof raw.passwordHash === 'string' && raw.passwordHash
+              ? raw.passwordHash
+              : prevReq?.passwordHash,
+          passwordSalt:
+            typeof raw.passwordSalt === 'string' && raw.passwordSalt
+              ? raw.passwordSalt
+              : prevReq?.passwordSalt,
           displayName: String(raw.displayName).slice(0, 100),
           department: sanitizeDepartment(raw.department) || 'Front Office',
           whatsappNumber: normalizeWhatsAppNumber(raw.whatsappNumber),
@@ -3556,7 +3557,6 @@ export class AstonHubDO implements DurableObject {
       const { payload } = await this.extractSessionAuth(request);
       const user = payload ? this.resolveSessionUser(payload) : null;
       const needsSetup = this.needsOwnerPasswordSetup();
-      const setupCandidate = needsSetup ? this.getOwnerSetupCandidate() : null;
       const canSeeUsers = Boolean(
         user?.isRegistered && user?.isActive && user.permissions.includes('users')
       );
@@ -3574,7 +3574,6 @@ export class AstonHubDO implements DurableObject {
         {
           authenticated: Boolean(user),
           ownerNeedsPasswordSetup: needsSetup,
-          ...(setupCandidate ? { ownerSuggestedUsername: setupCandidate.username } : {}),
           ...(refreshedToken ? { token: refreshedToken } : {}),
           user,
           ...(canSeeUsers
@@ -3599,72 +3598,6 @@ export class AstonHubDO implements DurableObject {
       );
     }
 
-    if (pathname === '/api/auth/setup-owner' && method === 'POST') {
-      if (!passesCsrfCheck(request)) {
-        return jsonResponse(
-          { error: 'Validasi keamanan permintaan gagal.' },
-          403
-        );
-      }
-      if (!this.needsOwnerPasswordSetup()) {
-        return jsonResponse(
-          {
-            error:
-              'Akun Admin Utama sudah aktif dan memiliki kata sandi. Silakan login seperti biasa.',
-          },
-          409
-        );
-      }
-      const body = (await request.json().catch(() => ({}))) as {
-        username?: string;
-        password?: string;
-      };
-      const username = typeof body.username === 'string' ? body.username : '';
-      const password = typeof body.password === 'string' ? body.password : '';
-      try {
-        const ownerRecord = await this.setupOwnerCredentials(username, password);
-        const tokenPayload: SessionTokenPayload = {
-          email: ownerRecord.email,
-          name: ownerRecord.displayName,
-          authType: 'staff',
-          username: ownerRecord.username,
-          exp: Date.now() + SESSION_TTL_MS,
-        };
-        const sessionToken = await signSessionToken(
-          tokenPayload,
-          this.getSessionSecret()
-        );
-        const user = this.resolveSessionUser(tokenPayload);
-        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
-        return jsonResponse(
-          {
-            ok: true,
-            authenticated: true,
-            ownerNeedsPasswordSetup: false,
-            token: sessionToken,
-            user,
-          },
-          201,
-          {
-            'Set-Cookie': buildSessionSetCookieHeader(
-              sessionToken,
-              isHttpsRequest(request)
-            ),
-          }
-        );
-      } catch (err) {
-        return jsonResponse(
-          {
-            error:
-              err instanceof Error
-                ? err.message
-                : 'Gagal mengaktifkan akun Admin Utama.',
-          },
-          400
-        );
-      }
-    }
-
     if (pathname === '/api/auth/staff-login' && method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as {
         username?: string;
@@ -3680,11 +3613,37 @@ export class AstonHubDO implements DurableObject {
           400
         );
       }
-      const verifiedUser = await this.verifyStaffCredentials(
+      let verifiedUser = await this.verifyStaffCredentials(
         username,
         password
       );
       if (!verifiedUser) {
+        const candidateUser = this.findUserByUsername(username);
+        const candidateNeedsSync =
+          !this.hasAnyUserPassword() ||
+          !candidateUser ||
+          !candidateUser.passwordHash ||
+          !candidateUser.passwordSalt;
+        if (candidateNeedsSync) {
+          const nowMs = Date.now();
+          if (nowMs - this.lastFallbackSheetsPullAt >= 15_000) {
+            this.lastFallbackSheetsPullAt = nowMs;
+            await this.tryAutoPullDashboardFromSheetsOnBoot();
+          }
+          await this.applyEnvDefaultAdminPasswordIfNeeded();
+          verifiedUser = await this.verifyStaffCredentials(username, password);
+        }
+      }
+      if (!verifiedUser) {
+        if (this.needsOwnerPasswordSetup()) {
+          return jsonResponse(
+            {
+              error:
+                'Kata sandi admin belum tersedia di server ini maupun di Google Sheet. Isi ADMIN_DEFAULT_PASSWORD di Secrets/.env atau sinkronkan data user ber-password ke Google Sheet.',
+            },
+            401
+          );
+        }
         return jsonResponse(
           { error: 'Username atau password salah.' },
           401

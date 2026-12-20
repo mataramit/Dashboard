@@ -45,6 +45,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -932,7 +933,22 @@ class MainActivity : Activity() {
         fun isAvailable(): Boolean = true
 
         @JavascriptInterface
-        fun getBridgeVersion(): String = "1.0.0"
+        fun getBridgeVersion(): String = "1.1.0"
+
+        @JavascriptInterface
+        fun clearCacheAndData() {
+            runOnUiThread {
+                try {
+                    webView.clearCache(true)
+                    webView.clearFormData()
+                    webView.clearHistory()
+                    WebStorage.getInstance().deleteAllData()
+                    CookieManager.getInstance().removeAllCookies(null)
+                    CookieManager.getInstance().flush()
+                } catch (_: Exception) {
+                }
+            }
+        }
 
         @JavascriptInterface
         fun hasWifiPermissions(): Boolean = hasWifiScanPermissions() && isLocationEnabled()

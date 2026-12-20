@@ -1,0 +1,1811 @@
+import fs from 'fs';
+import path from 'path';
+import {
+  cloneDefaultHkPaAreas,
+  getHkShiftMeta,
+  HK_SHIFT_KEYS,
+  type HkPaAreaTemplate,
+  type HkPaQuestionTemplate,
+  type HkShiftKey,
+} from '../src/data/hkPaTemplate.ts';
+import { encodeBytesToBase64 } from './salesStore.ts';
+import {
+  callGoogleAppsScript,
+  sanitizeStoredSheetsSync,
+  toPublicSheetsSync,
+  validateGoogleAppsScriptUrl,
+  type SheetsSyncPublicConfig,
+  type SheetsSyncStoredConfig,
+} from './appsScriptSync.ts';
+
+export const DEFAULT_HK_SHEETS_URL =
+  'https://script.google.com/macros/s/AKfycbwTjF0cucMFU8-suyVUHsCxEXnyL3ieTZDgpAbfrhIuJ4bk1hJdaSnrvY6Wk7CYx0md/exec';
+
+function defaultHkSheetsConfig(): SheetsSyncStoredConfig {
+  return {
+    enabled: true,
+    scriptUrl: DEFAULT_HK_SHEETS_URL,
+    scriptSecret: '',
+  };
+}
+
+export type HkShiftStatus =
+  | 'not_started'
+  | 'in_progress'
+  | 'pending_approval'
+  | 'approved';
+
+export type HkHistoryCategory =
+  | 'pa_submit'
+  | 'pa_approve'
+  | 'pa_reopen'
+  | 'pa_delete'
+  | 'pa_settings'
+  | 'sheets_sync';
+
+export interface HkPaAnswerEntry {
+  questionId: string;
+  questionLabelSnapshot?: string;
+  yesNo: 'yes' | 'no';
+  remark?: string;
+  photoId: string;
+  photoFileName?: string;
+  driveFileId?: string;
+  driveUrl?: string;
+}
+
+export interface HkPaAreaSubmission {
+  id: string; // `${reportDate}__${shift}__${areaId}`
+  reportDate: string; // YYYY-MM-DD WITA
+  shift: HkShiftKey;
+  areaId: string;
+  areaNoSnapshot: number;
+  areaTitleSnapshot: string;
+  staffKey: string;
+  staffName: string;
+  staffDepartment: string;
+  submittedAt: string; // ISO UTC
+  submittedTimeWita: string; // HH:mm WITA
+  submittedAtLabelWita: string;
+  answers: Record<string, HkPaAnswerEntry>;
+}
+
+export interface HkPaShiftApproval {
+  id: string; // `${reportDate}__${shift}`
+  reportDate: string;
+  shift: HkShiftKey;
+  status: 'approved';
+  submittedAreaCount: number;
+  totalAreaCount: number;
+  approvedByKey: string;
+  approvedByName: string;
+  approvedByDepartment: string;
+  approvedAt: string;
+  approvedTimeWita: string;
+  approvedAtLabelWita: string;
+  leaderNote?: string;
+}
+
+export interface HkShiftContributorSummary {
+  staffKey: string;
+  staffName: string;
+  staffDepartment: string;
+  areaCount: number;
+  firstSubmittedTimeWita: string;
+  lastSubmittedTimeWita: string;
+  lastSubmittedAt: string;
+}
+
+export interface HkShiftSummary {
+  reportDate: string;
+  shift: HkShiftKey;
+  shiftLabel: string;
+  shiftShortLabel: string;
+  status: HkShiftStatus;
+  submittedCount: number;
+  totalAreas: number;
+  yesCount: number;
+  noCount: number;
+  approval: HkPaShiftApproval | null;
+  contributors: HkShiftContributorSummary[];
+  lastSubmittedAt?: string;
+  lastSubmittedTimeWita?: string;
+  lastSubmittedBy?: string;
+}
+
+export interface HkHistoryEntry {
+  id: string;
+  category: HkHistoryCategory;
+  action: string;
+  summary: string;
+  reason?: string;
+  actorKey: string;
+  actorName: string;
+  actorDepartment: string;
+  timestamp: string;
+  relatedId?: string;
+}
+
+export interface HkDatabaseState {
+  areas: HkPaAreaTemplate[];
+  submissions: HkPaAreaSubmission[];
+  approvals: HkPaShiftApproval[];
+  history: HkHistoryEntry[];
+  sheetsSync?: SheetsSyncStoredConfig;
+}
+
+export interface HkActorInfo {
+  userKey: string;
+  displayName: string;
+  department: string;
+}
+
+export interface HkPendingPhotoUpload {
+  photoId: string;
+  bytes: Uint8Array;
+  base64: string;
+  mimeType: string;
+}
+
+export interface HkSnapshot {
+  todayDate: string;
+  selectedDate: string;
+  currentTimeWita: string;
+  areas: HkPaAreaTemplate[];
+  submissions: HkPaAreaSubmission[];
+  approvals: HkPaShiftApproval[];
+  shiftSummaries: Record<HkShiftKey, HkShiftSummary>;
+  recentPendingShifts: HkShiftSummary[];
+  reportSubmissions: HkPaAreaSubmission[];
+  reportApprovals: HkPaShiftApproval[];
+  history: HkHistoryEntry[];
+  sheetsSync: SheetsSyncPublicConfig | null;
+}
+
+interface HkStoreOptions {
+  skipDisk?: boolean;
+  initialState?: HkDatabaseState | null;
+  onChange?: (state: HkDatabaseState) => void;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const HK_DB_FILE = path.join(DATA_DIR, 'hk-db.json');
+const HK_PHOTOS_DIR = path.join(DATA_DIR, 'hk-photos');
+const MAX_SUBMISSIONS = 5000;
+const MAX_APPROVALS = 1000;
+const MAX_HISTORY_ENTRIES = 1500;
+const MAX_PHOTO_BYTES = 950 * 1024; // ~950 KB max per evidence photo
+
+const IS_CLOUDFLARE_RUNTIME =
+  typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined' ||
+  (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers');
+
+function randomId(prefix: string): string {
+  const raw =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}_${raw}`;
+}
+
+export function getHkWitaDateAndTime(date: Date = new Date()): {
+  hkDate: string;
+  hkTimeFull: string;
+  hkTimeShort: string;
+  hkLabel: string;
+  iso: string;
+} {
+  const witaMs = date.getTime() + 8 * 60 * 60 * 1000;
+  const wita = new Date(witaMs);
+  const year = wita.getUTCFullYear();
+  const month = String(wita.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(wita.getUTCDate()).padStart(2, '0');
+  const hh = String(wita.getUTCHours()).padStart(2, '0');
+  const mm = String(wita.getUTCMinutes()).padStart(2, '0');
+  const ss = String(wita.getUTCSeconds()).padStart(2, '0');
+  const monthNames = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agu',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+  const monLabel = monthNames[wita.getUTCMonth()] || month;
+  return {
+    hkDate: `${year}-${month}-${day}`,
+    hkTimeFull: `${hh}:${mm}:${ss}`,
+    hkTimeShort: `${hh}:${mm} WITA`,
+    hkLabel: `${day} ${monLabel} ${year}, ${hh}:${mm} WITA`,
+    iso: date.toISOString(),
+  };
+}
+
+function sanitizeDateString(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return fallback;
+  return trimmed;
+}
+
+export function sanitizeHkShift(raw: unknown): HkShiftKey | null {
+  if (raw === 'pagi' || raw === 'sore' || raw === 'malam') return raw;
+  return null;
+}
+
+function sanitizeShortText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, maxLen);
+}
+
+function isSafePhotoId(photoId: string): boolean {
+  return /^[a-z0-9_-]{6,72}$/i.test(photoId);
+}
+
+function decodeBase64HkPhotoDataUrl(dataUrl: string): {
+  bytes: Uint8Array;
+  base64: string;
+  mimeType: string;
+} {
+  const clean = typeof dataUrl === 'string' ? dataUrl.trim() : '';
+  const match = clean.match(
+    /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i
+  );
+  if (!match) {
+    throw new Error(
+      'Foto wajib berformat gambar JPG, PNG, atau WEBP yang valid.'
+    );
+  }
+  const mimeType =
+    match[1].toLowerCase() === 'image/jpg'
+      ? 'image/jpeg'
+      : match[1].toLowerCase();
+  const base64Clean = match[2].replace(/\s+/g, '');
+  const binary = atob(base64Clean);
+  if (binary.length === 0) {
+    throw new Error('Berkas foto tidak boleh kosong.');
+  }
+  if (binary.length > MAX_PHOTO_BYTES) {
+    throw new Error('Ukuran foto terlalu besar. Silakan ulangi pengambilan foto.');
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return {
+    bytes,
+    base64: encodeBytesToBase64(bytes),
+    mimeType,
+  };
+}
+
+function normalizeAreas(raw: unknown): HkPaAreaTemplate[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return cloneDefaultHkPaAreas();
+  }
+  const seenAreaIds = new Set<string>();
+  const normalized: HkPaAreaTemplate[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = sanitizeShortText(rec.id, 80) || randomId('pa-area');
+    if (seenAreaIds.has(id)) continue;
+    seenAreaIds.add(id);
+
+    const title = sanitizeShortText(rec.title, 120);
+    if (!title) continue;
+
+    const rawQuestions = Array.isArray(rec.questions) ? rec.questions : [];
+    const seenQIds = new Set<string>();
+    const questions: HkPaQuestionTemplate[] = [];
+    for (const rq of rawQuestions) {
+      if (!rq || typeof rq !== 'object') continue;
+      const qRec = rq as Record<string, unknown>;
+      const qId = sanitizeShortText(qRec.id, 80) || randomId(`${id}-q`);
+      if (seenQIds.has(qId)) continue;
+      seenQIds.add(qId);
+      const label = sanitizeShortText(qRec.label, 220);
+      if (!label) continue;
+      questions.push({
+        id: qId,
+        label,
+        photoRequired:
+          typeof qRec.photoRequired === 'boolean' ? qRec.photoRequired : true,
+      });
+    }
+
+    normalized.push({
+      id,
+      no:
+        typeof rec.no === 'number' && Number.isFinite(rec.no) && rec.no > 0
+          ? Math.round(rec.no)
+          : normalized.length + 1,
+      title,
+      questions,
+    });
+  }
+  if (normalized.length === 0) {
+    return cloneDefaultHkPaAreas();
+  }
+  return normalized.map((a, idx) => ({ ...a, no: idx + 1 }));
+}
+
+export class HkStore {
+  private skipDisk: boolean;
+  private onChange?: (state: HkDatabaseState) => void;
+  private state: HkDatabaseState;
+
+  constructor(options: HkStoreOptions = {}) {
+    this.skipDisk = Boolean(options.skipDisk);
+    this.onChange = options.onChange;
+    if (options.initialState) {
+      this.state = this.normalizeState(options.initialState);
+    } else if (!this.skipDisk) {
+      this.state = this.loadFromDisk();
+    } else {
+      this.state = {
+        areas: cloneDefaultHkPaAreas(),
+        submissions: [],
+        approvals: [],
+        history: [],
+        sheetsSync: defaultHkSheetsConfig(),
+      };
+    }
+  }
+
+  private normalizeState(raw: unknown): HkDatabaseState {
+    if (!raw || typeof raw !== 'object') {
+      return {
+        areas: cloneDefaultHkPaAreas(),
+        submissions: [],
+        approvals: [],
+        history: [],
+        sheetsSync: defaultHkSheetsConfig(),
+      };
+    }
+    const obj = raw as Partial<HkDatabaseState>;
+    const areas = normalizeAreas(obj.areas);
+    const submissions = Array.isArray(obj.submissions)
+      ? obj.submissions.filter(
+          (s): s is HkPaAreaSubmission =>
+            Boolean(
+              s &&
+                typeof s === 'object' &&
+                typeof s.id === 'string' &&
+                typeof s.reportDate === 'string' &&
+                sanitizeHkShift(s.shift) &&
+                typeof s.areaId === 'string'
+            )
+        )
+      : [];
+    const approvals = Array.isArray(obj.approvals)
+      ? obj.approvals.filter(
+          (a): a is HkPaShiftApproval =>
+            Boolean(
+              a &&
+                typeof a === 'object' &&
+                typeof a.id === 'string' &&
+                typeof a.reportDate === 'string' &&
+                sanitizeHkShift(a.shift)
+            )
+        )
+      : [];
+    const history = Array.isArray(obj.history)
+      ? obj.history.filter(
+          (h): h is HkHistoryEntry =>
+            Boolean(h && typeof h === 'object' && typeof h.id === 'string')
+        )
+      : [];
+    return {
+      areas,
+      submissions: submissions.slice(0, MAX_SUBMISSIONS),
+      approvals: approvals.slice(0, MAX_APPROVALS),
+      history: history.slice(0, MAX_HISTORY_ENTRIES),
+      sheetsSync: (() => {
+        const cleaned = sanitizeStoredSheetsSync(obj.sheetsSync);
+        return cleaned.scriptUrl
+          ? cleaned
+          : {
+              ...cleaned,
+              enabled: true,
+              scriptUrl: DEFAULT_HK_SHEETS_URL,
+            };
+      })(),
+    };
+  }
+
+  private loadFromDisk(): HkDatabaseState {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      if (fs.existsSync(HK_DB_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(HK_DB_FILE, 'utf-8'));
+        return this.normalizeState(parsed);
+      }
+    } catch {
+      // Fallback to default
+    }
+    const fresh: HkDatabaseState = {
+      areas: cloneDefaultHkPaAreas(),
+      submissions: [],
+      approvals: [],
+      history: [],
+      sheetsSync: defaultHkSheetsConfig(),
+    };
+    this.saveToDisk(fresh);
+    return fresh;
+  }
+
+  private saveToDisk(next: HkDatabaseState): void {
+    if (this.skipDisk) return;
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      const tmp = `${HK_DB_FILE}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
+      fs.renameSync(tmp, HK_DB_FILE);
+    } catch {
+      // Ignore write failures cleanly
+    }
+  }
+
+  private commit(): void {
+    if (this.state.submissions.length > MAX_SUBMISSIONS) {
+      const removed = this.state.submissions.splice(MAX_SUBMISSIONS);
+      for (const r of removed) {
+        if (!this.skipDisk) {
+          this.deleteSubmissionPhotosFromDisk(r);
+        }
+      }
+    }
+    if (this.state.approvals.length > MAX_APPROVALS) {
+      this.state.approvals = this.state.approvals.slice(0, MAX_APPROVALS);
+    }
+    if (this.state.history.length > MAX_HISTORY_ENTRIES) {
+      this.state.history = this.state.history.slice(0, MAX_HISTORY_ENTRIES);
+    }
+    this.saveToDisk(this.state);
+    this.onChange?.(this.state);
+  }
+
+  private pushHistory(entry: Omit<HkHistoryEntry, 'id' | 'timestamp'>): void {
+    this.state.history.unshift({
+      id: randomId('hk-hist'),
+      timestamp: new Date().toISOString(),
+      ...entry,
+    });
+  }
+
+  private getActiveAreas(): HkPaAreaTemplate[] {
+    return this.state.areas.filter((a) => a.questions.length > 0);
+  }
+
+  private resolveDiskPhotoPath(photoId: string): string | null {
+    if (!isSafePhotoId(photoId)) return null;
+    const baseDir = path.resolve(HK_PHOTOS_DIR);
+    const resolved = path.resolve(baseDir, `${photoId}.jpg`);
+    if (!resolved.startsWith(baseDir + path.sep)) {
+      return null;
+    }
+    return resolved;
+  }
+
+  readDiskPhoto(photoId: string): Uint8Array | null {
+    if (this.skipDisk) return null;
+    const filePath = this.resolveDiskPhotoPath(photoId);
+    if (!filePath) return null;
+    try {
+      if (!fs.existsSync(filePath)) return null;
+      return new Uint8Array(fs.readFileSync(filePath));
+    } catch {
+      return null;
+    }
+  }
+
+  private deleteDiskPhoto(photoId: string): void {
+    if (this.skipDisk) return;
+    const filePath = this.resolveDiskPhotoPath(photoId);
+    if (!filePath) return;
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  private deleteSubmissionPhotosFromDisk(sub: HkPaAreaSubmission): void {
+    for (const ans of Object.values(sub.answers || {})) {
+      if (ans?.photoId && !this.isPhotoReferencedElsewhere(ans.photoId, sub.id)) {
+        this.deleteDiskPhoto(ans.photoId);
+      }
+    }
+  }
+
+  private isPhotoReferencedElsewhere(
+    photoId: string,
+    excludeSubmissionId?: string
+  ): boolean {
+    for (const sub of this.state.submissions) {
+      if (excludeSubmissionId && sub.id === excludeSubmissionId) continue;
+      for (const ans of Object.values(sub.answers || {})) {
+        if (ans?.photoId === photoId) return true;
+      }
+    }
+    return false;
+  }
+
+  hasPhoto(photoId: string): boolean {
+    if (!isSafePhotoId(photoId)) return false;
+    return this.isPhotoReferencedElsewhere(photoId);
+  }
+
+  getRawState(): HkDatabaseState {
+    return this.state;
+  }
+
+  computeShiftSummary(reportDate: string, shift: HkShiftKey): HkShiftSummary {
+    const meta = getHkShiftMeta(shift);
+    const activeAreas = this.getActiveAreas();
+    const activeAreaIdSet = new Set(activeAreas.map((a) => a.id));
+    const totalAreas = activeAreas.length;
+
+    const matchingSubs = this.state.submissions.filter(
+      (s) => s.reportDate === reportDate && s.shift === shift
+    );
+    const submittedActiveCount = matchingSubs.filter((s) =>
+      activeAreaIdSet.has(s.areaId)
+    ).length;
+    const submittedCount =
+      submittedActiveCount > 0 ? submittedActiveCount : matchingSubs.length;
+
+    const approval =
+      this.state.approvals.find(
+        (a) => a.reportDate === reportDate && a.shift === shift
+      ) ?? null;
+
+    let yesCount = 0;
+    let noCount = 0;
+    const contributorMap = new Map<
+      string,
+      HkShiftContributorSummary & { firstIso: string }
+    >();
+
+    let lastSub: HkPaAreaSubmission | null = null;
+    for (const sub of matchingSubs) {
+      if (
+        !lastSub ||
+        sub.submittedAt.localeCompare(lastSub.submittedAt) > 0
+      ) {
+        lastSub = sub;
+      }
+      for (const ans of Object.values(sub.answers || {})) {
+        if (ans?.yesNo === 'yes') yesCount += 1;
+        else if (ans?.yesNo === 'no') noCount += 1;
+      }
+      const key = sub.staffKey.toLowerCase();
+      const existing = contributorMap.get(key);
+      if (!existing) {
+        contributorMap.set(key, {
+          staffKey: sub.staffKey,
+          staffName: sub.staffName,
+          staffDepartment: sub.staffDepartment,
+          areaCount: 1,
+          firstSubmittedTimeWita: sub.submittedTimeWita,
+          lastSubmittedTimeWita: sub.submittedTimeWita,
+          lastSubmittedAt: sub.submittedAt,
+          firstIso: sub.submittedAt,
+        });
+      } else {
+        existing.areaCount += 1;
+        if (sub.submittedAt.localeCompare(existing.firstIso) < 0) {
+          existing.firstIso = sub.submittedAt;
+          existing.firstSubmittedTimeWita = sub.submittedTimeWita;
+        }
+        if (sub.submittedAt.localeCompare(existing.lastSubmittedAt) > 0) {
+          existing.lastSubmittedAt = sub.submittedAt;
+          existing.lastSubmittedTimeWita = sub.submittedTimeWita;
+        }
+      }
+    }
+
+    let status: HkShiftStatus = 'not_started';
+    if (approval) {
+      status = 'approved';
+    } else if (matchingSubs.length === 0) {
+      status = 'not_started';
+    } else if (totalAreas > 0 && submittedActiveCount >= totalAreas) {
+      status = 'pending_approval';
+    } else {
+      status = 'in_progress';
+    }
+
+    const contributors = Array.from(contributorMap.values())
+      .map(({ firstIso: _ignored, ...rest }) => rest)
+      .sort((a, b) => b.lastSubmittedAt.localeCompare(a.lastSubmittedAt));
+
+    return {
+      reportDate,
+      shift,
+      shiftLabel: meta.label,
+      shiftShortLabel: meta.shortLabel,
+      status,
+      submittedCount: matchingSubs.length,
+      totalAreas,
+      yesCount,
+      noCount,
+      approval,
+      contributors,
+      ...(lastSub
+        ? {
+            lastSubmittedAt: lastSub.submittedAt,
+            lastSubmittedTimeWita: lastSub.submittedTimeWita,
+            lastSubmittedBy: lastSub.staffName,
+          }
+        : {}),
+    };
+  }
+
+  getSnapshot(
+    selectedDateParam?: string,
+    canManageSettings = false,
+    rangeOpts?: { startDate?: string; endDate?: string }
+  ): HkSnapshot {
+    const now = getHkWitaDateAndTime();
+    const todayDate = now.hkDate;
+    const selectedDate = sanitizeDateString(selectedDateParam, todayDate);
+
+    const submissions = this.state.submissions
+      .filter((s) => s.reportDate === selectedDate)
+      .sort((a, b) => a.areaNoSnapshot - b.areaNoSnapshot);
+    const approvals = this.state.approvals.filter(
+      (a) => a.reportDate === selectedDate
+    );
+
+    const shiftSummaries: Record<HkShiftKey, HkShiftSummary> = {
+      pagi: this.computeShiftSummary(selectedDate, 'pagi'),
+      sore: this.computeShiftSummary(selectedDate, 'sore'),
+      malam: this.computeShiftSummary(selectedDate, 'malam'),
+    };
+
+    // Collect recent pending / in-progress shifts across the last 30 distinct reportDates
+    const dateShiftPairs = new Map<string, { date: string; shift: HkShiftKey }>();
+    dateShiftPairs.set(`${todayDate}__pagi`, { date: todayDate, shift: 'pagi' });
+    dateShiftPairs.set(`${todayDate}__sore`, { date: todayDate, shift: 'sore' });
+    dateShiftPairs.set(`${todayDate}__malam`, { date: todayDate, shift: 'malam' });
+    for (const sub of this.state.submissions.slice(0, 600)) {
+      const k = `${sub.reportDate}__${sub.shift}`;
+      if (!dateShiftPairs.has(k)) {
+        dateShiftPairs.set(k, { date: sub.reportDate, shift: sub.shift });
+      }
+    }
+    const recentPendingShifts: HkShiftSummary[] = [];
+    for (const pair of dateShiftPairs.values()) {
+      const summary = this.computeShiftSummary(pair.date, pair.shift);
+      if (
+        summary.status === 'pending_approval' ||
+        summary.status === 'in_progress'
+      ) {
+        recentPendingShifts.push(summary);
+      }
+    }
+    recentPendingShifts.sort((a, b) => {
+      if (a.status !== b.status) {
+        return a.status === 'pending_approval' ? -1 : 1;
+      }
+      if (a.reportDate !== b.reportDate) {
+        return b.reportDate.localeCompare(a.reportDate);
+      }
+      return (
+        HK_SHIFT_KEYS.indexOf(a.shift) - HK_SHIFT_KEYS.indexOf(b.shift)
+      );
+    });
+
+    const rawStart = rangeOpts?.startDate
+      ? sanitizeDateString(rangeOpts.startDate, '')
+      : '';
+    const rawEnd = rangeOpts?.endDate
+      ? sanitizeDateString(rangeOpts.endDate, '')
+      : '';
+    let rangeStart = rawStart;
+    let rangeEnd = rawEnd;
+    if (rangeStart && rangeEnd && rangeStart > rangeEnd) {
+      rangeStart = rawEnd;
+      rangeEnd = rawStart;
+    }
+
+    const reportSubmissions =
+      rangeStart || rangeEnd
+        ? this.state.submissions.filter((s) => {
+            if (rangeStart && s.reportDate < rangeStart) return false;
+            if (rangeEnd && s.reportDate > rangeEnd) return false;
+            return true;
+          })
+        : this.state.submissions.slice(0, 1200);
+
+    const reportApprovals =
+      rangeStart || rangeEnd
+        ? this.state.approvals.filter((a) => {
+            if (rangeStart && a.reportDate < rangeStart) return false;
+            if (rangeEnd && a.reportDate > rangeEnd) return false;
+            return true;
+          })
+        : this.state.approvals.slice(0, 400);
+
+    return {
+      todayDate,
+      selectedDate,
+      currentTimeWita: now.hkTimeFull,
+      areas: this.state.areas.map((a) => ({
+        ...a,
+        questions: a.questions.map((q) => ({ ...q })),
+      })),
+      submissions,
+      approvals,
+      shiftSummaries,
+      recentPendingShifts: recentPendingShifts.slice(0, 30),
+      reportSubmissions,
+      reportApprovals,
+      history: this.state.history.slice(0, 200),
+      sheetsSync: canManageSettings
+        ? toPublicSheetsSync(this.state.sheetsSync)
+        : null,
+    };
+  }
+
+  submitAreaChecklist(
+    areaId: string,
+    payload: {
+      reportDate?: string;
+      shift?: unknown;
+      answers?: Record<
+        string,
+        {
+          yesNo?: unknown;
+          remark?: unknown;
+          photoDataUrl?: unknown;
+          photoId?: unknown;
+          photoFileName?: unknown;
+        }
+      >;
+    },
+    actor: HkActorInfo
+  ): {
+    submission: HkPaAreaSubmission;
+    shiftSummary: HkShiftSummary;
+    photosToSave: HkPendingPhotoUpload[];
+    obsoletePhotoIds: string[];
+  } {
+    const area = this.state.areas.find((a) => a.id === areaId);
+    if (!area) {
+      throw new Error('Area HK Public Area tidak ditemukan.');
+    }
+    if (area.questions.length === 0) {
+      throw new Error('Area ini belum memiliki pertanyaan checklist.');
+    }
+
+    const shift = sanitizeHkShift(payload.shift);
+    if (!shift) {
+      throw new Error('Section shift wajib dipilih (Pagi, Sore, atau Malam).');
+    }
+
+    const now = getHkWitaDateAndTime();
+    const reportDate = sanitizeDateString(payload.reportDate, now.hkDate);
+
+    // Prevent edit if shift is already approved by HK Leader
+    const existingApproval = this.state.approvals.find(
+      (a) => a.reportDate === reportDate && a.shift === shift
+    );
+    if (existingApproval) {
+      throw new Error(
+        `Laporan ${getHkShiftMeta(shift).label} tanggal ${reportDate} sudah di-Approve oleh ${existingApproval.approvedByName}. Minta HK Leader membuka kembali jika perlu revisi.`
+      );
+    }
+
+    const submissionId = `${reportDate}__${shift}__${area.id}`;
+    const existingSubmission = this.state.submissions.find(
+      (s) => s.id === submissionId
+    );
+
+    const rawAnswers =
+      payload.answers && typeof payload.answers === 'object'
+        ? payload.answers
+        : {};
+    const normalizedAnswers: Record<string, HkPaAnswerEntry> = {};
+    const photosToSave: HkPendingPhotoUpload[] = [];
+    const keptPhotoIds = new Set<string>();
+
+    for (const q of area.questions) {
+      const incoming = rawAnswers[q.id];
+      const yesNoRaw = incoming?.yesNo;
+      if (yesNoRaw !== 'yes' && yesNoRaw !== 'no') {
+        throw new Error(
+          `Pertanyaan "${q.label}" pada area "${area.title}" wajib dipilih Yes atau No.`
+        );
+      }
+
+      const remark = sanitizeShortText(incoming?.remark, 500);
+      const fileName = sanitizeShortText(incoming?.photoFileName, 140);
+      const photoDataUrl =
+        typeof incoming?.photoDataUrl === 'string'
+          ? incoming.photoDataUrl.trim()
+          : '';
+      const incomingPhotoId =
+        typeof incoming?.photoId === 'string' ? incoming.photoId.trim() : '';
+
+      let finalPhotoId = '';
+      if (photoDataUrl) {
+        const decoded = decodeBase64HkPhotoDataUrl(photoDataUrl);
+        finalPhotoId = randomId('hkimg');
+        photosToSave.push({
+          photoId: finalPhotoId,
+          bytes: decoded.bytes,
+          base64: decoded.base64,
+          mimeType: decoded.mimeType,
+        });
+      } else if (
+        incomingPhotoId &&
+        isSafePhotoId(incomingPhotoId) &&
+        existingSubmission?.answers?.[q.id]?.photoId === incomingPhotoId
+      ) {
+        finalPhotoId = incomingPhotoId;
+        keptPhotoIds.add(finalPhotoId);
+      }
+
+      if (q.photoRequired && !finalPhotoId) {
+        throw new Error(
+          `Foto bukti wajib diunggah untuk pertanyaan "${q.label}" (${area.title}).`
+        );
+      }
+
+      const existingAnswer = existingSubmission?.answers?.[q.id];
+      const keptDriveMeta =
+        !photoDataUrl &&
+        finalPhotoId &&
+        existingAnswer?.photoId === finalPhotoId
+          ? {
+              ...(existingAnswer.driveFileId
+                ? { driveFileId: existingAnswer.driveFileId }
+                : {}),
+              ...(existingAnswer.driveUrl
+                ? { driveUrl: existingAnswer.driveUrl }
+                : {}),
+            }
+          : {};
+
+      normalizedAnswers[q.id] = {
+        questionId: q.id,
+        questionLabelSnapshot: q.label,
+        yesNo: yesNoRaw,
+        ...(remark ? { remark } : {}),
+        photoId: finalPhotoId,
+        ...(fileName ? { photoFileName: fileName } : {}),
+        ...keptDriveMeta,
+      };
+    }
+
+    // Write new photos to disk immediately in Node mode
+    if (!this.skipDisk && photosToSave.length > 0) {
+      fs.mkdirSync(HK_PHOTOS_DIR, { recursive: true });
+      for (const p of photosToSave) {
+        const dest = this.resolveDiskPhotoPath(p.photoId);
+        if (dest) {
+          fs.writeFileSync(dest, p.bytes);
+        }
+      }
+    }
+
+    // Identify replaced photos from existing submission for cleanup
+    const obsoletePhotoIds: string[] = [];
+    if (existingSubmission) {
+      for (const oldAns of Object.values(existingSubmission.answers || {})) {
+        if (
+          oldAns?.photoId &&
+          !keptPhotoIds.has(oldAns.photoId) &&
+          !this.isPhotoReferencedElsewhere(oldAns.photoId, existingSubmission.id)
+        ) {
+          obsoletePhotoIds.push(oldAns.photoId);
+          if (!this.skipDisk) {
+            this.deleteDiskPhoto(oldAns.photoId);
+          }
+        }
+      }
+    }
+
+    const submission: HkPaAreaSubmission = {
+      id: submissionId,
+      reportDate,
+      shift,
+      areaId: area.id,
+      areaNoSnapshot: area.no,
+      areaTitleSnapshot: area.title,
+      staffKey: actor.userKey,
+      staffName: actor.displayName,
+      staffDepartment: actor.department || 'Housekeeping',
+      submittedAt: now.iso,
+      submittedTimeWita: now.hkTimeShort,
+      submittedAtLabelWita: now.hkLabel,
+      answers: normalizedAnswers,
+    };
+
+    const existingIdx = this.state.submissions.findIndex(
+      (s) => s.id === submissionId
+    );
+    if (existingIdx !== -1) {
+      this.state.submissions.splice(existingIdx, 1);
+    }
+    this.state.submissions.unshift(submission);
+
+    const shiftSummary = this.computeShiftSummary(reportDate, shift);
+
+    this.pushHistory({
+      category: 'pa_submit',
+      action: `${existingSubmission ? 'Update' : 'Submit'} PA · ${shiftSummary.shiftShortLabel} · ${area.title}`,
+      summary: `${actor.displayName} (${actor.department || 'HK'}) mengisi ${area.title} (${shiftSummary.submittedCount}/${shiftSummary.totalAreas} area · ${now.hkTimeShort})`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: submissionId,
+    });
+
+    this.commit();
+    return {
+      submission,
+      shiftSummary,
+      photosToSave,
+      obsoletePhotoIds,
+    };
+  }
+
+  deleteAreaSubmission(
+    submissionId: string,
+    opts: { actor: HkActorInfo; canOverride: boolean; reason?: string }
+  ): {
+    removed: HkPaAreaSubmission;
+    deletedPhotoIds: string[];
+  } {
+    const idx = this.state.submissions.findIndex((s) => s.id === submissionId);
+    if (idx === -1) {
+      throw new Error('Data submission PA tidak ditemukan.');
+    }
+    const existing = this.state.submissions[idx];
+    const approval = this.state.approvals.find(
+      (a) => a.reportDate === existing.reportDate && a.shift === existing.shift
+    );
+    if (approval && !opts.canOverride) {
+      throw new Error(
+        'Shift ini sudah di-Approve oleh HK Leader dan tidak dapat dihapus staf.'
+      );
+    }
+    if (approval && opts.canOverride) {
+      throw new Error(
+        'Batalkan approval shift terlebih dahulu sebelum menghapus item area ini.'
+      );
+    }
+    const isCreator =
+      existing.staffKey.toLowerCase() === opts.actor.userKey.toLowerCase();
+    if (!opts.canOverride && !isCreator) {
+      throw new Error(
+        'Anda hanya dapat menghapus laporan area yang Anda buat sendiri.'
+      );
+    }
+
+    const [removed] = this.state.submissions.splice(idx, 1);
+    const deletedPhotoIds: string[] = [];
+    for (const ans of Object.values(removed.answers || {})) {
+      if (
+        ans?.photoId &&
+        !this.isPhotoReferencedElsewhere(ans.photoId, removed.id)
+      ) {
+        deletedPhotoIds.push(ans.photoId);
+        if (!this.skipDisk) {
+          this.deleteDiskPhoto(ans.photoId);
+        }
+      }
+    }
+
+    this.pushHistory({
+      category: 'pa_delete',
+      action: `Hapus PA · ${getHkShiftMeta(removed.shift).shortLabel} · ${removed.areaTitleSnapshot}`,
+      summary: `${opts.actor.displayName} menghapus submission ${removed.areaTitleSnapshot} (${removed.reportDate})`,
+      ...(opts.reason ? { reason: sanitizeShortText(opts.reason, 300) } : {}),
+      actorKey: opts.actor.userKey,
+      actorName: opts.actor.displayName,
+      actorDepartment: opts.actor.department || 'Housekeeping',
+      relatedId: removed.id,
+    });
+
+    this.commit();
+    return { removed, deletedPhotoIds };
+  }
+
+  approveShift(
+    reportDateParam: string,
+    shiftRaw: unknown,
+    actor: HkActorInfo,
+    leaderNote?: string
+  ): {
+    approval: HkPaShiftApproval;
+    shiftSummary: HkShiftSummary;
+  } {
+    const shift = sanitizeHkShift(shiftRaw);
+    if (!shift) {
+      throw new Error('Section shift tidak valid (Pagi, Sore, atau Malam).');
+    }
+    const now = getHkWitaDateAndTime();
+    const reportDate = sanitizeDateString(reportDateParam, now.hkDate);
+    const summaryBefore = this.computeShiftSummary(reportDate, shift);
+
+    if (summaryBefore.submittedCount === 0) {
+      throw new Error(
+        `Belum ada area yang disubmit untuk ${summaryBefore.shiftLabel} tanggal ${reportDate}.`
+      );
+    }
+    if (
+      summaryBefore.totalAreas > 0 &&
+      summaryBefore.submittedCount < summaryBefore.totalAreas
+    ) {
+      throw new Error(
+        `${summaryBefore.shiftLabel} masih berstatus Progress (${summaryBefore.submittedCount}/${summaryBefore.totalAreas} area). Semua area harus disubmit sebelum Approval.`
+      );
+    }
+
+    const approvalId = `${reportDate}__${shift}`;
+    const cleanNote = sanitizeShortText(leaderNote, 400);
+    const approval: HkPaShiftApproval = {
+      id: approvalId,
+      reportDate,
+      shift,
+      status: 'approved',
+      submittedAreaCount: summaryBefore.submittedCount,
+      totalAreaCount: summaryBefore.totalAreas,
+      approvedByKey: actor.userKey,
+      approvedByName: actor.displayName,
+      approvedByDepartment: actor.department || 'Housekeeping',
+      approvedAt: now.iso,
+      approvedTimeWita: now.hkTimeShort,
+      approvedAtLabelWita: now.hkLabel,
+      ...(cleanNote ? { leaderNote: cleanNote } : {}),
+    };
+
+    const idx = this.state.approvals.findIndex((a) => a.id === approvalId);
+    if (idx !== -1) {
+      this.state.approvals.splice(idx, 1);
+    }
+    this.state.approvals.unshift(approval);
+
+    const shiftSummary = this.computeShiftSummary(reportDate, shift);
+
+    this.pushHistory({
+      category: 'pa_approve',
+      action: `Approve ${summaryBefore.shiftLabel}`,
+      summary: `${actor.displayName} menyetujui laporan PA ${summaryBefore.shiftShortLabel} tanggal ${reportDate} (${summaryBefore.submittedCount}/${summaryBefore.totalAreas} area · ${now.hkTimeShort})`,
+      ...(cleanNote ? { reason: cleanNote } : {}),
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: approvalId,
+    });
+
+    this.commit();
+    return { approval, shiftSummary };
+  }
+
+  reopenShift(
+    reportDateParam: string,
+    shiftRaw: unknown,
+    actor: HkActorInfo,
+    reason?: string
+  ): { shiftSummary: HkShiftSummary } {
+    const shift = sanitizeHkShift(shiftRaw);
+    if (!shift) {
+      throw new Error('Section shift tidak valid.');
+    }
+    const now = getHkWitaDateAndTime();
+    const reportDate = sanitizeDateString(reportDateParam, now.hkDate);
+    const approvalId = `${reportDate}__${shift}`;
+    const idx = this.state.approvals.findIndex((a) => a.id === approvalId);
+    if (idx === -1) {
+      throw new Error('Shift ini belum berstatus Approved.');
+    }
+    this.state.approvals.splice(idx, 1);
+    const shiftSummary = this.computeShiftSummary(reportDate, shift);
+
+    this.pushHistory({
+      category: 'pa_reopen',
+      action: `Buka Kembali ${shiftSummary.shiftLabel}`,
+      summary: `${actor.displayName} membuka kembali approval PA ${shiftSummary.shiftShortLabel} tanggal ${reportDate} ke status Pending Approval`,
+      ...(reason ? { reason: sanitizeShortText(reason, 300) } : {}),
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: approvalId,
+    });
+
+    this.commit();
+    return { shiftSummary };
+  }
+
+  // ============================================================================
+  // Settings CRUD (Areas & Questions — shared identically across Pagi/Sore/Malam)
+  // ============================================================================
+  createArea(
+    payload: { title?: unknown; initialQuestionLabel?: unknown; photoRequired?: unknown },
+    actor: HkActorInfo
+  ): HkPaAreaTemplate {
+    const title = sanitizeShortText(payload.title, 120);
+    if (!title) {
+      throw new Error('Nama area PA wajib diisi.');
+    }
+    const areaId = randomId('pa-area');
+    const qLabel =
+      sanitizeShortText(payload.initialQuestionLabel, 220) || title;
+    const area: HkPaAreaTemplate = {
+      id: areaId,
+      no: this.state.areas.length + 1,
+      title,
+      questions: [
+        {
+          id: randomId(`${areaId}-q`),
+          label: qLabel,
+          photoRequired:
+            typeof payload.photoRequired === 'boolean'
+              ? payload.photoRequired
+              : true,
+        },
+      ],
+    };
+    this.state.areas.push(area);
+    this.state.areas = this.state.areas.map((a, idx) => ({ ...a, no: idx + 1 }));
+
+    this.pushHistory({
+      category: 'pa_settings',
+      action: 'Tambah Area PA',
+      summary: `${actor.displayName} menambahkan area "${title}"`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: areaId,
+    });
+
+    this.commit();
+    return this.state.areas.find((a) => a.id === areaId) || area;
+  }
+
+  updateArea(
+    areaId: string,
+    patch: { title?: unknown; direction?: unknown },
+    actor: HkActorInfo
+  ): HkPaAreaTemplate {
+    const idx = this.state.areas.findIndex((a) => a.id === areaId);
+    if (idx === -1) {
+      throw new Error('Area PA tidak ditemukan.');
+    }
+    if (patch.direction === 'up' && idx > 0) {
+      const [moved] = this.state.areas.splice(idx, 1);
+      this.state.areas.splice(idx - 1, 0, moved);
+    } else if (
+      patch.direction === 'down' &&
+      idx < this.state.areas.length - 1
+    ) {
+      const [moved] = this.state.areas.splice(idx, 1);
+      this.state.areas.splice(idx + 1, 0, moved);
+    }
+    if (typeof patch.title === 'string') {
+      const cleanTitle = sanitizeShortText(patch.title, 120);
+      if (!cleanTitle) {
+        throw new Error('Nama area PA tidak boleh kosong.');
+      }
+      const target = this.state.areas.find((a) => a.id === areaId);
+      if (target) target.title = cleanTitle;
+    }
+    this.state.areas = this.state.areas.map((a, i) => ({ ...a, no: i + 1 }));
+    const updated = this.state.areas.find((a) => a.id === areaId)!;
+
+    this.pushHistory({
+      category: 'pa_settings',
+      action: 'Ubah Area PA',
+      summary: `${actor.displayName} memperbarui area "${updated.title}"`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: areaId,
+    });
+
+    this.commit();
+    return updated;
+  }
+
+  deleteArea(areaId: string, actor: HkActorInfo): void {
+    const idx = this.state.areas.findIndex((a) => a.id === areaId);
+    if (idx === -1) {
+      throw new Error('Area PA tidak ditemukan.');
+    }
+    if (this.state.areas.length <= 1) {
+      throw new Error('Minimal harus tersisa satu area PA.');
+    }
+    const [removed] = this.state.areas.splice(idx, 1);
+    this.state.areas = this.state.areas.map((a, i) => ({ ...a, no: i + 1 }));
+
+    this.pushHistory({
+      category: 'pa_settings',
+      action: 'Hapus Area PA',
+      summary: `${actor.displayName} menghapus area "${removed.title}"`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: areaId,
+    });
+
+    this.commit();
+  }
+
+  createQuestion(
+    areaId: string,
+    payload: { label?: unknown; photoRequired?: unknown },
+    actor: HkActorInfo
+  ): HkPaQuestionTemplate {
+    const area = this.state.areas.find((a) => a.id === areaId);
+    if (!area) {
+      throw new Error('Area PA tidak ditemukan.');
+    }
+    const label = sanitizeShortText(payload.label, 220);
+    if (!label) {
+      throw new Error('Teks pertanyaan wajib diisi.');
+    }
+    const question: HkPaQuestionTemplate = {
+      id: randomId(`${area.id}-q`),
+      label,
+      photoRequired:
+        typeof payload.photoRequired === 'boolean'
+          ? payload.photoRequired
+          : true,
+    };
+    area.questions.push(question);
+
+    this.pushHistory({
+      category: 'pa_settings',
+      action: `Tambah Pertanyaan · ${area.title}`,
+      summary: `${actor.displayName} menambah pertanyaan "${label}" pada ${area.title}`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: question.id,
+    });
+
+    this.commit();
+    return question;
+  }
+
+  updateQuestion(
+    areaId: string,
+    questionId: string,
+    patch: { label?: unknown; photoRequired?: unknown },
+    actor: HkActorInfo
+  ): HkPaQuestionTemplate {
+    const area = this.state.areas.find((a) => a.id === areaId);
+    if (!area) {
+      throw new Error('Area PA tidak ditemukan.');
+    }
+    const q = area.questions.find((item) => item.id === questionId);
+    if (!q) {
+      throw new Error('Pertanyaan PA tidak ditemukan.');
+    }
+    if (typeof patch.label === 'string') {
+      const clean = sanitizeShortText(patch.label, 220);
+      if (!clean) {
+        throw new Error('Teks pertanyaan tidak boleh kosong.');
+      }
+      q.label = clean;
+    }
+    if (typeof patch.photoRequired === 'boolean') {
+      q.photoRequired = patch.photoRequired;
+    }
+
+    this.pushHistory({
+      category: 'pa_settings',
+      action: `Ubah Pertanyaan · ${area.title}`,
+      summary: `${actor.displayName} mengubah pertanyaan "${q.label}" pada ${area.title}`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: q.id,
+    });
+
+    this.commit();
+    return q;
+  }
+
+  moveQuestion(
+    areaId: string,
+    questionId: string,
+    direction: 'up' | 'down',
+    actor: HkActorInfo
+  ): HkPaQuestionTemplate[] {
+    const area = this.state.areas.find((a) => a.id === areaId);
+    if (!area) {
+      throw new Error('Area PA tidak ditemukan.');
+    }
+    const idx = area.questions.findIndex((q) => q.id === questionId);
+    if (idx === -1) {
+      throw new Error('Pertanyaan PA tidak ditemukan.');
+    }
+    if (direction === 'up' && idx > 0) {
+      const [moved] = area.questions.splice(idx, 1);
+      area.questions.splice(idx - 1, 0, moved);
+    } else if (direction === 'down' && idx < area.questions.length - 1) {
+      const [moved] = area.questions.splice(idx, 1);
+      area.questions.splice(idx + 1, 0, moved);
+    }
+
+    this.pushHistory({
+      category: 'pa_settings',
+      action: `Urutkan Pertanyaan · ${area.title}`,
+      summary: `${actor.displayName} mengatur urutan pertanyaan di ${area.title}`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: areaId,
+    });
+
+    this.commit();
+    return area.questions;
+  }
+
+  deleteQuestion(
+    areaId: string,
+    questionId: string,
+    actor: HkActorInfo
+  ): void {
+    const area = this.state.areas.find((a) => a.id === areaId);
+    if (!area) {
+      throw new Error('Area PA tidak ditemukan.');
+    }
+    const idx = area.questions.findIndex((q) => q.id === questionId);
+    if (idx === -1) {
+      throw new Error('Pertanyaan PA tidak ditemukan.');
+    }
+    if (area.questions.length <= 1) {
+      throw new Error(
+        'Setiap area minimal harus memiliki 1 pertanyaan. Hapus area jika tidak lagi digunakan.'
+      );
+    }
+    const [removed] = area.questions.splice(idx, 1);
+
+    this.pushHistory({
+      category: 'pa_settings',
+      action: `Hapus Pertanyaan · ${area.title}`,
+      summary: `${actor.displayName} menghapus pertanyaan "${removed.label}" pada ${area.title}`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: areaId,
+    });
+
+    this.commit();
+  }
+
+  // ==========================================================================
+  // Dedicated HK Google Spreadsheet & Drive Photo Sync
+  // ==========================================================================
+
+  private recordSyncOutcome(
+    status: 'ok' | 'error',
+    message: string,
+    spreadsheetName?: string
+  ): void {
+    const current = sanitizeStoredSheetsSync(this.state.sheetsSync);
+    this.state.sheetsSync = {
+      ...current,
+      lastSyncAt: new Date().toISOString(),
+      lastSyncStatus: status,
+      lastSyncMessage: message.slice(0, 300),
+      lastSyncedSpreadsheetName:
+        spreadsheetName || current.lastSyncedSpreadsheetName,
+    };
+    this.commit();
+  }
+
+  updateSheetsSyncConfig(
+    input: {
+      enabled?: boolean;
+      scriptUrl?: string;
+      scriptSecret?: string;
+      clearSecret?: boolean;
+    },
+    actor: HkActorInfo
+  ): SheetsSyncPublicConfig {
+    const current = sanitizeStoredSheetsSync(this.state.sheetsSync);
+    const nextUrl =
+      input.scriptUrl !== undefined
+        ? input.scriptUrl.trim()
+          ? validateGoogleAppsScriptUrl(input.scriptUrl).toString()
+          : ''
+        : current.scriptUrl;
+    const nextEnabled =
+      typeof input.enabled === 'boolean'
+        ? input.enabled && Boolean(nextUrl)
+        : current.enabled && Boolean(nextUrl);
+
+    if (input.enabled === true && !nextUrl) {
+      throw new Error(
+        'Isi URL Web App Google Apps Script (/exec) terlebih dahulu sebelum mengaktifkan Auto-Sync.'
+      );
+    }
+
+    let nextSecret = current.scriptSecret;
+    if (input.clearSecret) {
+      nextSecret = '';
+    } else if (
+      typeof input.scriptSecret === 'string' &&
+      input.scriptSecret.trim()
+    ) {
+      nextSecret = input.scriptSecret.trim().slice(0, 120);
+    }
+
+    this.state.sheetsSync = {
+      ...current,
+      enabled: nextEnabled,
+      scriptUrl: nextUrl,
+      scriptSecret: nextSecret,
+    };
+
+    this.pushHistory({
+      category: 'sheets_sync',
+      action: 'Update Pengaturan Spreadsheet HK',
+      summary: `${actor.displayName} memperbarui konfigurasi Google Spreadsheet HK (${nextEnabled ? 'Auto-Sync Aktif' : 'Manual'}).`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+    });
+
+    this.commit();
+    return toPublicSheetsSync(this.state.sheetsSync);
+  }
+
+  async testGoogleSheetsConnection(override?: {
+    scriptUrl?: string;
+    scriptSecret?: string;
+  }): Promise<{ message: string; spreadsheetName?: string }> {
+    const current = sanitizeStoredSheetsSync(this.state.sheetsSync);
+    const scriptUrl =
+      override?.scriptUrl !== undefined && override.scriptUrl.trim()
+        ? validateGoogleAppsScriptUrl(override.scriptUrl).toString()
+        : current.scriptUrl;
+    const scriptSecret =
+      override?.scriptSecret !== undefined && override.scriptSecret.trim()
+        ? override.scriptSecret.trim()
+        : current.scriptSecret;
+
+    if (!scriptUrl) {
+      throw new Error('URL Web App Google Apps Script HK belum diisi.');
+    }
+
+    try {
+      const resp = await callGoogleAppsScript({
+        scriptUrl,
+        scriptSecret,
+        action: 'ping',
+        payload: {},
+      });
+      const sheetName =
+        typeof resp.spreadsheetName === 'string'
+          ? resp.spreadsheetName
+          : 'Spreadsheet HK';
+      const msg = `Terhubung ke ${sheetName}.`;
+      this.recordSyncOutcome('ok', msg, sheetName);
+      return { message: msg, spreadsheetName: sheetName };
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal menghubungi Google Apps Script HK.';
+      this.recordSyncOutcome('error', msg);
+      throw new Error(msg);
+    }
+  }
+
+  private async buildSyncPayload(
+    photoLoader?: (photoId: string) => Promise<string | null>
+  ): Promise<Record<string, unknown>> {
+    const areasList = this.state.areas.map((a) => ({
+      ...a,
+      questions: a.questions.map((q) => ({ ...q })),
+    }));
+    const submissionsList = this.state.submissions.slice(0, 400);
+    const photosById: Record<string, string> = {};
+
+    const resolvePhotoBase64 = async (photoId: string): Promise<string | null> => {
+      if (photoLoader) {
+        return photoLoader(photoId);
+      }
+      if (!this.skipDisk) {
+        const bytes = this.readDiskPhoto(photoId);
+        if (bytes) {
+          return encodeBytesToBase64(bytes);
+        }
+      }
+      return null;
+    };
+
+    // Upload up to 12 photos that have not been uploaded to Google Drive yet per sync cycle
+    const MAX_PHOTOS_PER_SYNC = 12;
+    let queuedCount = 0;
+    for (const sub of submissionsList) {
+      if (queuedCount >= MAX_PHOTOS_PER_SYNC) break;
+      for (const ans of Object.values(sub.answers || {})) {
+        if (queuedCount >= MAX_PHOTOS_PER_SYNC) break;
+        if (
+          ans?.photoId &&
+          !ans.driveFileId &&
+          !photosById[ans.photoId]
+        ) {
+          const b64 = await resolvePhotoBase64(ans.photoId);
+          if (b64) {
+            photosById[ans.photoId] = b64;
+            queuedCount += 1;
+          }
+        }
+      }
+    }
+
+    return {
+      app: 'HK',
+      exportedAt: new Date().toISOString(),
+      areas: areasList,
+      submissions: submissionsList,
+      approvals: this.state.approvals.slice(0, 300),
+      history: this.state.history.slice(0, 150),
+      photosById,
+      meta: {
+        id: 'hk-meta-active',
+        updatedAt: new Date().toISOString(),
+        totalSubmissions: this.state.submissions.length,
+        totalApprovals: this.state.approvals.length,
+        totalAreas: areasList.length,
+        areas: areasList,
+      },
+    };
+  }
+
+  private applyUploadedDrivePhotos(rawPayload: unknown): void {
+    if (!rawPayload || typeof rawPayload !== 'object') return;
+    const uploaded = (
+      rawPayload as {
+        uploadedDrivePhotos?: Record<
+          string,
+          { driveFileId?: string; driveUrl?: string }
+        >;
+      }
+    ).uploadedDrivePhotos;
+    if (!uploaded || typeof uploaded !== 'object') return;
+
+    let mutated = false;
+    for (const sub of this.state.submissions) {
+      for (const ans of Object.values(sub.answers || {})) {
+        if (!ans?.photoId) continue;
+        const meta = uploaded[ans.photoId];
+        if (meta?.driveFileId && ans.driveFileId !== meta.driveFileId) {
+          ans.driveFileId = String(meta.driveFileId);
+          if (meta.driveUrl) {
+            ans.driveUrl = String(meta.driveUrl);
+          }
+          mutated = true;
+        }
+      }
+    }
+    if (mutated) {
+      this.commit();
+    }
+  }
+
+  async syncToGoogleSheetsNow(
+    actor: HkActorInfo,
+    photoLoader?: (photoId: string) => Promise<string | null>
+  ): Promise<{
+    message: string;
+    spreadsheetName?: string;
+  }> {
+    const cfg = sanitizeStoredSheetsSync(this.state.sheetsSync);
+    if (!cfg.scriptUrl) {
+      throw new Error(
+        'URL Web App Google Apps Script HK belum dikonfigurasi.'
+      );
+    }
+
+    try {
+      const syncPayload = await this.buildSyncPayload(photoLoader);
+      const resp = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'sync_all',
+        payload: syncPayload,
+        timeoutMs: 35000,
+      });
+
+      this.applyUploadedDrivePhotos(resp.payload);
+
+      const sheetName =
+        typeof resp.spreadsheetName === 'string'
+          ? resp.spreadsheetName
+          : cfg.lastSyncedSpreadsheetName || 'Spreadsheet HK';
+      const syncedSubCount =
+        typeof resp.syncedCounts?.HkPaSubmissions === 'number'
+          ? resp.syncedCounts.HkPaSubmissions
+          : this.state.submissions.length;
+      const msg = `Data HK PA berhasil disinkronkan (${syncedSubCount} entri checklist) ke ${sheetName}.`;
+
+      this.pushHistory({
+        category: 'sheets_sync',
+        action: 'Sinkronisasi Manual ke Spreadsheet HK',
+        summary: `${actor.displayName} menyinkronkan ${this.state.submissions.length} entri HK PA ke ${sheetName}.`,
+        actorKey: actor.userKey,
+        actorName: actor.displayName,
+        actorDepartment: actor.department || 'Housekeeping',
+      });
+
+      this.recordSyncOutcome('ok', msg, sheetName);
+      return { message: msg, spreadsheetName: sheetName };
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal sinkronisasi ke Spreadsheet HK.';
+      this.recordSyncOutcome('error', msg);
+      throw new Error(msg);
+    }
+  }
+
+  async autoSyncToGoogleSheetsIfEnabled(
+    photoLoader?: (photoId: string) => Promise<string | null>
+  ): Promise<void> {
+    const cfg = sanitizeStoredSheetsSync(this.state.sheetsSync);
+    if (!cfg.enabled || !cfg.scriptUrl) return;
+    try {
+      const syncPayload = await this.buildSyncPayload(photoLoader);
+      const resp = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'sync_all',
+        payload: syncPayload,
+        timeoutMs: 30000,
+      });
+      this.applyUploadedDrivePhotos(resp.payload);
+      const sheetName =
+        typeof resp.spreadsheetName === 'string'
+          ? resp.spreadsheetName
+          : cfg.lastSyncedSpreadsheetName;
+      this.recordSyncOutcome('ok', 'Auto-sync HK PA berhasil.', sheetName);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Auto-sync HK PA gagal.';
+      this.recordSyncOutcome('error', msg);
+    }
+  }
+
+  async syncDeletionToSheetsIfEnabled(submissionId: string): Promise<void> {
+    const cfg = sanitizeStoredSheetsSync(this.state.sheetsSync);
+    if (!cfg.enabled || !cfg.scriptUrl || !submissionId) return;
+    try {
+      await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'delete_submission',
+        payload: { id: submissionId },
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async pullFromGoogleSheets(actor: HkActorInfo): Promise<{
+    message: string;
+    spreadsheetName?: string;
+  }> {
+    const cfg = sanitizeStoredSheetsSync(this.state.sheetsSync);
+    if (!cfg.scriptUrl) {
+      throw new Error(
+        'URL Web App Google Apps Script HK belum dikonfigurasi.'
+      );
+    }
+
+    try {
+      const resp = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'fetch_all',
+        payload: {},
+      });
+      const remoteData = (
+        resp.payload && typeof resp.payload === 'object' ? resp.payload : resp
+      ) as {
+        areas?: HkPaAreaTemplate[];
+        submissions?: HkPaAreaSubmission[];
+        approvals?: HkPaShiftApproval[];
+        history?: HkHistoryEntry[];
+      };
+
+      const nextAreas =
+        Array.isArray(remoteData.areas) && remoteData.areas.length > 0
+          ? normalizeAreas(remoteData.areas)
+          : this.state.areas;
+
+      const remoteSubs = Array.isArray(remoteData.submissions)
+        ? remoteData.submissions.filter(
+            (s): s is HkPaAreaSubmission =>
+              Boolean(
+                s &&
+                  typeof s === 'object' &&
+                  typeof s.id === 'string' &&
+                  typeof s.reportDate === 'string' &&
+                  sanitizeHkShift(s.shift)
+              )
+          )
+        : this.state.submissions;
+
+      const remoteApprovals = Array.isArray(remoteData.approvals)
+        ? remoteData.approvals.filter(
+            (a): a is HkPaShiftApproval =>
+              Boolean(
+                a &&
+                  typeof a === 'object' &&
+                  typeof a.id === 'string' &&
+                  typeof a.reportDate === 'string' &&
+                  sanitizeHkShift(a.shift)
+              )
+          )
+        : this.state.approvals;
+
+      const remoteHistory = Array.isArray(remoteData.history)
+        ? remoteData.history.filter(
+            (h): h is HkHistoryEntry =>
+              Boolean(h && typeof h === 'object' && typeof h.id === 'string')
+          )
+        : this.state.history;
+
+      this.state.areas = nextAreas;
+      this.state.submissions = remoteSubs
+        .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''))
+        .slice(0, MAX_SUBMISSIONS);
+      this.state.approvals = remoteApprovals
+        .sort((a, b) => (b.approvedAt || '').localeCompare(a.approvedAt || ''))
+        .slice(0, MAX_APPROVALS);
+      this.state.history = remoteHistory.slice(0, MAX_HISTORY_ENTRIES);
+
+      const sheetName =
+        typeof resp.spreadsheetName === 'string'
+          ? resp.spreadsheetName
+          : cfg.lastSyncedSpreadsheetName || 'Spreadsheet HK';
+      const msg = `Data HK PA berhasil dipulihkan (${this.state.submissions.length} entri checklist) dari ${sheetName}.`;
+
+      this.pushHistory({
+        category: 'sheets_sync',
+        action: 'Pulihkan Data dari Spreadsheet HK',
+        summary: `${actor.displayName} memulihkan data HK PA dari ${sheetName}.`,
+        actorKey: actor.userKey,
+        actorName: actor.displayName,
+        actorDepartment: actor.department || 'Housekeeping',
+      });
+
+      this.recordSyncOutcome('ok', msg, sheetName);
+      return { message: msg, spreadsheetName: sheetName };
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal memulihkan data dari Spreadsheet HK.';
+      this.recordSyncOutcome('error', msg);
+      throw new Error(msg);
+    }
+  }
+}
+
+export const hkStore = IS_CLOUDFLARE_RUNTIME
+  ? (undefined as unknown as HkStore)
+  : new HkStore();

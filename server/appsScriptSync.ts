@@ -23,7 +23,7 @@ export interface SheetsSyncPublicConfig {
 
 export interface AppsScriptCallResult {
   ok: boolean;
-  app?: 'FO' | 'MEAL' | 'MOD' | 'DASHBOARD';
+  app?: 'FO' | 'MEAL' | 'MOD' | 'DASHBOARD' | 'HK';
   spreadsheetName?: string;
   syncedCounts?: Record<string, number>;
   payload?: Record<string, unknown>;
@@ -194,7 +194,8 @@ export async function callGoogleAppsScript(options: {
     | 'sync_all'
     | 'fetch_all'
     | 'sync_sales_call'
-    | 'delete_sales_call';
+    | 'delete_sales_call'
+    | 'delete_submission';
   payload?: Record<string, unknown>;
   timeoutMs?: number;
 }): Promise<AppsScriptCallResult> {

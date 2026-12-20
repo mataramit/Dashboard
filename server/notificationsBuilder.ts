@@ -1,6 +1,7 @@
 import { isOfferOverdueOrNewCycle, type FoDatabaseState } from './foStore.ts';
 import type { MealRoleSnapshot } from './mealStore.ts';
 import type { ModSnapshot } from './modStore.ts';
+import type { HkSnapshot } from './hkStore.ts';
 import type { SalesCallRecord } from './salesStore.ts';
 import { doesDepartmentMatch } from './webPush.ts';
 import type { FleetSnapshot } from '../src/types/fleet.ts';
@@ -11,6 +12,7 @@ export type NotificationCategory =
   | 'fo_offer'
   | 'meal_feedback'
   | 'mod_report'
+  | 'hk_pa'
   | 'sales_call'
   | 'tv_alert';
 
@@ -22,6 +24,7 @@ export type NotificationTargetTab =
   | 'workorder'
   | 'meal'
   | 'mod'
+  | 'hk'
   | 'sales'
   | 'it';
 
@@ -30,7 +33,11 @@ export type NotificationTargetSubTab =
   | 'dashboard-tv'
   | 'remote'
   | 'users'
-  | 'offer-handle';
+  | 'offer-handle'
+  | 'pa'
+  | 'leader'
+  | 'report'
+  | 'settings';
 
 export interface UserNotificationItem {
   id: string;
@@ -74,6 +81,7 @@ export function buildUserNotifications(params: {
   foState: FoDatabaseState;
   mealSnapshot?: MealRoleSnapshot | null;
   modSnapshot?: ModSnapshot | null;
+  hkSnapshot?: HkSnapshot | null;
   salesCalls?: SalesCallRecord[] | null;
   fleetSnapshot?: FleetSnapshot | null;
   readState?: UserNotificationReadState | null;
@@ -87,6 +95,7 @@ export function buildUserNotifications(params: {
     foState,
     mealSnapshot,
     modSnapshot,
+    hkSnapshot,
     salesCalls,
     fleetSnapshot,
     readState,
@@ -100,6 +109,8 @@ export function buildUserNotifications(params: {
   const canMealHr = Boolean(perms.has('meal-hr'));
   const canMod = Boolean(perms.has('mod'));
   const canModSettings = Boolean(actor.isOwner || perms.has('mod-settings'));
+  const canHkPa = Boolean(perms.has('hk-pa') || perms.has('hk-settings'));
+  const canHkLeader = Boolean(actor.isOwner || perms.has('hk-leader'));
   const canSalesAdmin = Boolean(actor.isOwner || perms.has('sales-admin'));
   const canDashboardTv = Boolean(actor.isOwner || perms.has('dashboard-tv'));
 
@@ -269,6 +280,79 @@ export function buildUserNotifications(params: {
           message: `Masih ada ${totalSubSections - doneToday} area inspeksi MOD yang belum diselesaikan hari ini.`,
           timestamp: new Date().toISOString(),
           targetTab: 'mod',
+        });
+      }
+    }
+  }
+
+  // 5b. HK Public Area -> HK Leader Approver (shift ready for approval & team submissions) + HK PA staff approvals
+  if (hkSnapshot) {
+    if (canHkLeader) {
+      for (const pendingShift of hkSnapshot.recentPendingShifts.slice(0, 6)) {
+        if (pendingShift.status !== 'pending_approval') continue;
+        items.push({
+          id: `hk-pending:${pendingShift.reportDate}:${pendingShift.shift}:${pendingShift.lastSubmittedAt || pendingShift.submittedCount}`,
+          category: 'hk_pa',
+          severity: 'urgent',
+          title: `Menunggu Approval HK Leader · ${pendingShift.shiftLabel}`,
+          message: `Semua area PA (${pendingShift.submittedCount}/${pendingShift.totalAreas}) tanggal ${pendingShift.reportDate} telah disubmit (${pendingShift.lastSubmittedBy || 'Tim HK'}).`,
+          timestamp: pendingShift.lastSubmittedAt || new Date().toISOString(),
+          targetTab: 'hk',
+          targetSubTab: 'leader',
+        });
+      }
+
+      const recentPaSubs = hkSnapshot.reportSubmissions
+        .filter((s) => {
+          const ts = Date.parse(s.submittedAt);
+          return (
+            Number.isFinite(ts) &&
+            Date.now() - ts <= 48 * 60 * 60 * 1000 &&
+            s.staffKey.toLowerCase() !== actor.actorKey.toLowerCase()
+          );
+        })
+        .slice(0, 8);
+      for (const sub of recentPaSubs) {
+        const shiftTitle =
+          sub.shift === 'pagi'
+            ? 'Pagi'
+            : sub.shift === 'sore'
+              ? 'Sore'
+              : 'Malam';
+        items.push({
+          id: `hk-sub:${sub.id}:${sub.submittedAt}`,
+          category: 'hk_pa',
+          severity: 'info',
+          title: `HK PA ${shiftTitle}: ${sub.areaTitleSnapshot}`,
+          message: `${sub.staffName} (${sub.staffDepartment}) submit pukul ${sub.submittedTimeWita} (${sub.reportDate}).`,
+          timestamp: sub.submittedAt,
+          targetTab: 'hk',
+          targetSubTab: 'leader',
+        });
+      }
+    } else if (canHkPa) {
+      const recentApprovals = hkSnapshot.reportApprovals
+        .filter((a) => {
+          const ts = Date.parse(a.approvedAt);
+          return Number.isFinite(ts) && Date.now() - ts <= 48 * 60 * 60 * 1000;
+        })
+        .slice(0, 5);
+      for (const appItem of recentApprovals) {
+        const shiftTitle =
+          appItem.shift === 'pagi'
+            ? 'Pagi'
+            : appItem.shift === 'sore'
+              ? 'Sore'
+              : 'Malam';
+        items.push({
+          id: `hk-app:${appItem.id}:${appItem.approvedAt}`,
+          category: 'hk_pa',
+          severity: 'info',
+          title: `HK PA Shift ${shiftTitle} Approved (Done)`,
+          message: `Disetujui oleh ${appItem.approvedByName} pukul ${appItem.approvedTimeWita} (${appItem.reportDate}).`,
+          timestamp: appItem.approvedAt,
+          targetTab: 'hk',
+          targetSubTab: 'report',
         });
       }
     }

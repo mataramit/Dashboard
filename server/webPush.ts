@@ -34,18 +34,31 @@ export interface WebPushMessagePayload {
     | 'fo_offer'
     | 'meal_feedback'
     | 'mod_report'
+    | 'hk_pa'
     | 'sales_call'
     | 'tv_alert'
     | 'system';
   severity?: 'info' | 'warning' | 'urgent';
   tag?: string;
-  targetTab?: 'dashboard' | 'fo' | 'workorder' | 'meal' | 'mod' | 'sales' | 'it';
+  targetTab?:
+    | 'dashboard'
+    | 'fo'
+    | 'workorder'
+    | 'meal'
+    | 'mod'
+    | 'hk'
+    | 'sales'
+    | 'it';
   targetSubTab?:
     | 'signage'
     | 'dashboard-tv'
     | 'remote'
     | 'users'
-    | 'offer-handle';
+    | 'offer-handle'
+    | 'pa'
+    | 'leader'
+    | 'report'
+    | 'settings';
   timestamp?: string;
   requireInteraction?: boolean;
 }

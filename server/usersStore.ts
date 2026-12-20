@@ -36,6 +36,9 @@ export type MenuPermissionKey =
   | 'meal-hr'
   | 'mod'
   | 'mod-settings'
+  | 'hk-pa'
+  | 'hk-leader'
+  | 'hk-settings'
   | 'sales-call'
   | 'sales-admin'
   | 'it-speedtest'
@@ -58,6 +61,9 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'meal-hr',
   'mod',
   'mod-settings',
+  'hk-pa',
+  'hk-leader',
+  'hk-settings',
   'sales-call',
   'sales-admin',
   'it-speedtest',

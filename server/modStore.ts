@@ -2,6 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import {
   MOD_SECTIONS_TEMPLATE,
+  normalizeModPhotoConditionMode,
+  resolveModPhotoRequirement,
+  type ModPhotoConditionMode,
   type ModQuestionTemplate,
   type ModQuestionType,
   type ModSectionTemplate,
@@ -334,12 +337,30 @@ function normalizeSections(rawSections: unknown): ModSectionTemplate[] {
               ? Math.floor(maxSizeRaw)
               : 10
             : undefined;
+        const rawObj = rawQ as Partial<ModQuestionTemplate>;
+        const photoConditionMode =
+          type === 'photo'
+            ? normalizeModPhotoConditionMode(rawObj.photoConditionMode, Boolean(rawObj.required))
+            : undefined;
+        const photoDependsOnQuestionId =
+          type === 'photo' &&
+          photoConditionMode &&
+          photoConditionMode !== 'always_optional' &&
+          photoConditionMode !== 'always_required'
+            ? sanitizeShortText(rawObj.photoDependsOnQuestionId, 90) || undefined
+            : undefined;
+        const resolvedRequired =
+          type === 'photo'
+            ? photoConditionMode === 'always_required'
+            : Boolean(rawObj.required);
         questions.push({
           id: qId,
           label,
           type,
           ...(maxSizeMb ? { maxSizeMb } : {}),
-          required: Boolean((rawQ as Partial<ModQuestionTemplate>).required),
+          required: resolvedRequired,
+          ...(photoConditionMode ? { photoConditionMode } : {}),
+          ...(photoDependsOnQuestionId ? { photoDependsOnQuestionId } : {}),
         });
       }
 
@@ -968,12 +989,15 @@ export class ModStore {
             meaningfulCount += 1;
           }
         } else if (q.type === 'photo') {
-          const photoUrl = sanitizeMediaUrl(raw.photoUrl);
-          if (photoUrl) {
-            entry.photoUrl = photoUrl;
-            entry.photoFileName = sanitizeShortText(raw.photoFileName, 160);
-            entry.photoDriveFileId = sanitizeShortText(raw.photoDriveFileId, 160);
-            meaningfulCount += 1;
+          const photoRule = resolveModPhotoRequirement(subTpl.questions, q, rawAnswers);
+          if (!photoRule.disabled) {
+            const photoUrl = sanitizeMediaUrl(raw.photoUrl);
+            if (photoUrl) {
+              entry.photoUrl = photoUrl;
+              entry.photoFileName = sanitizeShortText(raw.photoFileName, 160);
+              entry.photoDriveFileId = sanitizeShortText(raw.photoDriveFileId, 160);
+              meaningfulCount += 1;
+            }
           }
           const remark = sanitizeShortText(raw.remark, 400);
           if (remark) {
@@ -982,15 +1006,21 @@ export class ModStore {
         }
       }
 
-      if (q.required) {
+      if (q.type === 'photo') {
+        const photoRule = resolveModPhotoRequirement(subTpl.questions, q, rawAnswers);
+        if (photoRule.disabled) {
+          delete entry.photoUrl;
+          delete entry.photoFileName;
+          delete entry.photoDriveFileId;
+        } else if (photoRule.required && !entry.photoUrl) {
+          throw new Error(`Foto wajib "${q.label}" belum diunggah (${photoRule.hint})`);
+        }
+      } else if (q.required) {
         if (q.type === 'yes_no' && !entry.yesNo) {
           throw new Error(`Pertanyaan wajib "${q.label}" belum dijawab (Yes/No).`);
         }
         if (q.type === 'text' && !entry.textValue) {
           throw new Error(`Pertanyaan wajib "${q.label}" belum diisi.`);
-        }
-        if (q.type === 'photo' && !entry.photoUrl) {
-          throw new Error(`Foto wajib "${q.label}" belum diunggah.`);
         }
       }
 
@@ -1467,6 +1497,8 @@ export class ModStore {
       type?: ModQuestionType;
       maxSizeMb?: number;
       required?: boolean;
+      photoConditionMode?: ModPhotoConditionMode;
+      photoDependsOnQuestionId?: string;
     },
     actor: ModActorInfo
   ): ModQuestionTemplate {
@@ -1486,8 +1518,23 @@ export class ModStore {
           ? Math.floor(maxRaw)
           : 10
         : undefined;
+    const photoConditionMode =
+      type === 'photo'
+        ? normalizeModPhotoConditionMode(input.photoConditionMode, Boolean(input.required))
+        : undefined;
+    const photoDependsOnQuestionId =
+      type === 'photo' &&
+      photoConditionMode &&
+      photoConditionMode !== 'always_optional' &&
+      photoConditionMode !== 'always_required'
+        ? sanitizeShortText(input.photoDependsOnQuestionId, 90) || undefined
+        : undefined;
     const required =
-      input.required !== undefined ? Boolean(input.required) : type !== 'photo';
+      type === 'photo'
+        ? photoConditionMode === 'always_required'
+        : input.required !== undefined
+          ? Boolean(input.required)
+          : true;
 
     const question: ModQuestionTemplate = {
       id: randomId('q'),
@@ -1495,13 +1542,15 @@ export class ModStore {
       type,
       ...(maxSizeMb ? { maxSizeMb } : {}),
       required,
+      ...(photoConditionMode ? { photoConditionMode } : {}),
+      ...(photoDependsOnQuestionId ? { photoDependsOnQuestionId } : {}),
     };
     sub.questions.push(question);
 
     this.pushHistory({
       category: 'mod_template_update',
       action: `Tambah Pertanyaan Sub No ${sub.no}`,
-      summary: `${actor.displayName} menambahkan pertanyaan (${type}, ${required ? 'Wajib' : 'Opsional'}) ke "${sub.title}": "${label}".`,
+      summary: `${actor.displayName} menambahkan pertanyaan (${type}, ${photoConditionMode || (required ? 'Wajib' : 'Opsional')}) ke "${sub.title}": "${label}".`,
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department,
@@ -1520,6 +1569,8 @@ export class ModStore {
       type?: ModQuestionType;
       maxSizeMb?: number;
       required?: boolean;
+      photoConditionMode?: ModPhotoConditionMode;
+      photoDependsOnQuestionId?: string;
     },
     actor: ModActorInfo
   ): ModQuestionTemplate {
@@ -1545,24 +1596,54 @@ export class ModStore {
       q.type = sanitizeQuestionType(patch.type, q.type);
     }
 
-    if (patch.required !== undefined) {
-      q.required = Boolean(patch.required);
-    }
-
     if (q.type === 'photo') {
       const maxRaw = Number(patch.maxSizeMb ?? q.maxSizeMb ?? 10);
       q.maxSizeMb =
         Number.isFinite(maxRaw) && maxRaw >= 1 && maxRaw <= 50
           ? Math.floor(maxRaw)
           : 10;
+
+      if (patch.photoConditionMode !== undefined) {
+        q.photoConditionMode = normalizeModPhotoConditionMode(
+          patch.photoConditionMode,
+          Boolean(patch.required ?? q.required)
+        );
+      } else if (patch.required !== undefined) {
+        q.photoConditionMode = patch.required
+          ? 'always_required'
+          : 'always_optional';
+      } else if (!q.photoConditionMode) {
+        q.photoConditionMode = q.required ? 'always_required' : 'always_optional';
+      }
+
+      if (
+        q.photoConditionMode === 'always_optional' ||
+        q.photoConditionMode === 'always_required'
+      ) {
+        delete q.photoDependsOnQuestionId;
+      } else if (patch.photoDependsOnQuestionId !== undefined) {
+        const cleanRef = sanitizeShortText(patch.photoDependsOnQuestionId, 90);
+        if (cleanRef && cleanRef !== q.id) {
+          q.photoDependsOnQuestionId = cleanRef;
+        } else {
+          delete q.photoDependsOnQuestionId;
+        }
+      }
+
+      q.required = q.photoConditionMode === 'always_required';
     } else {
       delete q.maxSizeMb;
+      delete q.photoConditionMode;
+      delete q.photoDependsOnQuestionId;
+      if (patch.required !== undefined) {
+        q.required = Boolean(patch.required);
+      }
     }
 
     this.pushHistory({
       category: 'mod_template_update',
       action: `Update Pertanyaan Sub No ${sub.no}`,
-      summary: `${actor.displayName} memperbarui pertanyaan di "${sub.title}" ("${oldLabel}" -> "${q.label}", tipe ${q.type}, ${q.required ? 'Wajib' : 'Opsional'}).`,
+      summary: `${actor.displayName} memperbarui pertanyaan di "${sub.title}" ("${oldLabel}" -> "${q.label}", tipe ${q.type}, ${q.photoConditionMode || (q.required ? 'Wajib' : 'Opsional')}).`,
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department,

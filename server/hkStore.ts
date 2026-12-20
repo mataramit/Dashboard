@@ -4,8 +4,13 @@ import {
   cloneDefaultHkPaAreas,
   getHkShiftMeta,
   HK_SHIFT_KEYS,
+  isHkPhotoModeRequiredFlag,
+  normalizeHkPaPhotoMode,
+  normalizeHkPaQuestionType,
+  resolveHkPhotoRequirement,
   type HkPaAreaTemplate,
   type HkPaQuestionTemplate,
+  type HkPaQuestionType,
   type HkShiftKey,
 } from '../src/data/hkPaTemplate.ts';
 import { encodeBytesToBase64 } from './salesStore.ts';
@@ -46,7 +51,9 @@ export type HkHistoryCategory =
 export interface HkPaAnswerEntry {
   questionId: string;
   questionLabelSnapshot?: string;
-  yesNo: 'yes' | 'no';
+  questionTypeSnapshot?: HkPaQuestionType;
+  yesNo?: 'yes' | 'no' | null;
+  textValue?: string;
   remark?: string;
   photoId: string;
   photoFileName?: string;
@@ -313,11 +320,30 @@ function normalizeAreas(raw: unknown): HkPaAreaTemplate[] {
       seenQIds.add(qId);
       const label = sanitizeShortText(qRec.label, 220);
       if (!label) continue;
+      const fallbackReq =
+        typeof qRec.photoRequired === 'boolean' ? qRec.photoRequired : true;
+      const qType = normalizeHkPaQuestionType(qRec.type);
+      const rawPhotoMode = normalizeHkPaPhotoMode(qRec.photoMode, fallbackReq);
+      const photoMode =
+        qType === 'text'
+          ? isHkPhotoModeRequiredFlag(rawPhotoMode)
+            ? 'required'
+            : 'optional'
+          : rawPhotoMode;
+      const textRequired =
+        qType === 'text'
+          ? typeof qRec.required === 'boolean'
+            ? qRec.required
+            : true
+          : undefined;
       questions.push({
         id: qId,
         label,
-        photoRequired:
-          typeof qRec.photoRequired === 'boolean' ? qRec.photoRequired : true,
+        ...(qType === 'text'
+          ? { type: 'text' as const, required: textRequired }
+          : {}),
+        photoRequired: isHkPhotoModeRequiredFlag(photoMode),
+        photoMode,
       });
     }
 
@@ -768,6 +794,7 @@ export class HkStore {
         string,
         {
           yesNo?: unknown;
+          textValue?: unknown;
           remark?: unknown;
           photoDataUrl?: unknown;
           photoId?: unknown;
@@ -823,11 +850,25 @@ export class HkStore {
 
     for (const q of area.questions) {
       const incoming = rawAnswers[q.id];
-      const yesNoRaw = incoming?.yesNo;
-      if (yesNoRaw !== 'yes' && yesNoRaw !== 'no') {
-        throw new Error(
-          `Pertanyaan "${q.label}" pada area "${area.title}" wajib dipilih Yes atau No.`
-        );
+      const qType = normalizeHkPaQuestionType(q.type);
+      let yesNoValue: 'yes' | 'no' | null = null;
+      let textValue = '';
+
+      if (qType === 'text') {
+        textValue = sanitizeShortText(incoming?.textValue, 1000);
+        if (q.required !== false && !textValue) {
+          throw new Error(
+            `Pertanyaan "${q.label}" pada area "${area.title}" wajib diisi.`
+          );
+        }
+      } else {
+        const yesNoRaw = incoming?.yesNo;
+        if (yesNoRaw !== 'yes' && yesNoRaw !== 'no') {
+          throw new Error(
+            `Pertanyaan "${q.label}" pada area "${area.title}" wajib dipilih Yes atau No.`
+          );
+        }
+        yesNoValue = yesNoRaw;
       }
 
       const remark = sanitizeShortText(incoming?.remark, 500);
@@ -839,26 +880,32 @@ export class HkStore {
       const incomingPhotoId =
         typeof incoming?.photoId === 'string' ? incoming.photoId.trim() : '';
 
+      const photoRule = resolveHkPhotoRequirement(
+        q,
+        qType === 'yes_no' ? yesNoValue : null
+      );
       let finalPhotoId = '';
-      if (photoDataUrl) {
-        const decoded = decodeBase64HkPhotoDataUrl(photoDataUrl);
-        finalPhotoId = randomId('hkimg');
-        photosToSave.push({
-          photoId: finalPhotoId,
-          bytes: decoded.bytes,
-          base64: decoded.base64,
-          mimeType: decoded.mimeType,
-        });
-      } else if (
-        incomingPhotoId &&
-        isSafePhotoId(incomingPhotoId) &&
-        existingSubmission?.answers?.[q.id]?.photoId === incomingPhotoId
-      ) {
-        finalPhotoId = incomingPhotoId;
-        keptPhotoIds.add(finalPhotoId);
+      if (!photoRule.disabled) {
+        if (photoDataUrl) {
+          const decoded = decodeBase64HkPhotoDataUrl(photoDataUrl);
+          finalPhotoId = randomId('hkimg');
+          photosToSave.push({
+            photoId: finalPhotoId,
+            bytes: decoded.bytes,
+            base64: decoded.base64,
+            mimeType: decoded.mimeType,
+          });
+        } else if (
+          incomingPhotoId &&
+          isSafePhotoId(incomingPhotoId) &&
+          existingSubmission?.answers?.[q.id]?.photoId === incomingPhotoId
+        ) {
+          finalPhotoId = incomingPhotoId;
+          keptPhotoIds.add(finalPhotoId);
+        }
       }
 
-      if (q.photoRequired && !finalPhotoId) {
+      if (!photoRule.disabled && photoRule.required && !finalPhotoId) {
         throw new Error(
           `Foto bukti wajib diunggah untuk pertanyaan "${q.label}" (${area.title}).`
         );
@@ -866,6 +913,7 @@ export class HkStore {
 
       const existingAnswer = existingSubmission?.answers?.[q.id];
       const keptDriveMeta =
+        !photoRule.disabled &&
         !photoDataUrl &&
         finalPhotoId &&
         existingAnswer?.photoId === finalPhotoId
@@ -882,10 +930,12 @@ export class HkStore {
       normalizedAnswers[q.id] = {
         questionId: q.id,
         questionLabelSnapshot: q.label,
-        yesNo: yesNoRaw,
+        questionTypeSnapshot: qType,
+        yesNo: qType === 'yes_no' ? yesNoValue : null,
+        ...(qType === 'text' && textValue ? { textValue } : {}),
         ...(remark ? { remark } : {}),
         photoId: finalPhotoId,
-        ...(fileName ? { photoFileName: fileName } : {}),
+        ...(finalPhotoId && fileName ? { photoFileName: fileName } : {}),
         ...keptDriveMeta,
       };
     }
@@ -1248,7 +1298,13 @@ export class HkStore {
 
   createQuestion(
     areaId: string,
-    payload: { label?: unknown; photoRequired?: unknown },
+    payload: {
+      label?: unknown;
+      type?: unknown;
+      required?: unknown;
+      photoRequired?: unknown;
+      photoMode?: unknown;
+    },
     actor: HkActorInfo
   ): HkPaQuestionTemplate {
     const area = this.state.areas.find((a) => a.id === areaId);
@@ -1259,20 +1315,35 @@ export class HkStore {
     if (!label) {
       throw new Error('Teks pertanyaan wajib diisi.');
     }
+    const qType = normalizeHkPaQuestionType(payload.type);
+    const fallbackReq =
+      typeof payload.photoRequired === 'boolean' ? payload.photoRequired : true;
+    const rawPhotoMode = normalizeHkPaPhotoMode(payload.photoMode, fallbackReq);
+    const photoMode =
+      qType === 'text'
+        ? isHkPhotoModeRequiredFlag(rawPhotoMode)
+          ? 'required'
+          : 'optional'
+        : rawPhotoMode;
     const question: HkPaQuestionTemplate = {
       id: randomId(`${area.id}-q`),
       label,
-      photoRequired:
-        typeof payload.photoRequired === 'boolean'
-          ? payload.photoRequired
-          : true,
+      ...(qType === 'text'
+        ? {
+            type: 'text' as const,
+            required:
+              typeof payload.required === 'boolean' ? payload.required : true,
+          }
+        : {}),
+      photoRequired: isHkPhotoModeRequiredFlag(photoMode),
+      photoMode,
     };
     area.questions.push(question);
 
     this.pushHistory({
       category: 'pa_settings',
       action: `Tambah Pertanyaan · ${area.title}`,
-      summary: `${actor.displayName} menambah pertanyaan "${label}" pada ${area.title}`,
+      summary: `${actor.displayName} menambah pertanyaan "${label}" (${qType === 'text' ? 'Isian Teks' : 'Yes/No'}) pada ${area.title}`,
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department || 'Housekeeping',
@@ -1286,7 +1357,13 @@ export class HkStore {
   updateQuestion(
     areaId: string,
     questionId: string,
-    patch: { label?: unknown; photoRequired?: unknown },
+    patch: {
+      label?: unknown;
+      type?: unknown;
+      required?: unknown;
+      photoRequired?: unknown;
+      photoMode?: unknown;
+    },
     actor: HkActorInfo
   ): HkPaQuestionTemplate {
     const area = this.state.areas.find((a) => a.id === areaId);
@@ -1304,8 +1381,41 @@ export class HkStore {
       }
       q.label = clean;
     }
-    if (typeof patch.photoRequired === 'boolean') {
+    const nextType =
+      patch.type !== undefined
+        ? normalizeHkPaQuestionType(patch.type)
+        : normalizeHkPaQuestionType(q.type);
+    if (nextType === 'text') {
+      q.type = 'text';
+      q.required =
+        typeof patch.required === 'boolean'
+          ? patch.required
+          : q.required !== false;
+    } else {
+      delete q.type;
+      delete q.required;
+    }
+    if (patch.photoMode !== undefined) {
+      const rawMode = normalizeHkPaPhotoMode(patch.photoMode, q.photoRequired);
+      const nextMode =
+        nextType === 'text'
+          ? isHkPhotoModeRequiredFlag(rawMode)
+            ? 'required'
+            : 'optional'
+          : rawMode;
+      q.photoMode = nextMode;
+      q.photoRequired = isHkPhotoModeRequiredFlag(nextMode);
+    } else if (typeof patch.photoRequired === 'boolean') {
+      const nextMode = patch.photoRequired ? 'required' : 'optional';
+      q.photoMode = nextMode;
       q.photoRequired = patch.photoRequired;
+    } else if (nextType === 'text') {
+      const normalized = normalizeHkPaPhotoMode(q.photoMode, q.photoRequired);
+      const collapsed = isHkPhotoModeRequiredFlag(normalized)
+        ? 'required'
+        : 'optional';
+      q.photoMode = collapsed;
+      q.photoRequired = collapsed === 'required';
     }
 
     this.pushHistory({

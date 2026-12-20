@@ -33,7 +33,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getModPhotoConditionShortLabel,
+  MOD_PHOTO_CONDITION_OPTIONS,
   MOD_SECTIONS_TEMPLATE,
+  normalizeModPhotoConditionMode,
+  resolveModPhotoRequirement,
+  type ModPhotoConditionMode,
   type ModQuestionTemplate,
   type ModQuestionType,
   type ModSectionTemplate,
@@ -308,11 +313,17 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   const [newQType, setNewQType] = useState<ModQuestionType>('yes_no');
   const [newQMaxMb, setNewQMaxMb] = useState('10');
   const [newQRequired, setNewQRequired] = useState(true);
+  const [newQPhotoMode, setNewQPhotoMode] =
+    useState<ModPhotoConditionMode>('always_optional');
+  const [newQPhotoDependsOn, setNewQPhotoDependsOn] = useState('');
   const [editingQId, setEditingQId] = useState<string | null>(null);
   const [editQLabel, setEditQLabel] = useState('');
   const [editQType, setEditQType] = useState<ModQuestionType>('yes_no');
   const [editQMaxMb, setEditQMaxMb] = useState('10');
   const [editQRequired, setEditQRequired] = useState(false);
+  const [editQPhotoMode, setEditQPhotoMode] =
+    useState<ModPhotoConditionMode>('always_optional');
+  const [editQPhotoDependsOn, setEditQPhotoDependsOn] = useState('');
   const [deletingQId, setDeletingQId] = useState<string | null>(null);
   const [deleteQReason, setDeleteQReason] = useState('');
   const [busyTemplateAction, setBusyTemplateAction] = useState(false);
@@ -894,20 +905,40 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
       return;
     }
 
-    const answers = draftAnswers[subId] || {};
+    const rawAnswers = draftAnswers[subId] || {};
+    const answers: Record<string, ModAnswerEntry> = { ...rawAnswers };
     for (const q of activeSubSection.questions) {
+      const entry = rawAnswers[q.id] || {};
+      if (q.type === 'photo') {
+        const photoRule = resolveModPhotoRequirement(
+          activeSubSection.questions,
+          q,
+          rawAnswers
+        );
+        if (photoRule.disabled) {
+          answers[q.id] = {
+            ...entry,
+            photoUrl: '',
+            photoFileName: '',
+            photoDriveFileId: '',
+          };
+          continue;
+        }
+        if (photoRule.required && !entry.photoUrl?.trim()) {
+          setErrorMsg(
+            `Foto wajib "${q.label}" belum diunggah (${photoRule.hint})`
+          );
+          return;
+        }
+        continue;
+      }
       if (!q.required) continue;
-      const entry = answers[q.id] || {};
       if (q.type === 'yes_no' && entry.yesNo !== 'yes' && entry.yesNo !== 'no') {
         setErrorMsg(`Pertanyaan wajib "${q.label}" belum dijawab (Yes/No).`);
         return;
       }
       if (q.type === 'text' && !entry.textValue?.trim()) {
         setErrorMsg(`Pertanyaan wajib "${q.label}" belum diisi.`);
-        return;
-      }
-      if (q.type === 'photo' && !entry.photoUrl?.trim()) {
-        setErrorMsg(`Foto wajib "${q.label}" belum diunggah.`);
         return;
       }
     }
@@ -1300,14 +1331,24 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     setBusyTemplateAction(true);
     setErrorMsg(null);
     try {
+      const isPhoto = newQType === 'photo';
       const res = await createModQuestion(tmplSub.id, {
         label: newQLabel.trim(),
         type: newQType,
-        maxSizeMb: newQType === 'photo' ? Number(newQMaxMb) || 10 : undefined,
-        required: newQRequired,
+        maxSizeMb: isPhoto ? Number(newQMaxMb) || 10 : undefined,
+        required: isPhoto ? newQPhotoMode === 'always_required' : newQRequired,
+        photoConditionMode: isPhoto ? newQPhotoMode : undefined,
+        photoDependsOnQuestionId:
+          isPhoto &&
+          newQPhotoMode !== 'always_optional' &&
+          newQPhotoMode !== 'always_required' &&
+          newQPhotoDependsOn
+            ? newQPhotoDependsOn
+            : undefined,
       });
       setSnapshot(res.state);
       setNewQLabel('');
+      setNewQPhotoDependsOn('');
       setNoticeMsg(`Pertanyaan baru ditambahkan ke Sub-Section No. ${tmplSub.no}.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menambah pertanyaan.');
@@ -1321,11 +1362,19 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     setBusyTemplateAction(true);
     setErrorMsg(null);
     try {
+      const isPhoto = editQType === 'photo';
       const res = await updateModQuestion(tmplSub.id, questionId, {
         label: editQLabel.trim(),
         type: editQType,
-        maxSizeMb: editQType === 'photo' ? Number(editQMaxMb) || 10 : undefined,
-        required: editQRequired,
+        maxSizeMb: isPhoto ? Number(editQMaxMb) || 10 : undefined,
+        required: isPhoto ? editQPhotoMode === 'always_required' : editQRequired,
+        photoConditionMode: isPhoto ? editQPhotoMode : undefined,
+        photoDependsOnQuestionId:
+          isPhoto &&
+          editQPhotoMode !== 'always_optional' &&
+          editQPhotoMode !== 'always_required'
+            ? editQPhotoDependsOn
+            : undefined,
       });
       setSnapshot(res.state);
       setEditingQId(null);
@@ -1339,12 +1388,25 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
 
   const handleToggleQuestionRequired = async (q: ModQuestionTemplate) => {
     if (!tmplSub) return;
-    const nextRequired = !q.required;
+    const isPhoto = q.type === 'photo';
+    const currentMode = isPhoto
+      ? normalizeModPhotoConditionMode(q.photoConditionMode, q.required)
+      : null;
+    const nextRequired = isPhoto
+      ? currentMode !== 'always_required'
+      : !q.required;
     setBusyTemplateAction(true);
     setErrorMsg(null);
     try {
       const res = await updateModQuestion(tmplSub.id, q.id, {
         required: nextRequired,
+        ...(isPhoto
+          ? {
+              photoConditionMode: nextRequired
+                ? 'always_required'
+                : 'always_optional',
+            }
+          : {}),
       });
       setSnapshot(res.state);
       setNoticeMsg(
@@ -2347,46 +2409,91 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                       );
                     }
 
-                    // photo upload question (max 10 MB Google Drive)
+                    // photo upload question (supports optional, required, or conditional Yes/No rules)
+                    const photoRule = resolveModPhotoRequirement(
+                      activeSubSection.questions,
+                      q,
+                      currentSubDraft
+                    );
+                    const uploadDisabled = photoBusy || photoRule.disabled;
                     return (
                       <div
                         key={q.id}
-                        className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3.5 space-y-2.5"
+                        className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
+                          photoRule.disabled
+                            ? 'border-slate-600/50 bg-[#0B1B36]/55'
+                            : photoRule.required && !ans.photoUrl
+                              ? 'border-amber-400/50 bg-[#0B1B36]'
+                              : 'border-[#254578] bg-[#0B1B36]'
+                        }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="text-xs sm:text-sm font-medium text-white">
-                            {idx + 1}. {q.label}
-                            {q.required ? (
-                              <span className="ml-1.5 text-[10px] font-bold uppercase text-amber-300">
-                                * Wajib
-                              </span>
-                            ) : (
-                              <span className="ml-1.5 text-[10px] font-medium text-slate-400">
-                                (Opsional)
-                              </span>
+                          <div className="space-y-0.5 min-w-0">
+                            <p className="text-xs sm:text-sm font-medium text-white">
+                              {idx + 1}. {q.label}
+                              {photoRule.disabled ? (
+                                <span className="ml-1.5 text-[10px] font-bold uppercase text-slate-400">
+                                  (Nonaktif)
+                                </span>
+                              ) : photoRule.required ? (
+                                <span className="ml-1.5 text-[10px] font-bold uppercase text-amber-300">
+                                  * Wajib
+                                </span>
+                              ) : (
+                                <span className="ml-1.5 text-[10px] font-medium text-slate-400">
+                                  (Opsional)
+                                </span>
+                              )}
+                            </p>
+                            {photoRule.isConditional && (
+                              <p
+                                className={`text-[11px] ${
+                                  photoRule.disabled
+                                    ? 'text-slate-400'
+                                    : photoRule.required
+                                      ? 'text-amber-200/90'
+                                      : 'text-sky-200/80'
+                                }`}
+                              >
+                                {photoRule.hint}
+                              </p>
                             )}
-                          </p>
+                          </div>
 
-                          <label className="min-h-[40px] px-4 py-2 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer">
+                          <label
+                            className={`min-h-[40px] px-4 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+                              uploadDisabled
+                                ? 'border-slate-600/50 bg-slate-800/60 text-slate-400 cursor-not-allowed opacity-70'
+                                : 'border-[#254578] bg-[#132B52] hover:bg-[#193768] text-white cursor-pointer'
+                            }`}
+                          >
                             {photoBusy ? (
                               <Loader2 className="w-4 h-4 animate-spin text-[#E7C675]" />
                             ) : (
-                              <Upload className="w-4 h-4 text-[#E7C675]" />
+                              <Upload
+                                className={`w-4 h-4 ${
+                                  photoRule.disabled
+                                    ? 'text-slate-500'
+                                    : 'text-[#E7C675]'
+                                }`}
+                              />
                             )}
                             <span>
                               {photoBusy
                                 ? 'Mengunggah...'
-                                : `Upload Foto (Maks ${q.maxSizeMb || 10} MB)`}
+                                : photoRule.disabled
+                                  ? 'Upload Dinonaktifkan'
+                                  : `Upload Foto (Maks ${q.maxSizeMb || 10} MB)`}
                             </span>
                             <input
                               type="file"
                               accept="image/*"
                               capture="environment"
-                              disabled={photoBusy}
+                              disabled={uploadDisabled}
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
                                 e.target.value = '';
-                                if (file) {
+                                if (file && !photoRule.disabled) {
                                   void handleUploadInspectionPhoto(
                                     activeSubSection,
                                     q.id,
@@ -2401,7 +2508,13 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                         </div>
 
                         {ans.photoUrl && (
-                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E3A63] bg-[#081428] p-2.5">
+                          <div
+                            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-2.5 ${
+                              photoRule.disabled
+                                ? 'border-slate-600/50 bg-[#081428]/50 opacity-55'
+                                : 'border-[#1E3A63] bg-[#081428]'
+                            }`}
+                          >
                             <div className="flex items-center gap-3 min-w-0">
                               <img
                                 src={ans.photoUrl}
@@ -2412,16 +2525,22 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                                 <p className="text-xs font-semibold text-white truncate">
                                   {ans.photoFileName || 'Foto Terunggah'}
                                 </p>
-                                {!ans.photoUrl.startsWith('data:image/') && (
-                                  <a
-                                    href={ans.photoUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="text-[11px] text-[#E7C675] hover:underline inline-flex items-center gap-1"
-                                  >
-                                    <span>Buka Foto</span>
-                                    <ExternalLink className="w-3 h-3" />
-                                  </a>
+                                {photoRule.disabled ? (
+                                  <p className="text-[11px] text-amber-200/80">
+                                    Tidak akan dikirim selama upload dinonaktifkan.
+                                  </p>
+                                ) : (
+                                  !ans.photoUrl.startsWith('data:image/') && (
+                                    <a
+                                      href={ans.photoUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[11px] text-[#E7C675] hover:underline inline-flex items-center gap-1"
+                                    >
+                                      <span>Buka Foto</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )
                                 )}
                               </div>
                             </div>
@@ -3134,37 +3253,91 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                                       <div className="flex flex-wrap items-center gap-2">
                                         <select
                                           value={editQType}
-                                          onChange={(e) =>
-                                            setEditQType(e.target.value as ModQuestionType)
-                                          }
+                                          onChange={(e) => {
+                                            const nextT = e.target.value as ModQuestionType;
+                                            setEditQType(nextT);
+                                            if (nextT === 'photo') {
+                                              setEditQPhotoMode(
+                                                editQRequired
+                                                  ? 'always_required'
+                                                  : 'always_optional'
+                                              );
+                                            }
+                                          }}
                                           className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
                                         >
                                           <option value="yes_no">Yes / No + Remark</option>
                                           <option value="text">Teks / Isian</option>
                                           <option value="photo">Upload Foto</option>
                                         </select>
-                                        <select
-                                          value={editQRequired ? 'required' : 'optional'}
-                                          onChange={(e) =>
-                                            setEditQRequired(e.target.value === 'required')
-                                          }
-                                          className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
-                                        >
-                                          <option value="optional">Opsional</option>
-                                          <option value="required">Wajib</option>
-                                        </select>
-                                        {editQType === 'photo' && (
-                                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
-                                            <span>Maks MB:</span>
-                                            <input
-                                              type="number"
-                                              min={1}
-                                              max={50}
-                                              value={editQMaxMb}
-                                              onChange={(e) => setEditQMaxMb(e.target.value)}
-                                              className="w-16 min-h-[34px] px-2 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
-                                            />
-                                          </label>
+                                        {editQType === 'photo' ? (
+                                          <>
+                                            <select
+                                              value={editQPhotoMode}
+                                              onChange={(e) =>
+                                                setEditQPhotoMode(
+                                                  e.target.value as ModPhotoConditionMode
+                                                )
+                                              }
+                                              className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                                            >
+                                              {MOD_PHOTO_CONDITION_OPTIONS.map((opt) => (
+                                                <option key={opt.value} value={opt.value}>
+                                                  {opt.label}
+                                                </option>
+                                              ))}
+                                            </select>
+                                            {editQPhotoMode !== 'always_optional' &&
+                                              editQPhotoMode !== 'always_required' && (
+                                                <select
+                                                  value={editQPhotoDependsOn}
+                                                  onChange={(e) =>
+                                                    setEditQPhotoDependsOn(e.target.value)
+                                                  }
+                                                  className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white max-w-[260px]"
+                                                >
+                                                  <option value="">
+                                                    Acuan: Otomatis (Yes/No sebelumnya)
+                                                  </option>
+                                                  {tmplSub.questions
+                                                    .filter(
+                                                      (item) =>
+                                                        item.type === 'yes_no' &&
+                                                        item.id !== q.id
+                                                    )
+                                                    .map((item, yIdx) => (
+                                                      <option key={item.id} value={item.id}>
+                                                        Yes/No {yIdx + 1}:{' '}
+                                                        {item.label.length > 42
+                                                          ? `${item.label.slice(0, 40)}...`
+                                                          : item.label}
+                                                      </option>
+                                                    ))}
+                                                </select>
+                                              )}
+                                            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
+                                              <span>Maks MB:</span>
+                                              <input
+                                                type="number"
+                                                min={1}
+                                                max={50}
+                                                value={editQMaxMb}
+                                                onChange={(e) => setEditQMaxMb(e.target.value)}
+                                                className="w-16 min-h-[34px] px-2 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                                              />
+                                            </label>
+                                          </>
+                                        ) : (
+                                          <select
+                                            value={editQRequired ? 'required' : 'optional'}
+                                            onChange={(e) =>
+                                              setEditQRequired(e.target.value === 'required')
+                                            }
+                                            className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] text-xs text-white"
+                                          >
+                                            <option value="optional">Opsional</option>
+                                            <option value="required">Wajib</option>
+                                          </select>
                                         )}
                                       </div>
                                       <div className="inline-flex items-center gap-1.5">
@@ -3206,14 +3379,27 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                                           type="button"
                                           disabled={busyTemplateAction}
                                           onClick={() => void handleToggleQuestionRequired(q)}
-                                          title="Klik untuk ubah Wajib / Opsional"
+                                          title={
+                                            q.type === 'photo'
+                                              ? 'Klik untuk cepat ubah Wajib / Opsional, atau klik Edit untuk aturan Ya/Tidak'
+                                              : 'Klik untuk ubah Wajib / Opsional'
+                                          }
                                           className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded border cursor-pointer transition-colors disabled:opacity-50 ${
-                                            q.required
-                                              ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 hover:bg-amber-500/30'
-                                              : 'bg-slate-500/15 border-slate-400/35 text-slate-300 hover:bg-slate-500/25'
+                                            q.type === 'photo' &&
+                                            q.photoConditionMode &&
+                                            q.photoConditionMode !== 'always_optional' &&
+                                            q.photoConditionMode !== 'always_required'
+                                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 hover:bg-sky-500/30'
+                                              : q.required
+                                                ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 hover:bg-amber-500/30'
+                                                : 'bg-slate-500/15 border-slate-400/35 text-slate-300 hover:bg-slate-500/25'
                                           }`}
                                         >
-                                          {q.required ? 'Wajib' : 'Opsional'}
+                                          {q.type === 'photo'
+                                            ? getModPhotoConditionShortLabel(q)
+                                            : q.required
+                                              ? 'Wajib'
+                                              : 'Opsional'}
                                         </button>
                                       </div>
                                     </div>
@@ -3249,6 +3435,15 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                                           setEditQType(q.type);
                                           setEditQMaxMb(String(q.maxSizeMb || 10));
                                           setEditQRequired(Boolean(q.required));
+                                          setEditQPhotoMode(
+                                            normalizeModPhotoConditionMode(
+                                              q.photoConditionMode,
+                                              q.required
+                                            )
+                                          );
+                                          setEditQPhotoDependsOn(
+                                            q.photoDependsOnQuestionId || ''
+                                          );
                                           setDeletingQId(null);
                                         }}
                                         className="p-1.5 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-[#E7C675] cursor-pointer"
@@ -3322,6 +3517,10 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                                 const nextType = e.target.value as ModQuestionType;
                                 setNewQType(nextType);
                                 setNewQRequired(nextType !== 'photo');
+                                if (nextType === 'photo') {
+                                  setNewQPhotoMode('always_optional');
+                                  setNewQPhotoDependsOn('');
+                                }
                               }}
                               className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
                             >
@@ -3329,28 +3528,70 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                               <option value="text">Teks / Isian</option>
                               <option value="photo">Upload Foto</option>
                             </select>
-                            <select
-                              value={newQRequired ? 'required' : 'optional'}
-                              onChange={(e) =>
-                                setNewQRequired(e.target.value === 'required')
-                              }
-                              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
-                            >
-                              <option value="optional">Opsional</option>
-                              <option value="required">Wajib</option>
-                            </select>
-                            {newQType === 'photo' && (
-                              <label className="inline-flex items-center gap-1.5 text-xs text-slate-300">
-                                <span>Maks MB:</span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={50}
-                                  value={newQMaxMb}
-                                  onChange={(e) => setNewQMaxMb(e.target.value)}
-                                  className="w-16 min-h-[36px] px-2 py-1 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
-                                />
-                              </label>
+                            {newQType === 'photo' ? (
+                              <>
+                                <select
+                                  value={newQPhotoMode}
+                                  onChange={(e) =>
+                                    setNewQPhotoMode(
+                                      e.target.value as ModPhotoConditionMode
+                                    )
+                                  }
+                                  className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                                >
+                                  {MOD_PHOTO_CONDITION_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                {newQPhotoMode !== 'always_optional' &&
+                                  newQPhotoMode !== 'always_required' && (
+                                    <select
+                                      value={newQPhotoDependsOn}
+                                      onChange={(e) =>
+                                        setNewQPhotoDependsOn(e.target.value)
+                                      }
+                                      className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white max-w-[260px]"
+                                    >
+                                      <option value="">
+                                        Acuan: Otomatis (Yes/No sebelumnya)
+                                      </option>
+                                      {tmplSub.questions
+                                        .filter((item) => item.type === 'yes_no')
+                                        .map((item, yIdx) => (
+                                          <option key={item.id} value={item.id}>
+                                            Yes/No {yIdx + 1}:{' '}
+                                            {item.label.length > 42
+                                              ? `${item.label.slice(0, 40)}...`
+                                              : item.label}
+                                          </option>
+                                        ))}
+                                    </select>
+                                  )}
+                                <label className="inline-flex items-center gap-1.5 text-xs text-slate-300">
+                                  <span>Maks MB:</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={50}
+                                    value={newQMaxMb}
+                                    onChange={(e) => setNewQMaxMb(e.target.value)}
+                                    className="w-16 min-h-[36px] px-2 py-1 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                                  />
+                                </label>
+                              </>
+                            ) : (
+                              <select
+                                value={newQRequired ? 'required' : 'optional'}
+                                onChange={(e) =>
+                                  setNewQRequired(e.target.value === 'required')
+                                }
+                                className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
+                              >
+                                <option value="optional">Opsional</option>
+                                <option value="required">Wajib</option>
+                              </select>
                             )}
                           </div>
                           <button

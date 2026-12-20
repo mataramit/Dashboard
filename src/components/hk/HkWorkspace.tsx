@@ -29,9 +29,18 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getHkPhotoModeShortLabel,
   getHkShiftMeta,
+  HK_PA_PHOTO_MODE_OPTIONS,
+  HK_PA_QUESTION_TYPE_OPTIONS,
   HK_SHIFTS,
+  isHkPhotoModeRequiredFlag,
+  normalizeHkPaPhotoMode,
+  normalizeHkPaQuestionType,
+  resolveHkPhotoRequirement,
   type HkPaAreaTemplate,
+  type HkPaPhotoMode,
+  type HkPaQuestionType,
   type HkShiftKey,
 } from '../../data/hkPaTemplate';
 import type { AuthUserSession } from '../../services/authClient';
@@ -163,14 +172,23 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
   const [newQuestionByArea, setNewQuestionByArea] = useState<
     Record<string, string>
   >({});
-  const [newQuestionPhotoReqByArea, setNewQuestionPhotoReqByArea] = useState<
+  const [newQuestionTypeByArea, setNewQuestionTypeByArea] = useState<
+    Record<string, HkPaQuestionType>
+  >({});
+  const [newQuestionRequiredByArea, setNewQuestionRequiredByArea] = useState<
     Record<string, boolean>
+  >({});
+  const [newQuestionPhotoModeByArea, setNewQuestionPhotoModeByArea] = useState<
+    Record<string, HkPaPhotoMode>
   >({});
   const [editingQuestion, setEditingQuestion] = useState<{
     areaId: string;
     questionId: string;
     label: string;
+    type: HkPaQuestionType;
+    required: boolean;
     photoRequired: boolean;
+    photoMode: HkPaPhotoMode;
   } | null>(null);
   const [settingsBusyId, setSettingsBusyId] = useState<string | null>(null);
   const [settingsExpandedAreaId, setSettingsExpandedAreaId] = useState<
@@ -277,7 +295,8 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
         } else if (existingSub?.answers?.[q.id]) {
           const saved = existingSub.answers[q.id];
           result[q.id] = {
-            yesNo: saved.yesNo,
+            yesNo: saved.yesNo ?? null,
+            textValue: saved.textValue || '',
             remark: saved.remark || '',
             photoId: saved.photoId,
             photoFileName: saved.photoFileName,
@@ -285,6 +304,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
         } else {
           result[q.id] = {
             yesNo: null,
+            textValue: '',
             remark: '',
           };
         }
@@ -308,7 +328,11 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
           [key]: {
             ...baseAreaDraft,
             [questionId]: {
-              ...(baseAreaDraft[questionId] || { yesNo: null, remark: '' }),
+              ...(baseAreaDraft[questionId] || {
+                yesNo: null,
+                textValue: '',
+                remark: '',
+              }),
               ...patch,
             },
           },
@@ -357,7 +381,8 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     const payloadAnswers: Record<
       string,
       {
-        yesNo: 'yes' | 'no';
+        yesNo?: 'yes' | 'no' | null;
+        textValue?: string;
         remark?: string;
         photoDataUrl?: string;
         photoId?: string;
@@ -367,15 +392,29 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
 
     for (const q of area.questions) {
       const entry = draft[q.id];
-      if (!entry || (entry.yesNo !== 'yes' && entry.yesNo !== 'no')) {
+      const qType = normalizeHkPaQuestionType(q.type);
+      if (qType === 'text') {
+        const cleanText = (entry?.textValue || '').trim();
+        if (q.required !== false && !cleanText) {
+          setAreaSubmitErrors((prev) => ({
+            ...prev,
+            [key]: `Jawaban wajib diisi pada item "${q.label}".`,
+          }));
+          return;
+        }
+      } else if (!entry || (entry.yesNo !== 'yes' && entry.yesNo !== 'no')) {
         setAreaSubmitErrors((prev) => ({
           ...prev,
           [key]: `Pilih Yes atau No pada item "${q.label}".`,
         }));
         return;
       }
-      const hasPhoto = Boolean(entry.photoDataUrl || entry.photoId);
-      if (q.photoRequired && !hasPhoto) {
+      const photoRule = resolveHkPhotoRequirement(
+        q,
+        qType === 'yes_no' ? entry?.yesNo : null
+      );
+      const hasPhoto = Boolean(entry?.photoDataUrl || entry?.photoId);
+      if (!photoRule.disabled && photoRule.required && !hasPhoto) {
         setAreaSubmitErrors((prev) => ({
           ...prev,
           [key]: `Foto bukti wajib diunggah pada item "${q.label}".`,
@@ -383,13 +422,20 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
         return;
       }
       payloadAnswers[q.id] = {
-        yesNo: entry.yesNo,
-        ...(entry.remark.trim() ? { remark: entry.remark.trim() } : {}),
-        ...(entry.photoDataUrl ? { photoDataUrl: entry.photoDataUrl } : {}),
-        ...(entry.photoId && !entry.photoDataUrl
+        yesNo: qType === 'yes_no' ? entry.yesNo : null,
+        ...(qType === 'text' && (entry?.textValue || '').trim()
+          ? { textValue: (entry?.textValue || '').trim() }
+          : {}),
+        ...(entry?.remark.trim() ? { remark: entry.remark.trim() } : {}),
+        ...(!photoRule.disabled && entry?.photoDataUrl
+          ? { photoDataUrl: entry.photoDataUrl }
+          : {}),
+        ...(!photoRule.disabled && entry?.photoId && !entry?.photoDataUrl
           ? { photoId: entry.photoId }
           : {}),
-        ...(entry.photoFileName ? { photoFileName: entry.photoFileName } : {}),
+        ...(!photoRule.disabled && entry?.photoFileName
+          ? { photoFileName: entry.photoFileName }
+          : {}),
       };
     }
 
@@ -625,11 +671,24 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     setSettingsBusyId(areaId);
     setError(null);
     try {
-      const photoRequired =
-        typeof newQuestionPhotoReqByArea[areaId] === 'boolean'
-          ? newQuestionPhotoReqByArea[areaId]
-          : true;
-      const res = await createHkPaQuestion(areaId, { label, photoRequired });
+      const qType: HkPaQuestionType =
+        newQuestionTypeByArea[areaId] ?? 'yes_no';
+      const rawPhotoMode: HkPaPhotoMode =
+        newQuestionPhotoModeByArea[areaId] ?? 'required';
+      const photoMode: HkPaPhotoMode =
+        qType === 'text'
+          ? isHkPhotoModeRequiredFlag(rawPhotoMode)
+            ? 'required'
+            : 'optional'
+          : rawPhotoMode;
+      const textRequired = newQuestionRequiredByArea[areaId] ?? true;
+      const res = await createHkPaQuestion(areaId, {
+        label,
+        type: qType,
+        ...(qType === 'text' ? { required: textRequired } : {}),
+        photoRequired: isHkPhotoModeRequiredFlag(photoMode),
+        photoMode,
+      });
       setSnapshot(res.state);
       setNewQuestionByArea((prev) => ({ ...prev, [areaId]: '' }));
       setNotice(`Pertanyaan "${res.question.label}" ditambahkan.`);
@@ -647,12 +706,23 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     setSettingsBusyId(editingQuestion.questionId);
     setError(null);
     try {
+      const nextPhotoMode: HkPaPhotoMode =
+        editingQuestion.type === 'text'
+          ? isHkPhotoModeRequiredFlag(editingQuestion.photoMode)
+            ? 'required'
+            : 'optional'
+          : editingQuestion.photoMode;
       const res = await updateHkPaQuestion(
         editingQuestion.areaId,
         editingQuestion.questionId,
         {
           label: editingQuestion.label.trim(),
-          photoRequired: editingQuestion.photoRequired,
+          type: editingQuestion.type,
+          ...(editingQuestion.type === 'text'
+            ? { required: editingQuestion.required }
+            : {}),
+          photoRequired: isHkPhotoModeRequiredFlag(nextPhotoMode),
+          photoMode: nextPhotoMode,
         }
       );
       setSnapshot(res.state);
@@ -1272,8 +1342,15 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                           {area.questions.map((q, qIdx) => {
                             const entry = draft[q.id] || {
                               yesNo: null,
+                              textValue: '',
                               remark: '',
                             };
+                            const qType = normalizeHkPaQuestionType(q.type);
+                            const isTextQuestion = qType === 'text';
+                            const photoRule = resolveHkPhotoRequirement(
+                              q,
+                              isTextQuestion ? null : entry.yesNo
+                            );
                             const hasPhoto = Boolean(
                               entry.photoDataUrl || entry.photoId
                             );
@@ -1283,64 +1360,96 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                 className="rounded-xl border border-[#1E3A63] bg-[#0E2242] p-3.5 sm:p-4 space-y-3"
                               >
                                 <div className="flex flex-wrap items-start justify-between gap-2">
-                                  <p className="text-xs sm:text-sm font-bold text-white">
-                                    {qIdx + 1}. {q.label}
-                                  </p>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <p className="text-xs sm:text-sm font-bold text-white">
+                                      {qIdx + 1}. {q.label}
+                                    </p>
+                                    {isTextQuestion && (
+                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md border bg-sky-500/15 text-sky-200 border-sky-400/35">
+                                        {q.required === false
+                                          ? 'Isian Opsional'
+                                          : 'Isian Wajib *'}
+                                      </span>
+                                    )}
+                                  </div>
                                   <span
                                     className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
-                                      hasPhoto
-                                        ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35'
-                                        : q.photoRequired
-                                          ? 'bg-amber-500/15 text-amber-200 border-amber-400/35'
-                                          : 'bg-[#132B52] text-slate-300 border-[#254578]'
+                                      photoRule.disabled
+                                        ? 'bg-slate-700/50 text-slate-300 border-slate-500/40'
+                                        : hasPhoto
+                                          ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35'
+                                          : photoRule.required
+                                            ? 'bg-amber-500/15 text-amber-200 border-amber-400/35'
+                                            : 'bg-[#132B52] text-slate-300 border-[#254578]'
                                     }`}
                                   >
-                                    {hasPhoto
-                                      ? 'Foto Terlampir'
-                                      : q.photoRequired
-                                        ? 'Foto Wajib *'
-                                        : 'Foto Opsional'}
+                                    {photoRule.disabled
+                                      ? photoRule.statusLabel
+                                      : hasPhoto
+                                        ? 'Foto Terlampir'
+                                        : photoRule.statusLabel}
                                   </span>
                                 </div>
 
-                                {/* Yes / No Radio Buttons */}
-                                <div className="grid grid-cols-2 gap-2.5 max-w-xs">
-                                  <button
-                                    type="button"
-                                    disabled={isShiftApproved}
-                                    onClick={() =>
-                                      updateQuestionDraft(area, q.id, {
-                                        yesNo: 'yes',
-                                      })
-                                    }
-                                    className={`min-h-[42px] px-4 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
-                                      entry.yesNo === 'yes'
-                                        ? 'bg-emerald-500 text-white border-emerald-400'
-                                        : 'bg-[#132B52] text-slate-200 border-[#254578] hover:border-emerald-400/60'
-                                    }`}
-                                  >
-                                    <Check className="w-4 h-4" />
-                                    <span>YES</span>
-                                  </button>
+                                {isTextQuestion ? (
+                                  <div>
+                                    <textarea
+                                      rows={2}
+                                      disabled={isShiftApproved}
+                                      value={entry.textValue || ''}
+                                      onChange={(e) =>
+                                        updateQuestionDraft(area, q.id, {
+                                          textValue: e.target.value,
+                                        })
+                                      }
+                                      placeholder={
+                                        q.required === false
+                                          ? 'Tulis jawaban Anda (opsional)...'
+                                          : 'Tulis jawaban Anda...'
+                                      }
+                                      className="w-full min-h-[68px] px-3 py-2 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853] disabled:opacity-60 resize-y"
+                                    />
+                                  </div>
+                                ) : (
+                                  /* Yes / No Radio Buttons */
+                                  <div className="grid grid-cols-2 gap-2.5 max-w-xs">
+                                    <button
+                                      type="button"
+                                      disabled={isShiftApproved}
+                                      onClick={() =>
+                                        updateQuestionDraft(area, q.id, {
+                                          yesNo: 'yes',
+                                        })
+                                      }
+                                      className={`min-h-[42px] px-4 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                                        entry.yesNo === 'yes'
+                                          ? 'bg-emerald-500 text-white border-emerald-400'
+                                          : 'bg-[#132B52] text-slate-200 border-[#254578] hover:border-emerald-400/60'
+                                      }`}
+                                    >
+                                      <Check className="w-4 h-4" />
+                                      <span>YES</span>
+                                    </button>
 
-                                  <button
-                                    type="button"
-                                    disabled={isShiftApproved}
-                                    onClick={() =>
-                                      updateQuestionDraft(area, q.id, {
-                                        yesNo: 'no',
-                                      })
-                                    }
-                                    className={`min-h-[42px] px-4 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
-                                      entry.yesNo === 'no'
-                                        ? 'bg-rose-500 text-white border-rose-400'
-                                        : 'bg-[#132B52] text-slate-200 border-[#254578] hover:border-rose-400/60'
-                                    }`}
-                                  >
-                                    <X className="w-4 h-4" />
-                                    <span>NO</span>
-                                  </button>
-                                </div>
+                                    <button
+                                      type="button"
+                                      disabled={isShiftApproved}
+                                      onClick={() =>
+                                        updateQuestionDraft(area, q.id, {
+                                          yesNo: 'no',
+                                        })
+                                      }
+                                      className={`min-h-[42px] px-4 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                                        entry.yesNo === 'no'
+                                          ? 'bg-rose-500 text-white border-rose-400'
+                                          : 'bg-[#132B52] text-slate-200 border-[#254578] hover:border-rose-400/60'
+                                      }`}
+                                    >
+                                      <X className="w-4 h-4" />
+                                      <span>NO</span>
+                                    </button>
+                                  </div>
+                                )}
 
                                 {/* Remark Input */}
                                 <div>
@@ -1354,7 +1463,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                       })
                                     }
                                     placeholder={
-                                      entry.yesNo === 'no'
+                                      !isTextQuestion && entry.yesNo === 'no'
                                         ? 'Tulis kendala / keterangan temuan (disarankan)...'
                                         : 'Catatan tambahan (opsional)...'
                                     }
@@ -1362,98 +1471,136 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                   />
                                 </div>
 
-                                {/* Mandatory Photo Upload + Preview */}
-                                <div className="flex flex-wrap items-center gap-3 pt-1">
-                                  {entry.photoDataUrl ? (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setPreviewPhoto({
-                                          src: entry.photoDataUrl!,
-                                          caption: `${area.title} — ${q.label}`,
-                                        })
-                                      }
-                                      className="relative group cursor-pointer"
-                                    >
-                                      <img
-                                        src={entry.photoDataUrl}
-                                        alt={q.label}
-                                        className="w-16 h-16 rounded-xl object-cover border border-[#D4A853]"
-                                      />
-                                    </button>
-                                  ) : entry.photoId ? (
-                                    <HkPhotoThumb
-                                      photoId={entry.photoId}
-                                      alt={`${area.title} — ${q.label}`}
-                                      className="w-16 h-16 rounded-xl object-cover border border-[#254578]"
-                                      onPreview={(src, caption) =>
-                                        setPreviewPhoto({ src, caption })
-                                      }
-                                    />
-                                  ) : null}
-
-                                  {!isShiftApproved && (
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <label className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-xs font-semibold text-[#E7C675] inline-flex items-center gap-2 cursor-pointer transition-colors">
-                                        <Camera className="w-4 h-4" />
-                                        <span>
-                                          {hasPhoto
-                                            ? 'Ganti Foto Bukti'
-                                            : q.photoRequired
-                                              ? 'Upload / Ambil Foto (Wajib)'
-                                              : 'Upload Foto'}
-                                        </span>
-                                        <input
-                                          type="file"
-                                          accept="image/jpeg,image/png,image/webp"
-                                          capture="environment"
-                                          className="hidden"
-                                          onChange={(e) => {
-                                            void handlePhotoUploadForQuestion(
-                                              area,
-                                              q.id,
-                                              e.target.files
-                                            );
-                                            e.target.value = '';
-                                          }}
-                                        />
-                                      </label>
-
-                                      <label className="min-h-[40px] px-3 py-2 rounded-xl bg-[#0B1B36] hover:bg-[#132B52] border border-[#254578] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors">
-                                        <ImageIcon className="w-4 h-4 text-slate-300" />
-                                        <span>Pilih Galeri</span>
-                                        <input
-                                          type="file"
-                                          accept="image/jpeg,image/png,image/webp"
-                                          className="hidden"
-                                          onChange={(e) => {
-                                            void handlePhotoUploadForQuestion(
-                                              area,
-                                              q.id,
-                                              e.target.files
-                                            );
-                                            e.target.value = '';
-                                          }}
-                                        />
-                                      </label>
-
-                                      {hasPhoto && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            updateQuestionDraft(area, q.id, {
-                                              photoDataUrl: undefined,
-                                              photoId: undefined,
-                                              photoFileName: undefined,
-                                            })
-                                          }
-                                          className="min-h-[40px] px-3 rounded-xl border border-red-400/35 bg-red-500/10 hover:bg-red-500/20 text-xs font-semibold text-red-200 cursor-pointer"
-                                        >
-                                          Hapus Foto
-                                        </button>
-                                      )}
-                                    </div>
+                                {/* Photo Upload + Preview (respects conditional photo rules) */}
+                                <div className="space-y-2 pt-1">
+                                  {photoRule.disabled && (
+                                    <p className="text-[11px] text-slate-400 italic">
+                                      {photoRule.disabledReason}
+                                      {hasPhoto
+                                        ? ' Foto yang sebelumnya dipilih tidak akan dikirim.'
+                                        : ''}
+                                    </p>
                                   )}
+                                  <div className="flex flex-wrap items-center gap-3">
+                                    {entry.photoDataUrl ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setPreviewPhoto({
+                                            src: entry.photoDataUrl!,
+                                            caption: `${area.title} — ${q.label}`,
+                                          })
+                                        }
+                                        className={`relative group cursor-pointer ${
+                                          photoRule.disabled ? 'opacity-45' : ''
+                                        }`}
+                                      >
+                                        <img
+                                          src={entry.photoDataUrl}
+                                          alt={q.label}
+                                          className="w-16 h-16 rounded-xl object-cover border border-[#D4A853]"
+                                        />
+                                      </button>
+                                    ) : entry.photoId ? (
+                                      <div
+                                        className={
+                                          photoRule.disabled ? 'opacity-45' : ''
+                                        }
+                                      >
+                                        <HkPhotoThumb
+                                          photoId={entry.photoId}
+                                          alt={`${area.title} — ${q.label}`}
+                                          className="w-16 h-16 rounded-xl object-cover border border-[#254578]"
+                                          onPreview={(src, caption) =>
+                                            setPreviewPhoto({ src, caption })
+                                          }
+                                        />
+                                      </div>
+                                    ) : null}
+
+                                    {!isShiftApproved && (
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <label
+                                          className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+                                            photoRule.disabled
+                                              ? 'bg-slate-800/60 border-slate-600/50 text-slate-400 cursor-not-allowed opacity-70'
+                                              : 'bg-[#132B52] hover:bg-[#193768] border-[#254578] text-[#E7C675] cursor-pointer'
+                                          }`}
+                                        >
+                                          <Camera className="w-4 h-4" />
+                                          <span>
+                                            {photoRule.disabled
+                                              ? 'Upload Dinonaktifkan'
+                                              : hasPhoto
+                                                ? 'Ganti Foto Bukti'
+                                                : photoRule.required
+                                                  ? 'Upload / Ambil Foto (Wajib)'
+                                                  : 'Upload Foto'}
+                                          </span>
+                                          <input
+                                            type="file"
+                                            accept="image/jpeg,image/png,image/webp"
+                                            capture="environment"
+                                            disabled={photoRule.disabled}
+                                            className="hidden"
+                                            onChange={(e) => {
+                                              if (!photoRule.disabled) {
+                                                void handlePhotoUploadForQuestion(
+                                                  area,
+                                                  q.id,
+                                                  e.target.files
+                                                );
+                                              }
+                                              e.target.value = '';
+                                            }}
+                                          />
+                                        </label>
+
+                                        <label
+                                          className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                                            photoRule.disabled
+                                              ? 'bg-slate-800/60 border-slate-600/50 text-slate-500 cursor-not-allowed opacity-70'
+                                              : 'bg-[#0B1B36] hover:bg-[#132B52] border-[#254578] text-slate-200 cursor-pointer'
+                                          }`}
+                                        >
+                                          <ImageIcon className="w-4 h-4" />
+                                          <span>Pilih Galeri</span>
+                                          <input
+                                            type="file"
+                                            accept="image/jpeg,image/png,image/webp"
+                                            disabled={photoRule.disabled}
+                                            className="hidden"
+                                            onChange={(e) => {
+                                              if (!photoRule.disabled) {
+                                                void handlePhotoUploadForQuestion(
+                                                  area,
+                                                  q.id,
+                                                  e.target.files
+                                                );
+                                              }
+                                              e.target.value = '';
+                                            }}
+                                          />
+                                        </label>
+
+                                        {hasPhoto && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateQuestionDraft(area, q.id, {
+                                                photoDataUrl: undefined,
+                                                photoId: undefined,
+                                                photoFileName: undefined,
+                                              })
+                                            }
+                                            className="min-h-[40px] px-3 rounded-xl border border-red-400/35 bg-red-500/10 hover:bg-red-500/20 text-xs font-semibold text-red-200 cursor-pointer"
+                                          >
+                                            Hapus Foto
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                             );
@@ -1840,15 +1987,30 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                       <p className="font-semibold text-white">
                                         {q.label}
                                       </p>
-                                      <span
-                                        className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
-                                          ans?.yesNo === 'yes'
-                                            ? 'bg-emerald-500/20 text-emerald-200'
-                                            : 'bg-rose-500/20 text-rose-200'
-                                        }`}
-                                      >
-                                        {ans?.yesNo === 'yes' ? 'YES' : 'NO'}
-                                      </span>
+                                      {normalizeHkPaQuestionType(q.type) ===
+                                        'text' ||
+                                      ans?.questionTypeSnapshot === 'text' ||
+                                      (Boolean(ans?.textValue) &&
+                                        !ans?.yesNo) ? (
+                                        <div className="space-y-1">
+                                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-sky-500/20 text-sky-200">
+                                            JAWABAN TEKS
+                                          </span>
+                                          <p className="text-xs text-slate-100 whitespace-pre-wrap break-words">
+                                            {ans?.textValue || '-'}
+                                          </p>
+                                        </div>
+                                      ) : (
+                                        <span
+                                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                                            ans?.yesNo === 'yes'
+                                              ? 'bg-emerald-500/20 text-emerald-200'
+                                              : 'bg-rose-500/20 text-rose-200'
+                                          }`}
+                                        >
+                                          {ans?.yesNo === 'yes' ? 'YES' : 'NO'}
+                                        </span>
+                                      )}
                                       {ans?.remark && (
                                         <p className="text-[11px] text-slate-300">
                                           Catatan: {ans.remark}
@@ -2137,19 +2299,109 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                       }
                                       className="min-h-[36px] px-3 py-1 rounded-lg bg-[#0E2242] border border-[#D4A853] text-xs text-white flex-1 min-w-[200px]"
                                     />
-                                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer">
-                                      <input
-                                        type="checkbox"
-                                        checked={editingQuestion.photoRequired}
+                                    <select
+                                      value={editingQuestion.type}
+                                      onChange={(e) => {
+                                        const nextType = e.target
+                                          .value as HkPaQuestionType;
+                                        const nextPhotoMode: HkPaPhotoMode =
+                                          nextType === 'text'
+                                            ? isHkPhotoModeRequiredFlag(
+                                                editingQuestion.photoMode
+                                              )
+                                              ? 'required'
+                                              : 'optional'
+                                            : editingQuestion.photoMode;
+                                        setEditingQuestion({
+                                          ...editingQuestion,
+                                          type: nextType,
+                                          photoMode: nextPhotoMode,
+                                          photoRequired:
+                                            isHkPhotoModeRequiredFlag(
+                                              nextPhotoMode
+                                            ),
+                                        });
+                                      }}
+                                      aria-label="Jenis jawaban pertanyaan"
+                                      className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0E2242] border border-[#254578] text-xs text-white"
+                                    >
+                                      {HK_PA_QUESTION_TYPE_OPTIONS.map((opt) => (
+                                        <option
+                                          key={opt.value}
+                                          value={opt.value}
+                                        >
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {editingQuestion.type === 'text' && (
+                                      <select
+                                        value={
+                                          editingQuestion.required
+                                            ? 'required'
+                                            : 'optional'
+                                        }
                                         onChange={(e) =>
                                           setEditingQuestion({
                                             ...editingQuestion,
-                                            photoRequired: e.target.checked,
+                                            required:
+                                              e.target.value === 'required',
                                           })
                                         }
-                                      />
-                                      <span>Foto Wajib</span>
-                                    </label>
+                                        aria-label="Status wajib jawaban teks"
+                                        className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0E2242] border border-[#254578] text-xs text-white"
+                                      >
+                                        <option value="required">
+                                          Jawaban Wajib
+                                        </option>
+                                        <option value="optional">
+                                          Jawaban Opsional
+                                        </option>
+                                      </select>
+                                    )}
+                                    <select
+                                      value={
+                                        editingQuestion.type === 'text'
+                                          ? isHkPhotoModeRequiredFlag(
+                                              editingQuestion.photoMode
+                                            )
+                                            ? 'required'
+                                            : 'optional'
+                                          : editingQuestion.photoMode
+                                      }
+                                      onChange={(e) => {
+                                        const nextMode = e.target
+                                          .value as HkPaPhotoMode;
+                                        setEditingQuestion({
+                                          ...editingQuestion,
+                                          photoMode: nextMode,
+                                          photoRequired:
+                                            isHkPhotoModeRequiredFlag(nextMode),
+                                        });
+                                      }}
+                                      aria-label="Aturan upload foto"
+                                      className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0E2242] border border-[#254578] text-xs text-white"
+                                    >
+                                      {editingQuestion.type === 'text' ? (
+                                        <>
+                                          <option value="required">
+                                            Foto Wajib
+                                          </option>
+                                          <option value="optional">
+                                            Foto Opsional
+                                          </option>
+                                        </>
+                                      ) : (
+                                        HK_PA_PHOTO_MODE_OPTIONS.map((opt) => (
+                                          <option
+                                            key={opt.value}
+                                            value={opt.value}
+                                          >
+                                            {opt.label}
+                                          </option>
+                                        ))
+                                      )}
+                                    </select>
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -2169,16 +2421,41 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                   </div>
                                 ) : (
                                   <>
-                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="min-w-0 flex-1 space-y-1">
                                       <p className="text-xs font-semibold text-white">
                                         {qIdx + 1}. {q.label}
                                       </p>
-                                      <p className="text-[11px] text-slate-400">
-                                        Yes/No ·{' '}
-                                        {q.photoRequired
-                                          ? 'Upload Foto Wajib'
-                                          : 'Upload Foto Opsional'}
-                                      </p>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {normalizeHkPaQuestionType(q.type) ===
+                                        'text' ? (
+                                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/45 text-sky-200">
+                                            Isian Teks ·{' '}
+                                            {q.required === false
+                                              ? 'Opsional'
+                                              : 'Wajib'}
+                                          </span>
+                                        ) : (
+                                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#132B52] border border-[#254578] text-slate-300">
+                                            Yes/No
+                                          </span>
+                                        )}
+                                        <span
+                                          className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                            normalizeHkPaQuestionType(
+                                              q.type
+                                            ) !== 'text' &&
+                                            q.photoMode &&
+                                            q.photoMode !== 'required' &&
+                                            q.photoMode !== 'optional'
+                                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                                              : q.photoRequired
+                                                ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                                                : 'bg-slate-500/15 border-slate-400/35 text-slate-300'
+                                          }`}
+                                        >
+                                          {getHkPhotoModeShortLabel(q)}
+                                        </span>
+                                      </div>
                                     </div>
 
                                     <div className="flex items-center gap-1.5 shrink-0">
@@ -2216,14 +2493,35 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
+                                          const qType =
+                                            normalizeHkPaQuestionType(q.type);
+                                          const rawMode =
+                                            normalizeHkPaPhotoMode(
+                                              q.photoMode,
+                                              q.photoRequired
+                                            );
+                                          const photoMode: HkPaPhotoMode =
+                                            qType === 'text'
+                                              ? isHkPhotoModeRequiredFlag(
+                                                  rawMode
+                                                )
+                                                ? 'required'
+                                                : 'optional'
+                                              : rawMode;
                                           setEditingQuestion({
                                             areaId: area.id,
                                             questionId: q.id,
                                             label: q.label,
-                                            photoRequired: q.photoRequired,
-                                          })
-                                        }
+                                            type: qType,
+                                            required: q.required !== false,
+                                            photoRequired:
+                                              isHkPhotoModeRequiredFlag(
+                                                photoMode
+                                              ),
+                                            photoMode,
+                                          });
+                                        }}
                                         aria-label="Edit pertanyaan"
                                         className="min-h-[32px] min-w-[32px] rounded-lg bg-[#132B52] border border-[#254578] text-slate-200 inline-flex items-center justify-center cursor-pointer"
                                       >
@@ -2270,21 +2568,97 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                             placeholder={`Tambah pertanyaan baru di ${area.title}...`}
                             className="flex-1 min-w-[200px] min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
                           />
-                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer px-2">
-                            <input
-                              type="checkbox"
-                              checked={
-                                newQuestionPhotoReqByArea[area.id] ?? true
+                          <select
+                            value={
+                              newQuestionTypeByArea[area.id] ?? 'yes_no'
+                            }
+                            onChange={(e) => {
+                              const nextType = e.target
+                                .value as HkPaQuestionType;
+                              setNewQuestionTypeByArea((prev) => ({
+                                ...prev,
+                                [area.id]: nextType,
+                              }));
+                              if (nextType === 'text') {
+                                const currentMode =
+                                  newQuestionPhotoModeByArea[area.id] ??
+                                  'required';
+                                setNewQuestionPhotoModeByArea((prev) => ({
+                                  ...prev,
+                                  [area.id]: isHkPhotoModeRequiredFlag(
+                                    currentMode
+                                  )
+                                    ? 'required'
+                                    : 'optional',
+                                }));
+                              }
+                            }}
+                            aria-label="Jenis jawaban pertanyaan baru"
+                            className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                          >
+                            {HK_PA_QUESTION_TYPE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          {(newQuestionTypeByArea[area.id] ?? 'yes_no') ===
+                            'text' && (
+                            <select
+                              value={
+                                (newQuestionRequiredByArea[area.id] ?? true)
+                                  ? 'required'
+                                  : 'optional'
                               }
                               onChange={(e) =>
-                                setNewQuestionPhotoReqByArea((prev) => ({
+                                setNewQuestionRequiredByArea((prev) => ({
                                   ...prev,
-                                  [area.id]: e.target.checked,
+                                  [area.id]: e.target.value === 'required',
                                 }))
                               }
-                            />
-                            <span>Foto Wajib</span>
-                          </label>
+                              aria-label="Status wajib jawaban teks baru"
+                              className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                            >
+                              <option value="required">Jawaban Wajib</option>
+                              <option value="optional">Jawaban Opsional</option>
+                            </select>
+                          )}
+                          <select
+                            value={
+                              (newQuestionTypeByArea[area.id] ?? 'yes_no') ===
+                              'text'
+                                ? isHkPhotoModeRequiredFlag(
+                                    newQuestionPhotoModeByArea[area.id] ??
+                                      'required'
+                                  )
+                                  ? 'required'
+                                  : 'optional'
+                                : (newQuestionPhotoModeByArea[area.id] ??
+                                  'required')
+                            }
+                            onChange={(e) =>
+                              setNewQuestionPhotoModeByArea((prev) => ({
+                                ...prev,
+                                [area.id]: e.target.value as HkPaPhotoMode,
+                              }))
+                            }
+                            aria-label="Aturan foto pertanyaan baru"
+                            className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                          >
+                            {(newQuestionTypeByArea[area.id] ?? 'yes_no') ===
+                            'text' ? (
+                              <>
+                                <option value="required">Foto Wajib</option>
+                                <option value="optional">Foto Opsional</option>
+                              </>
+                            ) : (
+                              HK_PA_PHOTO_MODE_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))
+                            )}
+                          </select>
                           <button
                             type="button"
                             disabled={

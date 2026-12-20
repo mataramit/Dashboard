@@ -16,7 +16,9 @@ import {
 import {
   getHkShiftMeta,
   HK_SHIFTS,
+  normalizeHkPaQuestionType,
   type HkPaAreaTemplate,
+  type HkPaQuestionType,
   type HkShiftKey,
 } from '../../data/hkPaTemplate';
 import {
@@ -267,15 +269,49 @@ function computeClientShiftSummary(
   };
 }
 
+function isTextAnswer(
+  qType: HkPaQuestionType | undefined,
+  ans: HkPaAreaSubmission['answers'][string] | undefined
+): boolean {
+  if (qType === 'text') return true;
+  if (ans?.questionTypeSnapshot === 'text') return true;
+  return Boolean(ans?.textValue) && !ans?.yesNo;
+}
+
+function formatHkAnswerForExport(
+  qType: HkPaQuestionType | undefined,
+  ans: HkPaAreaSubmission['answers'][string] | undefined
+): { yesCol: string; noCol: string; remarkCol: string } {
+  if (isTextAnswer(qType, ans)) {
+    const answerText = (ans?.textValue || '').trim();
+    const remarkText = (ans?.remark || '').trim();
+    const combined =
+      answerText && remarkText
+        ? `${answerText} (${remarkText})`
+        : answerText || remarkText || '-';
+    return { yesCol: '', noCol: '', remarkCol: combined };
+  }
+  return {
+    yesCol: ans?.yesNo === 'yes' ? 'YES' : '',
+    noCol: ans?.yesNo === 'no' ? 'NO' : '',
+    remarkCol: ans?.remark || '-',
+  };
+}
+
 function getOrderedQuestionsForSubmission(
   area: HkPaAreaTemplate | undefined,
   sub: HkPaAreaSubmission
-): Array<{ id: string; label: string }> {
-  const result: Array<{ id: string; label: string }> = [];
+): Array<{ id: string; label: string; type?: HkPaQuestionType }> {
+  const result: Array<{ id: string; label: string; type?: HkPaQuestionType }> =
+    [];
   const seen = new Set<string>();
   if (area) {
     for (const q of area.questions) {
-      result.push({ id: q.id, label: q.label });
+      result.push({
+        id: q.id,
+        label: q.label,
+        type: normalizeHkPaQuestionType(q.type),
+      });
       seen.add(q.id);
     }
   }
@@ -285,6 +321,7 @@ function getOrderedQuestionsForSubmission(
     result.push({
       id: qId,
       label: ans.questionLabelSnapshot || qId,
+      type: ans.questionTypeSnapshot,
     });
   }
   return result;
@@ -776,15 +813,16 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
           const sub = singleDateSubmissionLookup.get(`${sKey}__${area.id}`);
           for (const q of area.questions) {
             const ans = sub?.answers?.[q.id];
+            const formatted = formatHkAnswerForExport(q.type, ans);
             detailRows.push([
               active.singleDate,
               sum.shiftShortLabel,
               area.no,
               area.title,
               q.label,
-              ans?.yesNo === 'yes' ? 'YES' : '',
-              ans?.yesNo === 'no' ? 'NO' : '',
-              ans?.remark || '-',
+              formatted.yesCol,
+              formatted.noCol,
+              formatted.remarkCol,
               sub ? sub.staffName : '-',
               sub ? sub.submittedTimeWita : '-',
               sub ? (sum.approval ? 'Approved (Done)' : 'Disubmit') : 'Belum',
@@ -804,15 +842,16 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
           const qList = getOrderedQuestionsForSubmission(area, sub);
           for (const q of qList) {
             const ans = sub.answers?.[q.id];
+            const formatted = formatHkAnswerForExport(q.type, ans);
             detailRows.push([
               sub.reportDate,
               group.summary.shiftShortLabel,
               areaNo,
               areaTitle,
               q.label,
-              ans?.yesNo === 'yes' ? 'YES' : '',
-              ans?.yesNo === 'no' ? 'NO' : '',
-              ans?.remark || '-',
+              formatted.yesCol,
+              formatted.noCol,
+              formatted.remarkCol,
               sub.staffName,
               sub.submittedTimeWita,
               group.summary.approval ? 'Approved (Done)' : 'Disubmit',
@@ -1169,6 +1208,7 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
               const sub = singleDateSubmissionLookup.get(`${sKey}__${area.id}`);
               for (const q of area.questions) {
                 const ans = sub?.answers?.[q.id];
+                const formatted = formatHkAnswerForExport(q.type, ans);
                 const rowIndex = bodyRows.length;
                 if (ans?.photoId && photoDataMap.has(ans.photoId)) {
                   rowPhotoIdByRowIndex.set(rowIndex, ans.photoId);
@@ -1177,9 +1217,9 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                   String(area.no),
                   sanitizePdfText(area.title),
                   sanitizePdfText(q.label),
-                  ans?.yesNo === 'yes' ? 'YES' : '',
-                  ans?.yesNo === 'no' ? 'NO' : '',
-                  sanitizePdfText(ans?.remark || '-'),
+                  formatted.yesCol,
+                  formatted.noCol,
+                  sanitizePdfText(formatted.remarkCol),
                   sub
                     ? sanitizePdfText(
                         `${sub.staffName}\n${sub.submittedTimeWita}`
@@ -1248,6 +1288,7 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
               const qList = getOrderedQuestionsForSubmission(area, sub);
               for (const q of qList) {
                 const ans = sub.answers?.[q.id];
+                const formatted = formatHkAnswerForExport(q.type, ans);
                 const rowIndex = bodyRows.length;
                 if (ans?.photoId && photoDataMap.has(ans.photoId)) {
                   rowPhotoIdByRowIndex.set(rowIndex, ans.photoId);
@@ -1256,9 +1297,9 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                   String(areaNo),
                   sanitizePdfText(areaTitle),
                   sanitizePdfText(q.label),
-                  ans?.yesNo === 'yes' ? 'YES' : '',
-                  ans?.yesNo === 'no' ? 'NO' : '',
-                  sanitizePdfText(ans?.remark || '-'),
+                  formatted.yesCol,
+                  formatted.noCol,
+                  sanitizePdfText(formatted.remarkCol),
                   sanitizePdfText(`${sub.staffName}\n${sub.submittedTimeWita}`),
                   ans?.photoId
                     ? photoDataMap.has(ans.photoId)
@@ -1923,7 +1964,11 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                                       {q.label}
                                     </td>
                                     <td className="py-2.5 px-3 text-center align-top">
-                                      {ans?.yesNo === 'yes' ? (
+                                      {isTextAnswer(q.type, ans) ? (
+                                        <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-sky-100 text-sky-800 font-bold text-[10px]">
+                                          ISIAN
+                                        </span>
+                                      ) : ans?.yesNo === 'yes' ? (
                                         <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[11px]">
                                           YES
                                         </span>
@@ -1937,8 +1982,21 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                                         </span>
                                       )}
                                     </td>
-                                    <td className="py-2.5 px-3 text-slate-600 align-top">
-                                      {ans?.remark || '-'}
+                                    <td className="py-2.5 px-3 text-slate-700 align-top">
+                                      {isTextAnswer(q.type, ans) ? (
+                                        <div className="space-y-0.5">
+                                          <p className="font-medium text-slate-900 whitespace-pre-wrap break-words">
+                                            {ans?.textValue || '-'}
+                                          </p>
+                                          {ans?.remark && (
+                                            <p className="text-[11px] text-slate-500">
+                                              Catatan: {ans.remark}
+                                            </p>
+                                          )}
+                                        </div>
+                                      ) : (
+                                        ans?.remark || '-'
+                                      )}
                                     </td>
                                     {qIdx === 0 && (
                                       <td
@@ -2306,7 +2364,11 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                                         {q.label}
                                       </td>
                                       <td className="py-2.5 px-3 text-center align-top">
-                                        {ans?.yesNo === 'yes' ? (
+                                        {isTextAnswer(q.type, ans) ? (
+                                          <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-sky-100 text-sky-800 font-bold text-[10px]">
+                                            ISIAN
+                                          </span>
+                                        ) : ans?.yesNo === 'yes' ? (
                                           <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[11px]">
                                             YES
                                           </span>
@@ -2320,8 +2382,21 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                                           </span>
                                         )}
                                       </td>
-                                      <td className="py-2.5 px-3 text-slate-600 align-top">
-                                        {ans?.remark || '-'}
+                                      <td className="py-2.5 px-3 text-slate-700 align-top">
+                                        {isTextAnswer(q.type, ans) ? (
+                                          <div className="space-y-0.5">
+                                            <p className="font-medium text-slate-900 whitespace-pre-wrap break-words">
+                                              {ans?.textValue || '-'}
+                                            </p>
+                                            {ans?.remark && (
+                                              <p className="text-[11px] text-slate-500">
+                                                Catatan: {ans.remark}
+                                              </p>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          ans?.remark || '-'
+                                        )}
                                       </td>
                                       {qIdx === 0 && (
                                         <td

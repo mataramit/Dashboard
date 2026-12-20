@@ -46,6 +46,7 @@ import {
   type AstonReportCard,
 } from '../server/astonAssistant';
 import type {
+  ModPhotoConditionMode,
   ModQuestionType,
   ModVerificationType,
 } from '../src/data/modTemplate';
@@ -6618,6 +6619,14 @@ export class AstonHubDO implements DurableObject {
                   body.maxSizeMb !== undefined ? Number(body.maxSizeMb) : undefined,
                 required:
                   typeof body.required === 'boolean' ? body.required : undefined,
+                photoConditionMode:
+                  typeof body.photoConditionMode === 'string'
+                    ? (body.photoConditionMode as ModPhotoConditionMode)
+                    : undefined,
+                photoDependsOnQuestionId:
+                  typeof body.photoDependsOnQuestionId === 'string'
+                    ? body.photoDependsOnQuestionId
+                    : undefined,
               },
               actor
             );
@@ -6678,6 +6687,14 @@ export class AstonHubDO implements DurableObject {
                 body.maxSizeMb !== undefined ? Number(body.maxSizeMb) : undefined,
               required:
                 typeof body.required === 'boolean' ? body.required : undefined,
+              photoConditionMode:
+                typeof body.photoConditionMode === 'string'
+                  ? (body.photoConditionMode as ModPhotoConditionMode)
+                  : undefined,
+              photoDependsOnQuestionId:
+                typeof body.photoDependsOnQuestionId === 'string'
+                  ? body.photoDependsOnQuestionId
+                  : undefined,
             },
             actor
           );

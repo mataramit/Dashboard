@@ -2,12 +2,232 @@ export type ModQuestionType = 'yes_no' | 'text' | 'photo';
 
 export type ModVerificationType = 'photo' | 'code' | 'qr' | 'none';
 
+export type ModPhotoConditionMode =
+  | 'always_optional'
+  | 'always_required'
+  | 'required_if_yes'
+  | 'required_if_no'
+  | 'required_yes_disable_no'
+  | 'required_no_disable_yes'
+  | 'disabled_if_no'
+  | 'disabled_if_yes';
+
+export const MOD_PHOTO_CONDITION_OPTIONS: ReadonlyArray<{
+  value: ModPhotoConditionMode;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'always_optional', label: 'Opsional (selalu aktif)', shortLabel: 'Opsional' },
+  { value: 'always_required', label: 'Wajib (selalu aktif)', shortLabel: 'Wajib' },
+  { value: 'required_if_yes', label: 'Wajib jika jawaban acuan = Ya', shortLabel: 'Wajib jika Ya' },
+  { value: 'required_if_no', label: 'Wajib jika jawaban acuan = Tidak', shortLabel: 'Wajib jika Tidak' },
+  {
+    value: 'required_yes_disable_no',
+    label: 'Wajib jika Ya, nonaktif jika Tidak',
+    shortLabel: 'Wajib Ya · Nonaktif Tidak',
+  },
+  {
+    value: 'required_no_disable_yes',
+    label: 'Wajib jika Tidak, nonaktif jika Ya',
+    shortLabel: 'Wajib Tidak · Nonaktif Ya',
+  },
+  {
+    value: 'disabled_if_no',
+    label: 'Opsional jika Ya, nonaktif jika Tidak',
+    shortLabel: 'Opsional · Nonaktif Tidak',
+  },
+  {
+    value: 'disabled_if_yes',
+    label: 'Opsional jika Tidak, nonaktif jika Ya',
+    shortLabel: 'Opsional · Nonaktif Ya',
+  },
+] as const;
+
+const MOD_PHOTO_CONDITION_SET = new Set<string>(
+  MOD_PHOTO_CONDITION_OPTIONS.map((o) => o.value)
+);
+
 export interface ModQuestionTemplate {
   id: string;
   label: string;
   type: ModQuestionType;
   maxSizeMb?: number;
   required?: boolean;
+  photoConditionMode?: ModPhotoConditionMode;
+  photoDependsOnQuestionId?: string;
+}
+
+export function normalizeModPhotoConditionMode(
+  raw: unknown,
+  fallbackRequired?: boolean
+): ModPhotoConditionMode {
+  if (typeof raw === 'string' && MOD_PHOTO_CONDITION_SET.has(raw)) {
+    return raw as ModPhotoConditionMode;
+  }
+  return fallbackRequired ? 'always_required' : 'always_optional';
+}
+
+export function getModPhotoConditionShortLabel(
+  question: Pick<ModQuestionTemplate, 'photoConditionMode' | 'required'>
+): string {
+  const mode = normalizeModPhotoConditionMode(
+    question.photoConditionMode,
+    question.required
+  );
+  return (
+    MOD_PHOTO_CONDITION_OPTIONS.find((o) => o.value === mode)?.shortLabel ??
+    'Opsional'
+  );
+}
+
+export interface ModResolvedPhotoRequirement {
+  mode: ModPhotoConditionMode;
+  isConditional: boolean;
+  required: boolean;
+  disabled: boolean;
+  dependsOnQuestionId?: string;
+  dependsOnLabel?: string;
+  dependsOnAnswer?: 'yes' | 'no';
+  hint: string;
+}
+
+export function findModPhotoReferenceQuestion(
+  subQuestions: readonly ModQuestionTemplate[],
+  photoQuestion: ModQuestionTemplate
+): ModQuestionTemplate | undefined {
+  const explicitId = (photoQuestion.photoDependsOnQuestionId || '').trim();
+  if (explicitId) {
+    const found = subQuestions.find(
+      (item) => item.id === explicitId && item.type === 'yes_no'
+    );
+    if (found) return found;
+  }
+  // Automatic fallback: closest preceding Yes/No question in the same sub-section
+  const idx = subQuestions.findIndex((item) => item.id === photoQuestion.id);
+  const limit = idx >= 0 ? idx : subQuestions.length;
+  for (let i = limit - 1; i >= 0; i -= 1) {
+    if (subQuestions[i]?.type === 'yes_no') {
+      return subQuestions[i];
+    }
+  }
+  return undefined;
+}
+
+export function resolveModPhotoRequirement(
+  subQuestions: readonly ModQuestionTemplate[],
+  photoQuestion: ModQuestionTemplate,
+  answers: Record<string, { yesNo?: 'yes' | 'no' | null } | undefined>
+): ModResolvedPhotoRequirement {
+  const mode = normalizeModPhotoConditionMode(
+    photoQuestion.photoConditionMode,
+    photoQuestion.required
+  );
+
+  if (mode === 'always_required') {
+    return {
+      mode,
+      isConditional: false,
+      required: true,
+      disabled: false,
+      hint: 'Foto wajib diunggah.',
+    };
+  }
+  if (mode === 'always_optional') {
+    return {
+      mode,
+      isConditional: false,
+      required: false,
+      disabled: false,
+      hint: 'Foto bersifat opsional.',
+    };
+  }
+
+  const refQ = findModPhotoReferenceQuestion(subQuestions, photoQuestion);
+  if (!refQ) {
+    return {
+      mode,
+      isConditional: true,
+      required: false,
+      disabled: false,
+      hint: 'Belum ada pertanyaan Yes/No acuan (dianggap opsional).',
+    };
+  }
+
+  const rawAns = answers[refQ.id]?.yesNo;
+  const refAns: 'yes' | 'no' | undefined =
+    rawAns === 'yes' || rawAns === 'no' ? rawAns : undefined;
+  const shortRef =
+    refQ.label.length > 60 ? `${refQ.label.slice(0, 57)}...` : refQ.label;
+
+  let required = false;
+  let disabled = false;
+  let hint = '';
+
+  switch (mode) {
+    case 'required_if_yes':
+      required = refAns === 'yes';
+      hint =
+        refAns === 'yes'
+          ? `Wajib karena "${shortRef}" dijawab Yes.`
+          : refAns === 'no'
+            ? `Opsional karena "${shortRef}" dijawab No.`
+            : `Wajib jika "${shortRef}" dijawab Yes.`;
+      break;
+    case 'required_if_no':
+      required = refAns === 'no';
+      hint =
+        refAns === 'no'
+          ? `Wajib karena "${shortRef}" dijawab No.`
+          : refAns === 'yes'
+            ? `Opsional karena "${shortRef}" dijawab Yes.`
+            : `Wajib jika "${shortRef}" dijawab No.`;
+      break;
+    case 'required_yes_disable_no':
+      required = refAns === 'yes';
+      disabled = refAns === 'no';
+      hint =
+        refAns === 'yes'
+          ? `Wajib karena "${shortRef}" dijawab Yes.`
+          : refAns === 'no'
+            ? `Upload foto dinonaktifkan karena "${shortRef}" dijawab No.`
+            : `Wajib jika "${shortRef}" dijawab Yes, nonaktif jika No.`;
+      break;
+    case 'required_no_disable_yes':
+      required = refAns === 'no';
+      disabled = refAns === 'yes';
+      hint =
+        refAns === 'no'
+          ? `Wajib karena "${shortRef}" dijawab No.`
+          : refAns === 'yes'
+            ? `Upload foto dinonaktifkan karena "${shortRef}" dijawab Yes.`
+            : `Wajib jika "${shortRef}" dijawab No, nonaktif jika Yes.`;
+      break;
+    case 'disabled_if_no':
+      disabled = refAns === 'no';
+      hint =
+        refAns === 'no'
+          ? `Upload foto dinonaktifkan karena "${shortRef}" dijawab No.`
+          : `Opsional saat "${shortRef}" dijawab Yes, nonaktif jika No.`;
+      break;
+    case 'disabled_if_yes':
+      disabled = refAns === 'yes';
+      hint =
+        refAns === 'yes'
+          ? `Upload foto dinonaktifkan karena "${shortRef}" dijawab Yes.`
+          : `Opsional saat "${shortRef}" dijawab No, nonaktif jika Yes.`;
+      break;
+  }
+
+  return {
+    mode,
+    isConditional: true,
+    required,
+    disabled,
+    dependsOnQuestionId: refQ.id,
+    dependsOnLabel: refQ.label,
+    dependsOnAnswer: refAns,
+    hint,
+  };
 }
 
 export interface ModSubSectionTemplate {

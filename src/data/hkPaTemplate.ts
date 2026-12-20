@@ -34,10 +34,190 @@ export function getHkShiftMeta(shift: HkShiftKey): HkShiftMeta {
   return HK_SHIFTS.find((s) => s.key === shift) ?? HK_SHIFTS[0];
 }
 
+export type HkPaPhotoMode =
+  | 'required'
+  | 'required_yes_disable_no'
+  | 'required_no_disable_yes'
+  | 'optional'
+  | 'optional_yes_disable_no'
+  | 'optional_no_disable_yes';
+
+export const HK_PA_PHOTO_MODE_OPTIONS: ReadonlyArray<{
+  value: HkPaPhotoMode;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'required', label: 'Wajib selalu (Yes & No)', shortLabel: 'Foto Wajib' },
+  {
+    value: 'required_yes_disable_no',
+    label: 'Wajib saat Yes, nonaktif saat No',
+    shortLabel: 'Wajib Yes · Nonaktif No',
+  },
+  {
+    value: 'required_no_disable_yes',
+    label: 'Wajib saat No, nonaktif saat Yes',
+    shortLabel: 'Wajib No · Nonaktif Yes',
+  },
+  { value: 'optional', label: 'Opsional selalu (Yes & No)', shortLabel: 'Foto Opsional' },
+  {
+    value: 'optional_yes_disable_no',
+    label: 'Opsional saat Yes, nonaktif saat No',
+    shortLabel: 'Opsional Yes · Nonaktif No',
+  },
+  {
+    value: 'optional_no_disable_yes',
+    label: 'Opsional saat No, nonaktif saat Yes',
+    shortLabel: 'Opsional No · Nonaktif Yes',
+  },
+] as const;
+
+const HK_PA_PHOTO_MODE_SET = new Set<string>(
+  HK_PA_PHOTO_MODE_OPTIONS.map((o) => o.value)
+);
+
+export type HkPaQuestionType = 'yes_no' | 'text';
+
+export const HK_PA_QUESTION_TYPE_OPTIONS: ReadonlyArray<{
+  value: HkPaQuestionType;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'yes_no', label: 'Pilihan Yes / No', shortLabel: 'Yes/No' },
+  { value: 'text', label: 'Isian Teks / Jawaban', shortLabel: 'Isian Teks' },
+] as const;
+
+export function normalizeHkPaQuestionType(raw: unknown): HkPaQuestionType {
+  return raw === 'text' ? 'text' : 'yes_no';
+}
+
 export interface HkPaQuestionTemplate {
   id: string;
   label: string;
+  type?: HkPaQuestionType;
+  required?: boolean;
   photoRequired: boolean;
+  photoMode?: HkPaPhotoMode;
+}
+
+export function normalizeHkPaPhotoMode(
+  rawMode: unknown,
+  fallbackPhotoRequired = true
+): HkPaPhotoMode {
+  if (typeof rawMode === 'string' && HK_PA_PHOTO_MODE_SET.has(rawMode)) {
+    return rawMode as HkPaPhotoMode;
+  }
+  return fallbackPhotoRequired ? 'required' : 'optional';
+}
+
+export function isHkPhotoModeRequiredFlag(mode: HkPaPhotoMode): boolean {
+  return (
+    mode === 'required' ||
+    mode === 'required_yes_disable_no' ||
+    mode === 'required_no_disable_yes'
+  );
+}
+
+export function getHkPhotoModeShortLabel(
+  question: Pick<HkPaQuestionTemplate, 'photoMode' | 'photoRequired' | 'type'>
+): string {
+  const mode = normalizeHkPaPhotoMode(question.photoMode, question.photoRequired);
+  if (normalizeHkPaQuestionType(question.type) === 'text') {
+    return isHkPhotoModeRequiredFlag(mode) ? 'Foto Wajib' : 'Foto Opsional';
+  }
+  return (
+    HK_PA_PHOTO_MODE_OPTIONS.find((o) => o.value === mode)?.shortLabel ??
+    'Foto Wajib'
+  );
+}
+
+export function resolveHkPhotoRequirement(
+  question: Pick<HkPaQuestionTemplate, 'photoMode' | 'photoRequired' | 'type'>,
+  yesNo: 'yes' | 'no' | null | undefined
+): {
+  mode: HkPaPhotoMode;
+  required: boolean;
+  disabled: boolean;
+  statusLabel: string;
+  disabledReason: string;
+} {
+  const rawMode = normalizeHkPaPhotoMode(question.photoMode, question.photoRequired);
+  if (normalizeHkPaQuestionType(question.type) === 'text') {
+    const required = isHkPhotoModeRequiredFlag(rawMode);
+    return {
+      mode: required ? 'required' : 'optional',
+      required,
+      disabled: false,
+      statusLabel: required ? 'Foto Wajib *' : 'Foto Opsional',
+      disabledReason: '',
+    };
+  }
+  const mode = rawMode;
+  switch (mode) {
+    case 'required':
+      return {
+        mode,
+        required: true,
+        disabled: false,
+        statusLabel: 'Foto Wajib *',
+        disabledReason: '',
+      };
+    case 'optional':
+      return {
+        mode,
+        required: false,
+        disabled: false,
+        statusLabel: 'Foto Opsional',
+        disabledReason: '',
+      };
+    case 'required_yes_disable_no':
+      return {
+        mode,
+        required: yesNo === 'yes',
+        disabled: yesNo === 'no',
+        statusLabel:
+          yesNo === 'no'
+            ? 'Foto Nonaktif (No)'
+            : yesNo === 'yes'
+              ? 'Foto Wajib *'
+              : 'Wajib saat Yes · Nonaktif saat No',
+        disabledReason: 'Upload foto dinonaktifkan karena jawaban No.',
+      };
+    case 'required_no_disable_yes':
+      return {
+        mode,
+        required: yesNo === 'no',
+        disabled: yesNo === 'yes',
+        statusLabel:
+          yesNo === 'yes'
+            ? 'Foto Nonaktif (Yes)'
+            : yesNo === 'no'
+              ? 'Foto Wajib *'
+              : 'Wajib saat No · Nonaktif saat Yes',
+        disabledReason: 'Upload foto dinonaktifkan karena jawaban Yes.',
+      };
+    case 'optional_yes_disable_no':
+      return {
+        mode,
+        required: false,
+        disabled: yesNo === 'no',
+        statusLabel:
+          yesNo === 'no'
+            ? 'Foto Nonaktif (No)'
+            : 'Opsional (Nonaktif saat No)',
+        disabledReason: 'Upload foto dinonaktifkan karena jawaban No.',
+      };
+    case 'optional_no_disable_yes':
+      return {
+        mode,
+        required: false,
+        disabled: yesNo === 'yes',
+        statusLabel:
+          yesNo === 'yes'
+            ? 'Foto Nonaktif (Yes)'
+            : 'Opsional (Nonaktif saat Yes)',
+        disabledReason: 'Upload foto dinonaktifkan karena jawaban Yes.',
+      };
+  }
 }
 
 export interface HkPaAreaTemplate {

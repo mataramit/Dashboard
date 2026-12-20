@@ -60,12 +60,25 @@ import {
   type ModAnswerEntry,
 } from './server/modStore.ts';
 import {
+  hkStore,
+  type HkActorInfo,
+} from './server/hkStore.ts';
+import {
   encodeBytesToBase64,
   reverseGeocodeCoordinates,
   salesStore,
 } from './server/salesStore.ts';
 import type { ModQuestionType, ModVerificationType } from './src/data/modTemplate.ts';
 import { verifyModCaptureWithGemini } from './server/modVisionVerifier.ts';
+import {
+  buildPersonalizedSuggestions,
+  decodeAstonPhotoDataUrl,
+  isValidAstonPhotoId,
+  runAstonChat,
+  type AstonActionType,
+  type AstonChatMessageInput,
+  type AstonReportCard,
+} from './server/astonAssistant.ts';
 import { dispatchWorkOrderWhatsApp } from './server/waNotifier.ts';
 import { buildUserNotifications } from './server/notificationsBuilder.ts';
 import {
@@ -1471,6 +1484,11 @@ async function startServer() {
       authUser.isOwner ||
       authUser.permissions.includes('mod') ||
       authUser.permissions.includes('mod-settings');
+    const canHk =
+      authUser.isOwner ||
+      authUser.permissions.includes('hk-pa') ||
+      authUser.permissions.includes('hk-leader') ||
+      authUser.permissions.includes('hk-settings');
     const canSalesAdmin =
       authUser.isOwner || authUser.permissions.includes('sales-admin');
     const canTv =
@@ -1506,6 +1524,7 @@ async function startServer() {
             authUser.isOwner || authUser.permissions.includes('mod-settings')
           )
         : null,
+      hkSnapshot: canHk ? hkStore.getSnapshot() : null,
       salesCalls: canSalesAdmin ? salesStore.getRawState().calls : null,
       fleetSnapshot: canTv ? fleetStore.getSnapshot() : null,
       readState: usersStore.getNotificationReadState(actorKey),
@@ -3940,6 +3959,988 @@ async function startServer() {
             err instanceof Error
               ? err.message
               : 'Gagal memulihkan data dari Spreadsheet MOD.',
+        });
+      }
+    }
+  );
+
+  // ============================================================================
+  // Housekeeping Public Area (HK -> PA) API (Shifts, Partial Submit, Leader Approval, Settings)
+  // ============================================================================
+  const toHkActor = (user: ResolvedSessionUser): HkActorInfo => ({
+    userKey: getActorKeyForUser(user),
+    displayName: user.name,
+    department: user.department || 'Housekeeping',
+  });
+
+  const hkAnyGuard = requireAnyMenuPermission([
+    'hk-pa',
+    'hk-leader',
+    'hk-settings',
+  ]);
+
+  const canManageHkSettings = (user: ResolvedSessionUser): boolean =>
+    Boolean(user.isOwner || user.permissions.includes('hk-settings'));
+
+  app.get('/api/hk/state', hkAnyGuard, (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    const dateParam =
+      typeof req.query?.date === 'string' ? req.query.date : undefined;
+    const startDateParam =
+      typeof req.query?.startDate === 'string' ? req.query.startDate : undefined;
+    const endDateParam =
+      typeof req.query?.endDate === 'string' ? req.query.endDate : undefined;
+    res.json(
+      hkStore.getSnapshot(dateParam, canManageHkSettings(authUser), {
+        startDate: startDateParam,
+        endDate: endDateParam,
+      })
+    );
+  });
+
+  app.post(
+    '/api/hk/pa/areas/:areaId/submit',
+    hkAnyGuard,
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      const actor = toHkActor(authUser);
+      try {
+        const areaId = decodeURIComponent(
+          String(req.params.areaId || '').trim()
+        );
+        const result = hkStore.submitAreaChecklist(
+          areaId,
+          req.body ?? {},
+          actor
+        );
+        const isPendingApproval =
+          result.shiftSummary.status === 'pending_approval';
+        void dispatchPushToUsers(
+          (u) => u.isOwner || u.permissions.includes('hk-leader'),
+          {
+            id: `hk-sub:${result.submission.id}:${result.submission.submittedAt}`,
+            category: 'hk_pa',
+            severity: isPendingApproval ? 'urgent' : 'info',
+            title: isPendingApproval
+              ? `Siap Approve HK PA · ${result.shiftSummary.shiftLabel}`
+              : `HK PA ${result.shiftSummary.shiftShortLabel}: ${result.submission.areaTitleSnapshot}`,
+            body: isPendingApproval
+              ? `Semua area (${result.shiftSummary.submittedCount}/${result.shiftSummary.totalAreas}) tanggal ${result.submission.reportDate} telah disubmit. Terakhir oleh ${result.submission.staffName} (${result.submission.submittedTimeWita}).`
+              : `${result.submission.staffName} (${result.submission.staffDepartment}) submit ${result.submission.areaTitleSnapshot} pukul ${result.submission.submittedTimeWita} (${result.shiftSummary.submittedCount}/${result.shiftSummary.totalAreas} area).`,
+            tag: `hk-pa-${result.submission.reportDate}-${result.submission.shift}`,
+            targetTab: 'hk',
+            targetSubTab: 'leader',
+            requireInteraction: isPendingApproval,
+          },
+          actor.userKey
+        );
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.status(201).json({
+          ok: true,
+          submission: result.submission,
+          shiftSummary: result.shiftSummary,
+          state: hkStore.getSnapshot(
+            result.submission.reportDate,
+            canManageHkSettings(authUser)
+          ),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyimpan checklist HK PA.',
+        });
+      }
+    }
+  );
+
+  app.delete('/api/hk/pa/submissions/:id', hkAnyGuard, (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    const actor = toHkActor(authUser);
+    const canOverride =
+      authUser.isOwner ||
+      authUser.permissions.includes('hk-leader') ||
+      authUser.permissions.includes('hk-settings');
+    try {
+      const id = decodeURIComponent(String(req.params.id || '').trim());
+      const dateParam =
+        typeof req.query?.date === 'string' ? req.query.date : undefined;
+      const reason =
+        typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+      const { removed } = hkStore.deleteAreaSubmission(id, {
+        actor,
+        canOverride,
+        reason,
+      });
+      void hkStore
+        .syncDeletionToSheetsIfEnabled(removed.id)
+        .then(() => hkStore.autoSyncToGoogleSheetsIfEnabled());
+      res.json({
+        ok: true,
+        state: hkStore.getSnapshot(
+          dateParam || removed.reportDate,
+          canManageHkSettings(authUser)
+        ),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menghapus submission HK PA.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/hk/pa/approve',
+    requireMenuPermission('hk-leader'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      const actor = toHkActor(authUser);
+      try {
+        const reportDate = String(req.body?.reportDate || '').trim();
+        const shift = req.body?.shift;
+        const leaderNote =
+          typeof req.body?.leaderNote === 'string'
+            ? req.body.leaderNote
+            : undefined;
+        const result = hkStore.approveShift(
+          reportDate,
+          shift,
+          actor,
+          leaderNote
+        );
+        void dispatchPushToUsers(
+          (u) => u.permissions.includes('hk-pa'),
+          {
+            id: `hk-app:${result.approval.id}:${result.approval.approvedAt}`,
+            category: 'hk_pa',
+            severity: 'info',
+            title: `HK PA ${result.shiftSummary.shiftLabel} Approved`,
+            body: `Laporan PA tanggal ${result.approval.reportDate} telah di-Approve (Done) oleh ${result.approval.approvedByName} pukul ${result.approval.approvedTimeWita}.`,
+            tag: `hk-app-${result.approval.id}`,
+            targetTab: 'hk',
+            targetSubTab: 'report',
+          },
+          actor.userKey
+        );
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.json({
+          ok: true,
+          approval: result.approval,
+          shiftSummary: result.shiftSummary,
+          state: hkStore.getSnapshot(
+            result.approval.reportDate,
+            canManageHkSettings(authUser)
+          ),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal melakukan approval laporan HK PA.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hk/pa/reopen',
+    requireMenuPermission('hk-leader'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      const actor = toHkActor(authUser);
+      try {
+        const reportDate = String(req.body?.reportDate || '').trim();
+        const shift = req.body?.shift;
+        const reason =
+          typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+        const result = hkStore.reopenShift(reportDate, shift, actor, reason);
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.json({
+          ok: true,
+          shiftSummary: result.shiftSummary,
+          state: hkStore.getSnapshot(
+            result.shiftSummary.reportDate,
+            canManageHkSettings(authUser)
+          ),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal membuka kembali status approval HK PA.',
+        });
+      }
+    }
+  );
+
+  app.get('/api/hk/photos/:photoId', hkAnyGuard, (req, res) => {
+    const photoId = decodeURIComponent(
+      String(req.params.photoId || '').trim()
+    );
+    if (!hkStore.hasPhoto(photoId)) {
+      res.status(404).json({ error: 'Foto bukti HK PA tidak ditemukan.' });
+      return;
+    }
+    const bytes = hkStore.readDiskPhoto(photoId);
+    if (!bytes) {
+      res.status(404).json({ error: 'Berkas foto bukti tidak ditemukan.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.send(Buffer.from(bytes));
+  });
+
+  // ============================================================================
+  // Aston AI Assistant Routes (RBAC-enforced chat, reports, voice & data input)
+  // ============================================================================
+  const ASTON_PHOTOS_DIR = path.resolve(process.cwd(), 'data', 'aston-photos');
+
+  app.post('/api/aston/chat', requireRegisteredUser, async (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    try {
+      const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+      const messages: AstonChatMessageInput[] = rawMessages
+        .filter(
+          (m: unknown): m is { role: 'user' | 'assistant'; text: string } =>
+            Boolean(
+              m &&
+                typeof m === 'object' &&
+                ((m as { role?: unknown }).role === 'user' ||
+                  (m as { role?: unknown }).role === 'assistant') &&
+                typeof (m as { text?: unknown }).text === 'string'
+            )
+        )
+        .map((m: { role: 'user' | 'assistant'; text: string }) => ({
+          role: m.role,
+          text: m.text.slice(0, 2000),
+        }));
+
+      const photoDataUrl =
+        typeof req.body?.photoDataUrl === 'string' ? req.body.photoDataUrl : undefined;
+      const photoFileName =
+        typeof req.body?.photoFileName === 'string'
+          ? req.body.photoFileName.slice(0, 140)
+          : undefined;
+
+      const result = await runAstonChat({
+        apiKey: process.env.GEMINI_API_KEY || '',
+        user: {
+          userKey: getActorKeyForUser(authUser),
+          name: authUser.name,
+          username: authUser.username,
+          department: authUser.department || '-',
+          whatsappNumber: authUser.whatsappNumber,
+          isOwner: Boolean(authUser.isOwner),
+          permissions: authUser.permissions,
+        },
+        stores: {
+          foStore,
+          modStore,
+          hkStore,
+          mealStore,
+          salesStore,
+          fleetStore,
+        },
+        messages,
+        photoDataUrl,
+        photoFileName,
+      });
+
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Asisten Aston gagal memproses pesan.';
+      const status =
+        message.includes('GEMINI_API_KEY')
+          ? 503
+          : message.includes('Format foto') || message.includes('Ukuran foto')
+            ? 400
+            : 502;
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.get('/api/aston/intro', requireRegisteredUser, (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    res.json({
+      suggestions: buildPersonalizedSuggestions({
+        userKey: getActorKeyForUser(authUser),
+        name: authUser.name,
+        username: authUser.username,
+        department: authUser.department || '-',
+        whatsappNumber: authUser.whatsappNumber,
+        isOwner: Boolean(authUser.isOwner),
+        permissions: authUser.permissions,
+      }),
+    });
+  });
+
+  app.post('/api/aston/execute', requireRegisteredUser, async (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    const actionType = String(req.body?.actionType || '') as AstonActionType;
+    const payload = (
+      req.body?.payload && typeof req.body.payload === 'object'
+        ? req.body.payload
+        : {}
+    ) as Record<string, unknown>;
+    const photoDataUrl =
+      typeof req.body?.photoDataUrl === 'string' ? req.body.photoDataUrl.trim() : '';
+    const photoFileName =
+      typeof req.body?.photoFileName === 'string'
+        ? req.body.photoFileName.trim().slice(0, 140)
+        : '';
+
+    const hasPerm = (perms: MenuPermissionKey[]) =>
+      Boolean(authUser.isOwner || perms.some((p) => authUser.permissions.includes(p)));
+    const actor = toFoActor(authUser);
+
+    try {
+      if (actionType === 'fo_fuel_log') {
+        if (!hasPerm(['fo', 'fo-fuel'])) {
+          res.status(403).json({ error: 'Akun Anda tidak memiliki izin input BBM.' });
+          return;
+        }
+        let receiptDriveFileId: string | undefined;
+        let receiptDriveUrl: string | undefined;
+        let savedFileName: string | undefined;
+
+        if (photoDataUrl.startsWith('data:image/')) {
+          const decoded = decodeAstonPhotoDataUrl(photoDataUrl);
+          const photoId = `astp-${crypto.randomBytes(6).toString('hex')}`;
+          fs.mkdirSync(ASTON_PHOTOS_DIR, { recursive: true });
+          const targetPath = path.resolve(ASTON_PHOTOS_DIR, `${photoId}.jpg`);
+          if (!targetPath.startsWith(ASTON_PHOTOS_DIR + path.sep)) {
+            throw new Error('Lokasi penyimpanan foto tidak valid.');
+          }
+          fs.writeFileSync(targetPath, decoded.bytes);
+          receiptDriveFileId = photoId;
+          receiptDriveUrl = `/api/aston/photos/${photoId}`;
+          savedFileName = photoFileName || `${photoId}.jpg`;
+        }
+
+        const log = foStore.createFuelLog(
+          {
+            vehicleId: String(payload.vehicleId || ''),
+            currentKm: Number(payload.currentKm),
+            totalAmountIdr: Number(payload.totalAmountIdr),
+            locationLabel:
+              typeof payload.locationLabel === 'string' ? payload.locationLabel : undefined,
+            receiptDriveFileId,
+            receiptDriveUrl,
+            receiptFileName: savedFileName,
+          },
+          actor
+        );
+        void foStore.autoSyncToGoogleSheetsIfEnabled();
+
+        const card: AstonReportCard = {
+          id: `card-fuel-${log.id}`,
+          kind: 'fo_fuel',
+          title: 'Pengisian BBM Berhasil Dicatat',
+          subtitle: `${log.vehicleName} (${log.plateNumber || '-'})`,
+          kpis: [
+            { label: 'Odo KM', value: `${log.previousKm} → ${log.currentKm}`, tone: 'sky' },
+            { label: 'Volume', value: `${log.liters} L`, tone: 'emerald' },
+            { label: 'Total', value: `Rp ${log.totalAmountIdr.toLocaleString('id-ID')}`, tone: 'amber' },
+          ],
+          rows: [
+            {
+              primary: log.fuelTypeName,
+              secondary: `${log.locationLabel} · oleh ${log.operatorName}`,
+              badge: receiptDriveUrl ? 'Dengan Foto' : 'Tanpa Foto',
+              badgeTone: receiptDriveUrl ? 'emerald' : 'default',
+              ...(receiptDriveUrl
+                ? { linkUrl: receiptDriveUrl, linkLabel: 'Lihat Foto' }
+                : {}),
+            },
+          ],
+          navTarget: { tab: 'fo', subTab: 'fuel', label: 'Buka Menu BBM' },
+        };
+
+        res.status(201).json({
+          ok: true,
+          message: `Berhasil mencatat isi BBM ${log.vehicleName} (${log.plateNumber || '-'}) KM ${log.currentKm} sebesar Rp ${log.totalAmountIdr.toLocaleString('id-ID')}.`,
+          card,
+          record: log,
+        });
+        return;
+      }
+
+      if (actionType === 'fo_car_log') {
+        if (!hasPerm(['fo', 'fo-car-log'])) {
+          res.status(403).json({ error: 'Akun Anda tidak memiliki izin input Car Log.' });
+          return;
+        }
+        const direction: CarLogDirection =
+          String(payload.direction || '').toUpperCase() === 'IN' ? 'IN' : 'OUT';
+        const log = foStore.createCarLog(
+          {
+            vehicleId: String(payload.vehicleId || ''),
+            currentKm: Number(payload.currentKm),
+            direction,
+            notes: typeof payload.notes === 'string' ? payload.notes : undefined,
+          },
+          actor
+        );
+        void foStore.autoSyncToGoogleSheetsIfEnabled();
+
+        const card: AstonReportCard = {
+          id: `card-car-${log.id}`,
+          kind: 'fo_car_log',
+          title: `Car Log (${log.direction}) Tersimpan`,
+          subtitle: `${log.vehicleName} (${log.plateNumber || '-'})`,
+          kpis: [
+            { label: 'Status', value: log.direction, tone: log.direction === 'OUT' ? 'amber' : 'emerald' },
+            { label: 'Odo KM', value: `${log.previousKm} → ${log.currentKm}`, tone: 'sky' },
+          ],
+          rows: [
+            {
+              primary: log.driverName,
+              secondary: log.notes || 'Tanpa catatan tambahan',
+              badge: log.direction,
+              badgeTone: log.direction === 'OUT' ? 'amber' : 'emerald',
+            },
+          ],
+          navTarget: { tab: 'fo', subTab: 'car-log', label: 'Buka Car Log' },
+        };
+
+        res.status(201).json({
+          ok: true,
+          message: `Berhasil mencatat Car Log ${log.direction} untuk ${log.vehicleName} pada KM ${log.currentKm}.`,
+          card,
+          record: log,
+        });
+        return;
+      }
+
+      if (actionType === 'fo_offer_handle') {
+        if (!hasPerm(['fo', 'fo-offer-handle'])) {
+          res.status(403).json({ error: 'Akun Anda tidak memiliki izin input Offer Handle.' });
+          return;
+        }
+        const offer = foStore.createOfferHandle(
+          {
+            roomNumber: typeof payload.roomNumber === 'string' ? payload.roomNumber : '',
+            guestName: typeof payload.guestName === 'string' ? payload.guestName : '',
+            detail: typeof payload.detail === 'string' ? payload.detail : '',
+            department: typeof payload.department === 'string' ? payload.department : undefined,
+            priority: typeof payload.priority === 'string' ? payload.priority : undefined,
+          },
+          actor
+        );
+        void foStore.autoSyncToGoogleSheetsIfEnabled();
+        void dispatchPushToUsers(
+          (u) =>
+            (u.permissions.includes('fo') || u.permissions.includes('fo-offer-handle')) &&
+            (u.isOwner || doesDepartmentMatch(u.department, offer.department)),
+          {
+            id: `offer:${offer.id}:${offer.status}:${offer.updatedAt}`,
+            category: 'fo_offer',
+            severity: offer.priority === 'Urgent' || offer.priority === 'High' ? 'urgent' : 'warning',
+            title: `Offer Handle: ${offer.roomNumber || offer.guestName}`,
+            body: `${offer.detail.slice(0, 120)} · ${offer.department} (via Aston AI oleh ${offer.createdByName})`,
+            tag: `offer-${offer.id}`,
+            targetTab: 'fo',
+            targetSubTab: 'offer-handle',
+          },
+          actor.key
+        );
+
+        const card: AstonReportCard = {
+          id: `card-off-${offer.id}`,
+          kind: 'fo_offers',
+          title: 'Offer Handle Berhasil Dibuat',
+          subtitle: `${offer.roomNumber ? `Kamar ${offer.roomNumber}` : ''}${offer.roomNumber && offer.guestName ? ' · ' : ''}${offer.guestName || ''}`,
+          kpis: [
+            { label: 'Departemen', value: offer.department, tone: 'sky' },
+            { label: 'Prioritas', value: offer.priority, tone: 'amber' },
+          ],
+          rows: [{ primary: offer.detail, badge: 'PENDING', badgeTone: 'amber' }],
+          navTarget: { tab: 'fo', subTab: 'offer-handle', label: 'Buka Offer Handle' },
+        };
+
+        res.status(201).json({
+          ok: true,
+          message: `Offer Handle berhasil dibuat dan dikirim ke ${offer.department}.`,
+          card,
+          record: offer,
+        });
+        return;
+      }
+
+      if (actionType === 'work_order') {
+        if (!hasPerm(['workorder'])) {
+          res.status(403).json({ error: 'Akun Anda tidak memiliki izin membuat Work Order.' });
+          return;
+        }
+        const created = foStore.createWorkOrder(
+          {
+            roomNumber: typeof payload.roomNumber === 'string' ? payload.roomNumber : '',
+            title: typeof payload.title === 'string' ? payload.title : '',
+            detail: typeof payload.detail === 'string' ? payload.detail : '',
+            department: typeof payload.department === 'string' ? payload.department : '',
+            priority: typeof payload.priority === 'string' ? payload.priority : undefined,
+          },
+          actor
+        );
+        const admins = usersStore
+          .findDepartmentAdmins(created.department)
+          .filter((a) => Boolean(a.whatsappNumber))
+          .map((a) => ({
+            displayName: a.displayName,
+            whatsappNumber: a.whatsappNumber!,
+          }));
+        const waNotification = await dispatchWorkOrderWhatsApp({
+          workOrder: created,
+          admins,
+          gateway: foStore.getWaGatewayConfig(),
+          envFallback: {
+            fonnteToken: process.env.FONNTE_TOKEN,
+            webhookUrl: process.env.WA_GATEWAY_URL,
+            webhookToken: process.env.WA_GATEWAY_TOKEN,
+          },
+          portalUrl: resolveRequestOrigin(req),
+        });
+        const workOrder =
+          foStore.attachWorkOrderWaDispatch(created.id, waNotification, actor) ?? created;
+        void foStore.autoSyncToGoogleSheetsIfEnabled();
+        void dispatchPushToUsers(
+          (u) =>
+            u.permissions.includes('workorder') &&
+            (u.isOwner || doesDepartmentMatch(u.department, workOrder.department)),
+          {
+            id: `wo:${workOrder.id}:${workOrder.status}:${workOrder.updatedAt}`,
+            category: 'work_order',
+            severity:
+              workOrder.priority === 'Urgent' || workOrder.priority === 'High'
+                ? 'urgent'
+                : 'warning',
+            title: `Work Order Baru: ${workOrder.title}`,
+            body: `Untuk ${workOrder.department} · Prioritas ${workOrder.priority} (via Aston AI oleh ${workOrder.createdByName})`,
+            tag: `workorder-${workOrder.id}`,
+            targetTab: 'workorder',
+            requireInteraction: workOrder.priority === 'Urgent',
+          },
+          actor.key
+        );
+
+        const card: AstonReportCard = {
+          id: `card-wo-${workOrder.id}`,
+          kind: 'workorder',
+          title: 'Work Order Berhasil Dibuat',
+          subtitle: `${workOrder.title} · ${workOrder.department}`,
+          kpis: [
+            { label: 'Area', value: workOrder.roomNumber || '-', tone: 'sky' },
+            { label: 'Prioritas', value: workOrder.priority, tone: 'amber' },
+          ],
+          rows: [{ primary: workOrder.detail, badge: 'PENDING', badgeTone: 'amber' }],
+          navTarget: { tab: 'workorder', label: 'Buka Work Order' },
+        };
+
+        res.status(201).json({
+          ok: true,
+          message: `Work Order "${workOrder.title}" berhasil dibuat untuk departemen ${workOrder.department}.`,
+          card,
+          record: workOrder,
+        });
+        return;
+      }
+
+      res.status(400).json({ error: 'Jenis aksi Aston tidak dikenali.' });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan data melalui Aston.',
+      });
+    }
+  });
+
+  app.get(
+    '/api/aston/photos/:photoId',
+    requireAnyMenuPermission(['fo', 'fo-fuel', 'fo-settings']),
+    (req, res) => {
+      const photoId = decodeURIComponent(String(req.params.photoId || '').trim());
+      if (!isValidAstonPhotoId(photoId)) {
+        res.status(400).json({ error: 'ID foto tidak valid.' });
+        return;
+      }
+      const targetPath = path.resolve(ASTON_PHOTOS_DIR, `${photoId}.jpg`);
+      if (
+        !targetPath.startsWith(ASTON_PHOTOS_DIR + path.sep) ||
+        !fs.existsSync(targetPath)
+      ) {
+        res.status(404).json({ error: 'Foto tidak ditemukan.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.sendFile(targetPath);
+    }
+  );
+
+  app.post(
+    '/api/hk/settings/areas',
+    requireMenuPermission('hk-settings'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      try {
+        const area = hkStore.createArea(req.body ?? {}, toHkActor(authUser));
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.status(201).json({
+          ok: true,
+          area,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error ? err.message : 'Gagal menambah area PA.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/hk/settings/areas/:areaId',
+    requireMenuPermission('hk-settings'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      try {
+        const areaId = decodeURIComponent(
+          String(req.params.areaId || '').trim()
+        );
+        const area = hkStore.updateArea(
+          areaId,
+          req.body ?? {},
+          toHkActor(authUser)
+        );
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.json({
+          ok: true,
+          area,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error ? err.message : 'Gagal memperbarui area PA.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/hk/settings/areas/:areaId',
+    requireMenuPermission('hk-settings'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      try {
+        const areaId = decodeURIComponent(
+          String(req.params.areaId || '').trim()
+        );
+        hkStore.deleteArea(areaId, toHkActor(authUser));
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.json({
+          ok: true,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error ? err.message : 'Gagal menghapus area PA.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hk/settings/areas/:areaId/questions',
+    requireMenuPermission('hk-settings'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      try {
+        const areaId = decodeURIComponent(
+          String(req.params.areaId || '').trim()
+        );
+        const question = hkStore.createQuestion(
+          areaId,
+          req.body ?? {},
+          toHkActor(authUser)
+        );
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.status(201).json({
+          ok: true,
+          question,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menambah pertanyaan PA.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/hk/settings/areas/:areaId/questions/:questionId',
+    requireMenuPermission('hk-settings'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      try {
+        const areaId = decodeURIComponent(
+          String(req.params.areaId || '').trim()
+        );
+        const questionId = decodeURIComponent(
+          String(req.params.questionId || '').trim()
+        );
+        const question = hkStore.updateQuestion(
+          areaId,
+          questionId,
+          req.body ?? {},
+          toHkActor(authUser)
+        );
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.json({
+          ok: true,
+          question,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memperbarui pertanyaan PA.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hk/settings/areas/:areaId/questions/:questionId/move',
+    requireMenuPermission('hk-settings'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      try {
+        const areaId = decodeURIComponent(
+          String(req.params.areaId || '').trim()
+        );
+        const questionId = decodeURIComponent(
+          String(req.params.questionId || '').trim()
+        );
+        const direction = req.body?.direction === 'up' ? 'up' : 'down';
+        const questions = hkStore.moveQuestion(
+          areaId,
+          questionId,
+          direction,
+          toHkActor(authUser)
+        );
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.json({
+          ok: true,
+          questions,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memindahkan urutan pertanyaan PA.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/hk/settings/areas/:areaId/questions/:questionId',
+    requireMenuPermission('hk-settings'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      try {
+        const areaId = decodeURIComponent(
+          String(req.params.areaId || '').trim()
+        );
+        const questionId = decodeURIComponent(
+          String(req.params.questionId || '').trim()
+        );
+        hkStore.deleteQuestion(areaId, questionId, toHkActor(authUser));
+        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        res.json({
+          ok: true,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menghapus pertanyaan PA.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/hk/settings/sheets/config',
+    requireMenuPermission('hk-settings'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      const actor = toHkActor(authUser);
+      try {
+        const sheetsSync = hkStore.updateSheetsSyncConfig(
+          {
+            enabled:
+              typeof req.body?.enabled === 'boolean'
+                ? req.body.enabled
+                : undefined,
+            scriptUrl:
+              typeof req.body?.scriptUrl === 'string'
+                ? req.body.scriptUrl
+                : undefined,
+            scriptSecret:
+              typeof req.body?.scriptSecret === 'string'
+                ? req.body.scriptSecret
+                : undefined,
+            clearSecret: Boolean(req.body?.clearSecret),
+          },
+          actor
+        );
+        res.json({
+          ok: true,
+          sheetsSync,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyimpan konfigurasi Spreadsheet HK.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hk/settings/sheets/test',
+    requireMenuPermission('hk-settings'),
+    async (req, res) => {
+      try {
+        const result = await hkStore.testGoogleSheetsConnection({
+          scriptUrl:
+            typeof req.body?.scriptUrl === 'string'
+              ? req.body.scriptUrl
+              : undefined,
+          scriptSecret:
+            typeof req.body?.scriptSecret === 'string'
+              ? req.body.scriptSecret
+              : undefined,
+        });
+        res.json({
+          ok: true,
+          ...result,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menguji koneksi Spreadsheet HK.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hk/settings/sheets/sync',
+    requireMenuPermission('hk-settings'),
+    async (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      const actor = toHkActor(authUser);
+      try {
+        const result = await hkStore.syncToGoogleSheetsNow(actor);
+        res.json({
+          ok: true,
+          ...result,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal sinkronisasi ke Spreadsheet HK.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hk/settings/sheets/pull',
+    requireMenuPermission('hk-settings'),
+    async (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      const actor = toHkActor(authUser);
+      try {
+        const result = await hkStore.pullFromGoogleSheets(actor);
+        res.json({
+          ok: true,
+          ...result,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memulihkan data dari Spreadsheet HK.',
         });
       }
     }

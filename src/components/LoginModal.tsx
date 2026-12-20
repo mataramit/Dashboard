@@ -20,9 +20,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildCacheBustReloadUrl,
   changeMyPassword,
   fetchAccessRequestDepartments,
-  fetchAuthSession,
   loginWithStaffCredentials,
   logoutAuthSession,
   updateMyProfile,
@@ -112,6 +112,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [showPassword, setShowPassword] = useState(false);
 
   const [isLoading, setIsLoading] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -219,22 +220,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   const handleLogout = async () => {
     setIsLoading(true);
+    setIsLoggingOut(true);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
       await logoutAuthSession();
-      const fresh = await fetchAuthSession();
-      onSessionChange(fresh);
-      onClose();
     } catch {
-      onSessionChange({
-        authenticated: false,
-        ownerNeedsPasswordSetup: Boolean(session?.ownerNeedsPasswordSetup),
-        user: null,
-      });
-      onClose();
-    } finally {
-      setIsLoading(false);
+      // Ignore logout network error; client cache/data cleanup still ran
+    }
+    onSessionChange({
+      authenticated: false,
+      ownerNeedsPasswordSetup: Boolean(session?.ownerNeedsPasswordSetup),
+      user: null,
+    });
+    onClose();
+    try {
+      window.location.replace(buildCacheBustReloadUrl());
+    } catch {
+      window.location.reload();
     }
   };
 
@@ -910,25 +913,35 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 sm:px-6 pb-4 sm:pb-5 pt-3 border-t border-[#1E3A63] flex items-center justify-end gap-2.5 shrink-0 bg-[#0E2242]">
+        <div className="px-4 sm:px-6 pb-4 sm:pb-5 pt-3 border-t border-[#1E3A63] flex flex-col gap-2 shrink-0 bg-[#0E2242]">
           {user ? (
             <>
-              <button
-                type="button"
-                onClick={onClose}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm font-medium text-slate-200 hover:bg-[#193768] whitespace-nowrap"
-              >
-                Tutup
-              </button>
-              <button
-                type="button"
-                onClick={handleLogout}
-                disabled={isLoading}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold whitespace-nowrap"
-              >
-                <LogOut className="w-4 h-4 shrink-0" />
-                <span>Keluar</span>
-              </button>
+              <p className="text-[11px] text-slate-400 text-right">
+                Keluar akun juga membersihkan cache &amp; data lokal agar pembaruan terbaru langsung dimuat.
+              </p>
+              <div className="flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  disabled={isLoggingOut}
+                  className="min-h-[40px] px-4 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-xs sm:text-sm font-medium text-slate-200 hover:bg-[#193768] disabled:opacity-60 whitespace-nowrap"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  disabled={isLoading || isLoggingOut}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold whitespace-nowrap"
+                >
+                  {isLoggingOut ? (
+                    <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                  ) : (
+                    <LogOut className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{isLoggingOut ? 'Membersihkan & Keluar...' : 'Keluar'}</span>
+                </button>
+              </div>
             </>
           ) : (
             <button

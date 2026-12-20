@@ -256,13 +256,149 @@ export async function connectGoogleDriveWithPopup(): Promise<string> {
   }
 }
 
+function expireClientCookies(): void {
+  if (typeof document === 'undefined' || !document.cookie) return;
+  try {
+    const entries = document.cookie.split(';');
+    for (const entry of entries) {
+      const eqIdx = entry.indexOf('=');
+      const name = (eqIdx >= 0 ? entry.slice(0, eqIdx) : entry).trim();
+      if (!name) continue;
+      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+      const host = window.location.hostname;
+      if (host && host.includes('.')) {
+        document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=${host}`;
+      }
+    }
+  } catch {
+    // Ignore cookie clearing failures
+  }
+}
+
+async function clearIndexedDbDatabases(): Promise<void> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) return;
+  const idb = window.indexedDB as IDBFactory & {
+    databases?: () => Promise<Array<{ name?: string }>>;
+  };
+  if (typeof idb.databases !== 'function') return;
+  try {
+    const dbs = await Promise.race([
+      idb.databases(),
+      new Promise<Array<{ name?: string }>>((resolve) =>
+        window.setTimeout(() => resolve([]), 1000)
+      ),
+    ]);
+    await Promise.allSettled(
+      dbs
+        .map((db) => db?.name)
+        .filter((name): name is string => Boolean(name))
+        .map(
+          (name) =>
+            new Promise<void>((resolve) => {
+              let settled = false;
+              const done = () => {
+                if (settled) return;
+                settled = true;
+                resolve();
+              };
+              const timer = window.setTimeout(done, 1000);
+              try {
+                const req = idb.deleteDatabase(name);
+                req.onsuccess = () => {
+                  window.clearTimeout(timer);
+                  done();
+                };
+                req.onerror = () => {
+                  window.clearTimeout(timer);
+                  done();
+                };
+                req.onblocked = () => {
+                  window.clearTimeout(timer);
+                  done();
+                };
+              } catch {
+                window.clearTimeout(timer);
+                done();
+              }
+            })
+        )
+    );
+  } catch {
+    // Ignore IndexedDB enumeration failures
+  }
+}
+
+export async function clearClientCacheAndData(): Promise<void> {
+  setInMemoryAuthToken(null);
+  clearInMemoryDriveAccessToken();
+
+  if (typeof window === 'undefined') return;
+
+  try {
+    window.localStorage.clear();
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    window.sessionStorage.clear();
+  } catch {
+    // Ignore storage errors
+  }
+
+  expireClientCookies();
+
+  const tasks: Promise<unknown>[] = [clearIndexedDbDatabases()];
+
+  if ('caches' in window && window.caches) {
+    tasks.push(
+      window.caches
+        .keys()
+        .then((keys) =>
+          Promise.allSettled(keys.map((key) => window.caches.delete(key)))
+        )
+        .catch(() => undefined)
+    );
+  }
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    tasks.push(
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.allSettled(regs.map((r) => r.unregister())))
+        .catch(() => undefined)
+    );
+  }
+
+  await Promise.allSettled(tasks);
+
+  try {
+    const nativeBridge = (
+      window as unknown as {
+        AstonAndroidWifi?: { clearCacheAndData?: () => void };
+      }
+    ).AstonAndroidWifi;
+    if (typeof nativeBridge?.clearCacheAndData === 'function') {
+      nativeBridge.clearCacheAndData();
+    }
+  } catch {
+    // Ignore native WebView bridge failures
+  }
+}
+
+export function buildCacheBustReloadUrl(): string {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('tab');
+  url.searchParams.delete('sub');
+  url.searchParams.set('_refresh', String(Date.now()));
+  return url.toString();
+}
+
 export async function logoutAuthSession(): Promise<void> {
   try {
     await signOut(auth).catch(() => undefined);
-    await authFetch('/api/auth/logout', { method: 'POST' });
+    await authFetch('/api/auth/logout', { method: 'POST', cache: 'no-store' });
   } finally {
-    setInMemoryAuthToken(null);
-    clearInMemoryDriveAccessToken();
+    await clearClientCacheAndData();
   }
 }
 

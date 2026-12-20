@@ -26,6 +26,16 @@ if (typeof Node === 'function' && Node.prototype) {
   };
 }
 
+try {
+  const currentUrl = new URL(window.location.href);
+  if (currentUrl.searchParams.has('_refresh')) {
+    currentUrl.searchParams.delete('_refresh');
+    window.history.replaceState(null, '', currentUrl.toString());
+  }
+} catch {
+  // Ignore URL cleanup errors
+}
+
 registerSW({
   immediate: true,
 });

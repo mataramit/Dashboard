@@ -1,6 +1,7 @@
 import type { SheetsSyncConfig } from './foClient';
 import { authFetch } from './authClient';
 import type {
+  ModPhotoConditionMode,
   ModQuestionTemplate,
   ModQuestionType,
   ModSectionTemplate,
@@ -333,6 +334,8 @@ export async function createModQuestion(
     type: ModQuestionType;
     maxSizeMb?: number;
     required?: boolean;
+    photoConditionMode?: ModPhotoConditionMode;
+    photoDependsOnQuestionId?: string;
   }
 ): Promise<{
   ok: boolean;
@@ -358,6 +361,8 @@ export async function updateModQuestion(
     type?: ModQuestionType;
     maxSizeMb?: number;
     required?: boolean;
+    photoConditionMode?: ModPhotoConditionMode;
+    photoDependsOnQuestionId?: string;
   }
 ): Promise<{
   ok: boolean;

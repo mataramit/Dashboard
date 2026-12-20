@@ -1,6 +1,8 @@
 import type {
   HkPaAreaTemplate,
+  HkPaPhotoMode,
   HkPaQuestionTemplate,
+  HkPaQuestionType,
   HkShiftKey,
 } from '../data/hkPaTemplate';
 import { authFetch } from './authClient';
@@ -23,7 +25,9 @@ export type HkHistoryCategory =
 export interface HkPaAnswerEntry {
   questionId: string;
   questionLabelSnapshot?: string;
-  yesNo: 'yes' | 'no';
+  questionTypeSnapshot?: HkPaQuestionType;
+  yesNo?: 'yes' | 'no' | null;
+  textValue?: string;
   remark?: string;
   photoId: string;
   photoFileName?: string;
@@ -120,6 +124,7 @@ export interface HkSnapshot {
 
 export interface HkAnswerDraft {
   yesNo: 'yes' | 'no' | null;
+  textValue?: string;
   remark: string;
   photoDataUrl?: string;
   photoId?: string;
@@ -264,7 +269,8 @@ export async function submitHkPaArea(
     answers: Record<
       string,
       {
-        yesNo: 'yes' | 'no';
+        yesNo?: 'yes' | 'no' | null;
+        textValue?: string;
         remark?: string;
         photoDataUrl?: string;
         photoId?: string;
@@ -380,7 +386,13 @@ export async function deleteHkPaArea(
 
 export async function createHkPaQuestion(
   areaId: string,
-  payload: { label: string; photoRequired?: boolean }
+  payload: {
+    label: string;
+    type?: HkPaQuestionType;
+    required?: boolean;
+    photoRequired?: boolean;
+    photoMode?: HkPaPhotoMode;
+  }
 ): Promise<{
   ok: boolean;
   question: HkPaQuestionTemplate;
@@ -400,7 +412,13 @@ export async function createHkPaQuestion(
 export async function updateHkPaQuestion(
   areaId: string,
   questionId: string,
-  patch: { label?: string; photoRequired?: boolean }
+  patch: {
+    label?: string;
+    type?: HkPaQuestionType;
+    required?: boolean;
+    photoRequired?: boolean;
+    photoMode?: HkPaPhotoMode;
+  }
 ): Promise<{
   ok: boolean;
   question: HkPaQuestionTemplate;

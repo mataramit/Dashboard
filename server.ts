@@ -68,7 +68,11 @@ import {
   reverseGeocodeCoordinates,
   salesStore,
 } from './server/salesStore.ts';
-import type { ModQuestionType, ModVerificationType } from './src/data/modTemplate.ts';
+import type {
+  ModPhotoConditionMode,
+  ModQuestionType,
+  ModVerificationType,
+} from './src/data/modTemplate.ts';
 import { verifyModCaptureWithGemini } from './server/modVisionVerifier.ts';
 import {
   buildPersonalizedSuggestions,
@@ -3728,6 +3732,14 @@ async function startServer() {
               body.maxSizeMb !== undefined ? Number(body.maxSizeMb) : undefined,
             required:
               typeof body.required === 'boolean' ? body.required : undefined,
+            photoConditionMode:
+              typeof body.photoConditionMode === 'string'
+                ? (body.photoConditionMode as ModPhotoConditionMode)
+                : undefined,
+            photoDependsOnQuestionId:
+              typeof body.photoDependsOnQuestionId === 'string'
+                ? body.photoDependsOnQuestionId
+                : undefined,
           },
           actor
         );
@@ -3770,6 +3782,14 @@ async function startServer() {
               body.maxSizeMb !== undefined ? Number(body.maxSizeMb) : undefined,
             required:
               typeof body.required === 'boolean' ? body.required : undefined,
+            photoConditionMode:
+              typeof body.photoConditionMode === 'string'
+                ? (body.photoConditionMode as ModPhotoConditionMode)
+                : undefined,
+            photoDependsOnQuestionId:
+              typeof body.photoDependsOnQuestionId === 'string'
+                ? body.photoDependsOnQuestionId
+                : undefined,
           },
           actor
         );

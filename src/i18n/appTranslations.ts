@@ -12,6 +12,7 @@ export interface AppTranslation {
     workorder: string;
     meal: string;
     mod: string;
+    hk: string;
     sales: string;
     it: string;
     remote: string;
@@ -253,6 +254,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: 'WO',
       meal: 'Meal',
       mod: 'MOD',
+      hk: 'HK',
       sales: 'Sales',
       it: 'IT',
       remote: 'Remote',
@@ -498,6 +500,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: 'WO',
       meal: 'Meal',
       mod: 'MOD',
+      hk: 'HK',
       sales: 'Sales',
       it: 'IT',
       remote: 'Remote',
@@ -743,6 +746,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: 'WO',
       meal: '食事',
       mod: 'MOD',
+      hk: 'HK',
       sales: 'Sales',
       it: 'IT',
       remote: 'リモート',
@@ -988,6 +992,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: 'WO',
       meal: 'Comidas',
       mod: 'MOD',
+      hk: 'HK',
       sales: 'Sales',
       it: 'TI',
       remote: 'Remoto',
@@ -1233,6 +1238,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       workorder: 'WO',
       meal: 'Mahlzeit',
       mod: 'MOD',
+      hk: 'HK',
       sales: 'Sales',
       it: 'IT',
       remote: 'Remote',

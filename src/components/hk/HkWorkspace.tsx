@@ -1,0 +1,2370 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Camera,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
+  Clock,
+  Edit3,
+  FileSpreadsheet,
+  History as HistoryIcon,
+  Image as ImageIcon,
+  Loader2,
+  Lock,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import {
+  getHkShiftMeta,
+  HK_SHIFTS,
+  type HkPaAreaTemplate,
+  type HkShiftKey,
+} from '../../data/hkPaTemplate';
+import type { AuthUserSession } from '../../services/authClient';
+import {
+  approveHkPaShift,
+  compressHkPhotoToDataUrl,
+  createHkPaArea,
+  createHkPaQuestion,
+  deleteHkPaArea,
+  deleteHkPaQuestion,
+  deleteHkPaSubmission,
+  fetchHkState,
+  moveHkPaQuestion,
+  pullHkFromSheets,
+  reopenHkPaShift,
+  submitHkPaArea,
+  syncHkSheetsNow,
+  testHkSheetsConnection,
+  updateHkPaArea,
+  updateHkPaQuestion,
+  updateHkSheetsConfig,
+  type HkAnswerDraft,
+  type HkPaAreaSubmission,
+  type HkShiftSummary,
+  type HkSnapshot,
+} from '../../services/hkClient';
+import type { SupportedLocale } from '../../types/fleet';
+import { getHkStatusMeta, HkReportPrintView } from './HkReportPrintView';
+import { HkPhotoThumb } from './HkPhotoThumb';
+import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
+
+export type HkSubTab = 'pa' | 'leader' | 'report' | 'settings';
+
+interface HkWorkspaceProps {
+  user: AuthUserSession | null;
+  locale?: SupportedLocale;
+  requestedSubTab?: {
+    tab: HkSubTab;
+    nonce: number;
+  } | null;
+}
+
+type PaAreaFilter = 'all' | 'pending' | 'done' | 'issues';
+
+function detectDefaultShiftByWita(): HkShiftKey {
+  const witaMs = Date.now() + 8 * 60 * 60 * 1000;
+  const hour = new Date(witaMs).getUTCHours();
+  if (hour >= 7 && hour < 15) return 'pagi';
+  if (hour >= 15 && hour < 23) return 'sore';
+  return 'malam';
+}
+
+export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
+  user,
+  requestedSubTab,
+}) => {
+  const isOwner = Boolean(user?.isOwner);
+  const perms = useMemo(() => new Set(user?.permissions ?? []), [user?.permissions]);
+  const canPa = isOwner || perms.has('hk-pa') || perms.has('hk-leader') || perms.has('hk-settings');
+  const canLeader = isOwner || perms.has('hk-leader');
+  const canSettings = isOwner || perms.has('hk-settings');
+
+  const availableTabs = useMemo(() => {
+    const list: Array<{ id: HkSubTab; label: string; badge?: number }> = [];
+    if (canPa) {
+      list.push({ id: 'pa', label: 'PA · Public Area' });
+    }
+    if (canLeader) {
+      list.push({ id: 'leader', label: 'Approval Leader' });
+    }
+    if (canPa) {
+      list.push({ id: 'report', label: 'Laporan PA' });
+    }
+    if (canSettings) {
+      list.push({ id: 'settings', label: 'Pengaturan' });
+    }
+    return list;
+  }, [canLeader, canPa, canSettings]);
+
+  const [activeSubTab, setActiveSubTab] = useState<HkSubTab>('pa');
+  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [activeShift, setActiveShift] = useState<HkShiftKey>(() =>
+    detectDefaultShiftByWita()
+  );
+  const [snapshot, setSnapshot] = useState<HkSnapshot | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // PA Checklist interactive state
+  const [areaFilter, setAreaFilter] = useState<PaAreaFilter>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [expandedAreaId, setExpandedAreaId] = useState<string | null>(null);
+  const [draftsByKey, setDraftsByKey] = useState<
+    Record<string, Record<string, HkAnswerDraft>>
+  >({});
+  const [submittingAreaKey, setSubmittingAreaKey] = useState<string | null>(
+    null
+  );
+  const [deletingSubId, setDeletingSubId] = useState<string | null>(null);
+  const [areaSubmitErrors, setAreaSubmitErrors] = useState<
+    Record<string, string>
+  >({});
+
+  // Leader Approval state
+  const [leaderNoteInput, setLeaderNoteInput] = useState<string>('');
+  const [approvingKey, setApprovingKey] = useState<string | null>(null);
+  const [reopeningKey, setReopeningKey] = useState<string | null>(null);
+  const [leaderInspectAreaId, setLeaderInspectAreaId] = useState<string | null>(
+    null
+  );
+
+  // Lightbox preview for photos in Checklist & Leader view
+  const [previewPhoto, setPreviewPhoto] = useState<{
+    src: string;
+    caption: string;
+  } | null>(null);
+
+  // Settings CRUD state
+  const [newAreaTitle, setNewAreaTitle] = useState<string>('');
+  const [newAreaQuestion, setNewAreaQuestion] = useState<string>('');
+  const [addingArea, setAddingArea] = useState<boolean>(false);
+  const [editingAreaId, setEditingAreaId] = useState<string | null>(null);
+  const [editAreaTitleInput, setEditAreaTitleInput] = useState<string>('');
+  const [confirmDeleteAreaId, setConfirmDeleteAreaId] = useState<string | null>(
+    null
+  );
+  const [newQuestionByArea, setNewQuestionByArea] = useState<
+    Record<string, string>
+  >({});
+  const [newQuestionPhotoReqByArea, setNewQuestionPhotoReqByArea] = useState<
+    Record<string, boolean>
+  >({});
+  const [editingQuestion, setEditingQuestion] = useState<{
+    areaId: string;
+    questionId: string;
+    label: string;
+    photoRequired: boolean;
+  } | null>(null);
+  const [settingsBusyId, setSettingsBusyId] = useState<string | null>(null);
+  const [settingsExpandedAreaId, setSettingsExpandedAreaId] = useState<
+    string | null
+  >(null);
+
+  // Google Spreadsheet Sync state
+  const [sheetsEnabled, setSheetsEnabled] = useState<boolean>(false);
+  const [sheetsUrl, setSheetsUrl] = useState<string>('');
+  const [sheetsSecretInput, setSheetsSecretInput] = useState<string>('');
+  const [sheetsClearSecret, setSheetsClearSecret] = useState<boolean>(false);
+  const [savingSheets, setSavingSheets] = useState<boolean>(false);
+  const [testingSheets, setTestingSheets] = useState<boolean>(false);
+  const [syncingSheets, setSyncingSheets] = useState<boolean>(false);
+  const [pullingSheets, setPullingSheets] = useState<boolean>(false);
+
+  const syncSheetsStateFromSnapshot = useCallback((snap: HkSnapshot) => {
+    if (snap.sheetsSync) {
+      setSheetsEnabled(Boolean(snap.sheetsSync.enabled));
+      setSheetsUrl(snap.sheetsSync.scriptUrl || '');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!requestedSubTab) return;
+    if (availableTabs.some((t) => t.id === requestedSubTab.tab)) {
+      setActiveSubTab(requestedSubTab.tab);
+    }
+  }, [availableTabs, requestedSubTab]);
+
+  useEffect(() => {
+    if (!availableTabs.some((t) => t.id === activeSubTab) && availableTabs[0]) {
+      setActiveSubTab(availableTabs[0].id);
+    }
+  }, [activeSubTab, availableTabs]);
+
+  const loadState = useCallback(
+    async (dateOverride?: string, silent = false) => {
+      if (!silent) setLoading(true);
+      else setRefreshing(true);
+      try {
+        const data = await fetchHkState(dateOverride);
+        setSnapshot(data);
+        syncSheetsStateFromSnapshot(data);
+        setSelectedDate(data.selectedDate);
+        setError(null);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal memuat data HK Public Area.'
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [syncSheetsStateFromSnapshot]
+  );
+
+  useEffect(() => {
+    void loadState(undefined, false);
+  }, [loadState]);
+
+  const currentActorKey = useMemo(() => {
+    if (!user) return '';
+    if (user.username?.trim()) return `staff:${user.username.trim().toLowerCase()}`;
+    return `staff:${(user.email || '').trim().toLowerCase()}`;
+  }, [user]);
+
+  const effectiveDate = snapshot?.selectedDate || selectedDate || '';
+  const areas = useMemo(() => snapshot?.areas ?? [], [snapshot?.areas]);
+  const currentShiftSummary: HkShiftSummary | null =
+    snapshot?.shiftSummaries?.[activeShift] ?? null;
+
+  const submissionMapForShift = useMemo(() => {
+    const map = new Map<string, HkPaAreaSubmission>();
+    if (!snapshot) return map;
+    for (const sub of snapshot.submissions) {
+      if (sub.reportDate === effectiveDate && sub.shift === activeShift) {
+        map.set(sub.areaId, sub);
+      }
+    }
+    return map;
+  }, [activeShift, effectiveDate, snapshot]);
+
+  const pendingLeaderCount = useMemo(() => {
+    if (!snapshot) return 0;
+    return snapshot.recentPendingShifts.filter(
+      (s) => s.status === 'pending_approval'
+    ).length;
+  }, [snapshot]);
+
+  const getDraftForArea = useCallback(
+    (area: HkPaAreaTemplate): Record<string, HkAnswerDraft> => {
+      const key = `${effectiveDate}__${activeShift}__${area.id}`;
+      const existingDraft = draftsByKey[key];
+      const existingSub = submissionMapForShift.get(area.id);
+      const result: Record<string, HkAnswerDraft> = {};
+
+      for (const q of area.questions) {
+        if (existingDraft && existingDraft[q.id]) {
+          result[q.id] = existingDraft[q.id];
+        } else if (existingSub?.answers?.[q.id]) {
+          const saved = existingSub.answers[q.id];
+          result[q.id] = {
+            yesNo: saved.yesNo,
+            remark: saved.remark || '',
+            photoId: saved.photoId,
+            photoFileName: saved.photoFileName,
+          };
+        } else {
+          result[q.id] = {
+            yesNo: null,
+            remark: '',
+          };
+        }
+      }
+      return result;
+    },
+    [activeShift, draftsByKey, effectiveDate, submissionMapForShift]
+  );
+
+  const updateQuestionDraft = useCallback(
+    (
+      area: HkPaAreaTemplate,
+      questionId: string,
+      patch: Partial<HkAnswerDraft>
+    ) => {
+      const key = `${effectiveDate}__${activeShift}__${area.id}`;
+      setDraftsByKey((prev) => {
+        const baseAreaDraft = prev[key] || getDraftForArea(area);
+        return {
+          ...prev,
+          [key]: {
+            ...baseAreaDraft,
+            [questionId]: {
+              ...(baseAreaDraft[questionId] || { yesNo: null, remark: '' }),
+              ...patch,
+            },
+          },
+        };
+      });
+      setAreaSubmitErrors((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    },
+    [activeShift, effectiveDate, getDraftForArea]
+  );
+
+  const handlePhotoUploadForQuestion = async (
+    area: HkPaAreaTemplate,
+    questionId: string,
+    fileList: FileList | null
+  ) => {
+    const file = fileList?.[0];
+    if (!file) return;
+    const key = `${effectiveDate}__${activeShift}__${area.id}`;
+    try {
+      const dataUrl = await compressHkPhotoToDataUrl(file);
+      updateQuestionDraft(area, questionId, {
+        photoDataUrl: dataUrl,
+        photoFileName: file.name,
+      });
+    } catch (err) {
+      setAreaSubmitErrors((prev) => ({
+        ...prev,
+        [key]:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memproses foto yang dipilih.',
+      }));
+    }
+  };
+
+  const handleSubmitArea = async (area: HkPaAreaTemplate) => {
+    if (!effectiveDate) return;
+    const key = `${effectiveDate}__${activeShift}__${area.id}`;
+    const draft = getDraftForArea(area);
+
+    const payloadAnswers: Record<
+      string,
+      {
+        yesNo: 'yes' | 'no';
+        remark?: string;
+        photoDataUrl?: string;
+        photoId?: string;
+        photoFileName?: string;
+      }
+    > = {};
+
+    for (const q of area.questions) {
+      const entry = draft[q.id];
+      if (!entry || (entry.yesNo !== 'yes' && entry.yesNo !== 'no')) {
+        setAreaSubmitErrors((prev) => ({
+          ...prev,
+          [key]: `Pilih Yes atau No pada item "${q.label}".`,
+        }));
+        return;
+      }
+      const hasPhoto = Boolean(entry.photoDataUrl || entry.photoId);
+      if (q.photoRequired && !hasPhoto) {
+        setAreaSubmitErrors((prev) => ({
+          ...prev,
+          [key]: `Foto bukti wajib diunggah pada item "${q.label}".`,
+        }));
+        return;
+      }
+      payloadAnswers[q.id] = {
+        yesNo: entry.yesNo,
+        ...(entry.remark.trim() ? { remark: entry.remark.trim() } : {}),
+        ...(entry.photoDataUrl ? { photoDataUrl: entry.photoDataUrl } : {}),
+        ...(entry.photoId && !entry.photoDataUrl
+          ? { photoId: entry.photoId }
+          : {}),
+        ...(entry.photoFileName ? { photoFileName: entry.photoFileName } : {}),
+      };
+    }
+
+    setSubmittingAreaKey(key);
+    setAreaSubmitErrors((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setNotice(null);
+
+    try {
+      const res = await submitHkPaArea(area.id, {
+        reportDate: effectiveDate,
+        shift: activeShift,
+        answers: payloadAnswers,
+      });
+      setSnapshot(res.state);
+      setDraftsByKey((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      const shiftMeta = getHkShiftMeta(activeShift);
+      setNotice(
+        res.shiftSummary.status === 'pending_approval'
+          ? `${area.title} (${shiftMeta.shortLabel}) berhasil disubmit! Semua area (${res.shiftSummary.submittedCount}/${res.shiftSummary.totalAreas}) selesai — status kini Pending Approval HK Leader.`
+          : `${area.title} (${shiftMeta.shortLabel}) berhasil disubmit oleh ${res.submission.staffName} pukul ${res.submission.submittedTimeWita} (${res.shiftSummary.submittedCount}/${res.shiftSummary.totalAreas} area).`
+      );
+      setExpandedAreaId(null);
+    } catch (err) {
+      setAreaSubmitErrors((prev) => ({
+        ...prev,
+        [key]:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan checklist area ini.',
+      }));
+    } finally {
+      setSubmittingAreaKey(null);
+    }
+  };
+
+  const handleDeleteSubmission = async (sub: HkPaAreaSubmission) => {
+    if (deletingSubId) return;
+    setDeletingSubId(sub.id);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await deleteHkPaSubmission(sub.id, { date: effectiveDate });
+      setSnapshot(res.state);
+      setNotice(`Submission area "${sub.areaTitleSnapshot}" dihapus.`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal menghapus submission area.'
+      );
+    } finally {
+      setDeletingSubId(null);
+    }
+  };
+
+  const handleApproveShift = async (date: string, shift: HkShiftKey) => {
+    const k = `${date}__${shift}`;
+    setApprovingKey(k);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await approveHkPaShift({
+        reportDate: date,
+        shift,
+        leaderNote: leaderNoteInput.trim() || undefined,
+      });
+      setSnapshot(res.state);
+      setLeaderNoteInput('');
+      setNotice(
+        `${res.shiftSummary.shiftLabel} tanggal ${date} telah di-Approve (Done) oleh ${res.approval.approvedByName} pukul ${res.approval.approvedTimeWita}.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal melakukan Approval shift.'
+      );
+    } finally {
+      setApprovingKey(null);
+    }
+  };
+
+  const handleReopenShift = async (date: string, shift: HkShiftKey) => {
+    const k = `${date}__${shift}`;
+    setReopeningKey(k);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await reopenHkPaShift({ reportDate: date, shift });
+      setSnapshot(res.state);
+      setNotice(
+        `Approval ${res.shiftSummary.shiftLabel} tanggal ${date} dibuka kembali untuk revisi staf.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal membuka kembali shift.'
+      );
+    } finally {
+      setReopeningKey(null);
+    }
+  };
+
+  const handleChangeDate = (nextDate: string) => {
+    if (!nextDate) return;
+    setSelectedDate(nextDate);
+    void loadState(nextDate, true);
+  };
+
+  const handleApplyReportFilter = useCallback(
+    async (params: {
+      mode: 'single' | 'range';
+      startDate: string;
+      endDate: string;
+    }) => {
+      const data = await fetchHkState(params.startDate, {
+        startDate: params.startDate,
+        endDate: params.endDate,
+      });
+      setSnapshot(data);
+      syncSheetsStateFromSnapshot(data);
+      if (params.mode === 'single') {
+        setSelectedDate(data.selectedDate);
+      }
+      setError(null);
+    },
+    [syncSheetsStateFromSnapshot]
+  );
+
+  const filteredAreas = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return areas.filter((area) => {
+      const sub = submissionMapForShift.get(area.id);
+      if (areaFilter === 'pending' && sub) return false;
+      if (areaFilter === 'done' && !sub) return false;
+      if (areaFilter === 'issues') {
+        const hasNo =
+          sub &&
+          Object.values(sub.answers || {}).some((a) => a.yesNo === 'no');
+        if (!hasNo) return false;
+      }
+      if (!q) return true;
+      return (
+        area.title.toLowerCase().includes(q) ||
+        area.questions.some((qu) => qu.label.toLowerCase().includes(q))
+      );
+    });
+  }, [areaFilter, areas, searchQuery, submissionMapForShift]);
+
+  // Settings Handlers
+  const handleAddArea = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newAreaTitle.trim() || addingArea) return;
+    setAddingArea(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await createHkPaArea({
+        title: newAreaTitle.trim(),
+        initialQuestionLabel: newAreaQuestion.trim() || undefined,
+        photoRequired: true,
+      });
+      setSnapshot(res.state);
+      setNewAreaTitle('');
+      setNewAreaQuestion('');
+      setSettingsExpandedAreaId(res.area.id);
+      setNotice(`Area baru "${res.area.title}" ditambahkan ke checklist PA.`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal menambah area baru.'
+      );
+    } finally {
+      setAddingArea(false);
+    }
+  };
+
+  const handleSaveAreaRename = async (areaId: string) => {
+    if (!editAreaTitleInput.trim()) return;
+    setSettingsBusyId(areaId);
+    setError(null);
+    try {
+      const res = await updateHkPaArea(areaId, {
+        title: editAreaTitleInput.trim(),
+      });
+      setSnapshot(res.state);
+      setEditingAreaId(null);
+      setNotice(`Nama area diperbarui menjadi "${res.area.title}".`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal memperbarui nama area.'
+      );
+    } finally {
+      setSettingsBusyId(null);
+    }
+  };
+
+  const handleMoveArea = async (areaId: string, direction: 'up' | 'down') => {
+    setSettingsBusyId(areaId);
+    setError(null);
+    try {
+      const res = await updateHkPaArea(areaId, { direction });
+      setSnapshot(res.state);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal memindahkan urutan area.'
+      );
+    } finally {
+      setSettingsBusyId(null);
+    }
+  };
+
+  const handleDeleteArea = async (areaId: string) => {
+    setSettingsBusyId(areaId);
+    setError(null);
+    try {
+      const res = await deleteHkPaArea(areaId);
+      setSnapshot(res.state);
+      setConfirmDeleteAreaId(null);
+      setNotice('Area berhasil dihapus dari checklist PA.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menghapus area.');
+    } finally {
+      setSettingsBusyId(null);
+    }
+  };
+
+  const handleAddQuestion = async (areaId: string) => {
+    const label = (newQuestionByArea[areaId] || '').trim();
+    if (!label) return;
+    setSettingsBusyId(areaId);
+    setError(null);
+    try {
+      const photoRequired =
+        typeof newQuestionPhotoReqByArea[areaId] === 'boolean'
+          ? newQuestionPhotoReqByArea[areaId]
+          : true;
+      const res = await createHkPaQuestion(areaId, { label, photoRequired });
+      setSnapshot(res.state);
+      setNewQuestionByArea((prev) => ({ ...prev, [areaId]: '' }));
+      setNotice(`Pertanyaan "${res.question.label}" ditambahkan.`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal menambah pertanyaan.'
+      );
+    } finally {
+      setSettingsBusyId(null);
+    }
+  };
+
+  const handleSaveQuestionEdit = async () => {
+    if (!editingQuestion || !editingQuestion.label.trim()) return;
+    setSettingsBusyId(editingQuestion.questionId);
+    setError(null);
+    try {
+      const res = await updateHkPaQuestion(
+        editingQuestion.areaId,
+        editingQuestion.questionId,
+        {
+          label: editingQuestion.label.trim(),
+          photoRequired: editingQuestion.photoRequired,
+        }
+      );
+      setSnapshot(res.state);
+      setEditingQuestion(null);
+      setNotice('Pertanyaan checklist diperbarui.');
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal memperbarui pertanyaan.'
+      );
+    } finally {
+      setSettingsBusyId(null);
+    }
+  };
+
+  const handleMoveQuestion = async (
+    areaId: string,
+    questionId: string,
+    direction: 'up' | 'down'
+  ) => {
+    setSettingsBusyId(questionId);
+    setError(null);
+    try {
+      const res = await moveHkPaQuestion(areaId, questionId, direction);
+      setSnapshot(res.state);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengubah urutan pertanyaan.'
+      );
+    } finally {
+      setSettingsBusyId(null);
+    }
+  };
+
+  const handleDeleteQuestion = async (areaId: string, questionId: string) => {
+    setSettingsBusyId(questionId);
+    setError(null);
+    try {
+      const res = await deleteHkPaQuestion(areaId, questionId);
+      setSnapshot(res.state);
+      setNotice('Pertanyaan dihapus dari area PA.');
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal menghapus pertanyaan.'
+      );
+    } finally {
+      setSettingsBusyId(null);
+    }
+  };
+
+  // Spreadsheet Sync Handlers
+  const handleSaveSheetsConfig = async () => {
+    setSavingSheets(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await updateHkSheetsConfig({
+        enabled: sheetsEnabled,
+        scriptUrl: sheetsUrl.trim(),
+        scriptSecret: sheetsSecretInput.trim() || undefined,
+        clearSecret: sheetsClearSecret,
+      });
+      setSnapshot(res.state);
+      syncSheetsStateFromSnapshot(res.state);
+      setSheetsSecretInput('');
+      setSheetsClearSecret(false);
+      setNotice('Konfigurasi Google Spreadsheet HK berhasil disimpan.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan konfigurasi Spreadsheet HK.'
+      );
+    } finally {
+      setSavingSheets(false);
+    }
+  };
+
+  const handleTestSheets = async () => {
+    setTestingSheets(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await testHkSheetsConnection({
+        scriptUrl: sheetsUrl.trim() || undefined,
+        scriptSecret: sheetsSecretInput.trim() || undefined,
+      });
+      setSnapshot(res.state);
+      syncSheetsStateFromSnapshot(res.state);
+      setNotice(res.message);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menguji koneksi Spreadsheet HK.'
+      );
+    } finally {
+      setTestingSheets(false);
+    }
+  };
+
+  const handleSyncSheets = async () => {
+    setSyncingSheets(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await syncHkSheetsNow();
+      setSnapshot(res.state);
+      syncSheetsStateFromSnapshot(res.state);
+      setNotice(res.message);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal sinkronisasi ke Spreadsheet HK.'
+      );
+    } finally {
+      setSyncingSheets(false);
+    }
+  };
+
+  const handlePullSheets = async () => {
+    setPullingSheets(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await pullHkFromSheets();
+      setSnapshot(res.state);
+      syncSheetsStateFromSnapshot(res.state);
+      setNotice(res.message);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memulihkan data dari Spreadsheet HK.'
+      );
+    } finally {
+      setPullingSheets(false);
+    }
+  };
+
+  if (loading && !snapshot) {
+    return (
+      <div className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-10 flex flex-col items-center justify-center gap-3 text-slate-300">
+        <Loader2 className="w-6 h-6 animate-spin text-[#D4A853]" />
+        <p className="text-sm font-medium">Memuat modul Housekeeping (PA)...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Top HK Module Header + Sub-Menu Navigation */}
+      <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#132B52] border border-[#254578] flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5 text-[#E7C675]" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-white tracking-tight">
+                Housekeeping · Public Area (PA)
+              </h1>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Checklist area publik per shift Pagi, Sore, Malam · Submit partial per area · Approval HK Leader
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void loadState(effectiveDate, true)}
+              disabled={refreshing}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-xs font-semibold text-slate-100 inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
+              />
+              <span>Segarkan</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Sub-menu Tabs */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#1E3A63]">
+          {availableTabs.map((tab) => {
+            const active = activeSubTab === tab.id;
+            const badgeCount =
+              tab.id === 'leader' ? pendingLeaderCount : undefined;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveSubTab(tab.id)}
+                className={`min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#D4A853] text-[#081428]'
+                    : 'bg-[#132B52] text-slate-200 hover:bg-[#193768] border border-[#254578]'
+                }`}
+              >
+                {tab.id === 'pa' && <ClipboardCheck className="w-4 h-4" />}
+                {tab.id === 'leader' && <ShieldCheck className="w-4 h-4" />}
+                {tab.id === 'report' && <FileSpreadsheet className="w-4 h-4" />}
+                {tab.id === 'settings' && <Settings className="w-4 h-4" />}
+                <span>{tab.label}</span>
+                {typeof badgeCount === 'number' && badgeCount > 0 && (
+                  <span
+                    className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold tabular-nums inline-flex items-center justify-center ${
+                      active
+                        ? 'bg-[#081428] text-[#E7C675]'
+                        : 'bg-amber-400 text-[#081428]'
+                    }`}
+                  >
+                    {badgeCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {error && (
+          <div className="rounded-xl border border-red-400/40 bg-red-500/15 px-3.5 py-2.5 text-xs text-red-100 flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-300 shrink-0" />
+              <span>{error}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="text-red-200 hover:text-white font-semibold cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
+
+        {notice && (
+          <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2.5 text-xs text-emerald-100 flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+              <span>{notice}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="text-emerald-200 hover:text-white font-semibold cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* ==================================================================== */}
+      {/* SUB-MENU 1: PA CHECKLIST (PAGI / SORE / MALAM + PARTIAL SUBMIT)     */}
+      {/* ==================================================================== */}
+      {activeSubTab === 'pa' && snapshot && currentShiftSummary && (
+        <div className="space-y-4">
+          {/* Date & Shift Section Selector */}
+          <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-white">
+                  Pilih Tanggal & Section Shift Kerja
+                </h2>
+                <p className="text-xs text-slate-300">
+                  Anda dapat mengerjakan & submit sebagian area terlebih dahulu (misal Lobby dulu, lalu Pool).
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                <span className="font-semibold">Tanggal Kerja:</span>
+                <input
+                  type="date"
+                  value={effectiveDate}
+                  onChange={(e) => handleChangeDate(e.target.value)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-white text-xs font-semibold tabular-nums focus:outline-none focus:border-[#D4A853]"
+                />
+              </label>
+            </div>
+
+            {/* 3 Section Shift Cards: Pagi, Sore, Malam */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {HK_SHIFTS.map((shiftMeta) => {
+                const sum = snapshot.shiftSummaries[shiftMeta.key];
+                const isSelected = activeShift === shiftMeta.key;
+                const statusMeta = getHkStatusMeta(sum.status);
+                const pct =
+                  sum.totalAreas > 0
+                    ? Math.min(
+                        100,
+                        Math.round((sum.submittedCount / sum.totalAreas) * 100)
+                      )
+                    : 0;
+                return (
+                  <button
+                    key={shiftMeta.key}
+                    type="button"
+                    onClick={() => {
+                      setActiveShift(shiftMeta.key);
+                      setExpandedAreaId(null);
+                    }}
+                    className={`text-left rounded-2xl p-4 border transition-all cursor-pointer space-y-2.5 ${
+                      isSelected
+                        ? 'bg-[#132B52] border-[#D4A853] shadow-lg'
+                        : 'bg-[#0B1B36] border-[#1E3A63] hover:border-[#2C528E]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-white">
+                        {shiftMeta.label}
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${statusMeta.badgeClass}`}
+                      >
+                        {statusMeta.label}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300">
+                      {shiftMeta.windowLabel}
+                    </p>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs tabular-nums">
+                        <span className="text-slate-300">
+                          {sum.submittedCount} / {sum.totalAreas} area disubmit
+                        </span>
+                        <span className="font-bold text-[#E7C675]">{pct}%</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-[#081428] overflow-hidden border border-[#1E3A63]">
+                        <div
+                          className={`h-full transition-all ${
+                            sum.status === 'approved'
+                              ? 'bg-emerald-400'
+                              : sum.status === 'pending_approval'
+                                ? 'bg-amber-400'
+                                : 'bg-[#D4A853]'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Active Shift Status + Quick Leader Approval Bar */}
+            {currentShiftSummary.status === 'approved' &&
+            currentShiftSummary.approval ? (
+              <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <ShieldCheck className="w-5 h-5 text-emerald-300 shrink-0 mt-0.5" />
+                  <div className="text-xs space-y-0.5">
+                    <p className="font-bold text-emerald-100">
+                      Status: Done / Approved · {currentShiftSummary.shiftLabel}
+                    </p>
+                    <p className="text-emerald-200/90 tabular-nums">
+                      Disetujui oleh{' '}
+                      <strong>
+                        {currentShiftSummary.approval.approvedByName}
+                      </strong>{' '}
+                      pada {currentShiftSummary.approval.approvedAtLabelWita}
+                    </p>
+                    {currentShiftSummary.approval.leaderNote && (
+                      <p className="text-emerald-100 italic">
+                        Catatan Leader: &ldquo;
+                        {currentShiftSummary.approval.leaderNote}&rdquo;
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {canLeader && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleReopenShift(effectiveDate, activeShift)
+                    }
+                    disabled={
+                      reopeningKey === `${effectiveDate}__${activeShift}`
+                    }
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl border border-emerald-300/40 bg-emerald-950/50 hover:bg-emerald-900/60 text-xs font-semibold text-emerald-100 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Buka Kembali untuk Revisi</span>
+                  </button>
+                )}
+              </div>
+            ) : currentShiftSummary.status === 'pending_approval' ? (
+              <div className="rounded-xl border border-amber-400/45 bg-amber-500/15 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Clock className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+                  <div className="text-xs space-y-0.5">
+                    <p className="font-bold text-amber-100">
+                      Semua Area ({currentShiftSummary.submittedCount}/
+                      {currentShiftSummary.totalAreas}) Sudah Disubmit · Status: Pending Approval
+                    </p>
+                    <p className="text-amber-200/90">
+                      Menunggu approval dari HK Leader agar status laporan menjadi Done / Approved.
+                    </p>
+                  </div>
+                </div>
+                {canLeader && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveSubTab('leader')}
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>Review & Approve Sekarang</span>
+                  </button>
+                )}
+              </div>
+            ) : currentShiftSummary.status === 'in_progress' ? (
+              <div className="rounded-xl border border-sky-400/35 bg-sky-500/10 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-100">
+                <span>
+                  Status shift saat ini: <strong>Progress</strong> (
+                  <span className="tabular-nums font-bold">
+                    {currentShiftSummary.submittedCount}/
+                    {currentShiftSummary.totalAreas}
+                  </span>{' '}
+                  area). Lanjutkan submit sisa area hingga lengkap untuk masuk antrian approval HK Leader.
+                </span>
+              </div>
+            ) : null}
+          </section>
+
+          {/* Filter & Search Bar */}
+          <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    {
+                      id: 'all',
+                      label: `Semua Area (${areas.length})`,
+                    },
+                    {
+                      id: 'pending',
+                      label: `Belum Submit (${Math.max(
+                        0,
+                        areas.length - currentShiftSummary.submittedCount
+                      )})`,
+                    },
+                    {
+                      id: 'done',
+                      label: `Sudah Submit (${currentShiftSummary.submittedCount})`,
+                    },
+                    {
+                      id: 'issues',
+                      label: `Temuan No (${currentShiftSummary.noCount})`,
+                    },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setAreaFilter(f.id)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                      areaFilter === f.id
+                        ? 'bg-[#D4A853] text-[#081428]'
+                        : 'bg-[#132B52] text-slate-200 hover:bg-[#193768] border border-[#254578]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari nama area atau item..."
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Area Checklist Cards */}
+          <div className="space-y-3">
+            {filteredAreas.length === 0 ? (
+              <div className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-8 text-center text-xs text-slate-400">
+                Tidak ada area PA yang cocok dengan filter saat ini.
+              </div>
+            ) : (
+              filteredAreas.map((area) => {
+                const sub = submissionMapForShift.get(area.id);
+                const isExpanded = expandedAreaId === area.id;
+                const key = `${effectiveDate}__${activeShift}__${area.id}`;
+                const draft = getDraftForArea(area);
+                const isShiftApproved =
+                  currentShiftSummary.status === 'approved';
+                const isSubmitting = submittingAreaKey === key;
+                const areaErr = areaSubmitErrors[key];
+
+                const canDeleteThisSub = Boolean(
+                  sub &&
+                    !isShiftApproved &&
+                    (canLeader ||
+                      canSettings ||
+                      sub.staffKey.toLowerCase() === currentActorKey)
+                );
+
+                return (
+                  <article
+                    key={area.id}
+                    className={`rounded-2xl border transition-colors overflow-hidden ${
+                      sub
+                        ? isShiftApproved
+                          ? 'bg-[#0E2242] border-emerald-500/40'
+                          : 'bg-[#0E2242] border-sky-400/40'
+                        : 'bg-[#0E2242] border-[#1E3A63]'
+                    }`}
+                  >
+                    {/* Card Header (Click to Expand/Collapse) */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        setExpandedAreaId((prev) =>
+                          prev === area.id ? null : area.id
+                        )
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setExpandedAreaId((prev) =>
+                            prev === area.id ? null : area.id
+                          );
+                        }
+                      }}
+                      className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-[#132B52]/55 cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <span
+                          className={`w-8 h-8 rounded-xl text-xs font-bold tabular-nums flex items-center justify-center shrink-0 border ${
+                            sub
+                              ? isShiftApproved
+                                ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                                : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+                              : 'bg-[#132B52] text-[#E7C675] border-[#254578]'
+                          }`}
+                        >
+                          {area.no}
+                        </span>
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm sm:text-base font-bold text-white">
+                              {area.title}
+                            </h3>
+                            {sub ? (
+                              isShiftApproved ? (
+                                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
+                                  Done / Approved
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 text-sky-200 border border-sky-400/40">
+                                  Sudah Disubmit
+                                </span>
+                              )
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#132B52] text-slate-300 border border-[#254578]">
+                                Belum Disubmit
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-300">
+                            {sub ? (
+                              <span className="tabular-nums">
+                                Pembuat: <strong className="text-white">{sub.staffName}</strong> · Jam Kerja: <strong className="text-[#E7C675]">{sub.submittedTimeWita}</strong> · {area.questions.length} item checklist
+                              </span>
+                            ) : (
+                              <span>
+                                {area.questions.length} pertanyaan · Foto bukti wajib diunggah
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#132B52] border border-[#254578] text-xs font-semibold text-[#E7C675] inline-flex items-center gap-1.5">
+                          <span>
+                            {isExpanded
+                              ? 'Tutup'
+                              : sub
+                                ? 'Lihat / Edit'
+                                : 'Isi Area'}
+                          </span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-4 h-4" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4" />
+                          )}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Expanded Checklist Form */}
+                    {isExpanded && (
+                      <div className="p-4 sm:p-5 pt-2 border-t border-[#1E3A63] bg-[#0B1B36]/80 space-y-4">
+                        {isShiftApproved && (
+                          <div className="rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-100 flex items-center gap-2">
+                            <Lock className="w-4 h-4 text-emerald-300 shrink-0" />
+                            <span>
+                              Shift ini sudah di-Approve oleh HK Leader sehingga isian terkunci.
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="space-y-3">
+                          {area.questions.map((q, qIdx) => {
+                            const entry = draft[q.id] || {
+                              yesNo: null,
+                              remark: '',
+                            };
+                            const hasPhoto = Boolean(
+                              entry.photoDataUrl || entry.photoId
+                            );
+                            return (
+                              <div
+                                key={q.id}
+                                className="rounded-xl border border-[#1E3A63] bg-[#0E2242] p-3.5 sm:p-4 space-y-3"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <p className="text-xs sm:text-sm font-bold text-white">
+                                    {qIdx + 1}. {q.label}
+                                  </p>
+                                  <span
+                                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
+                                      hasPhoto
+                                        ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35'
+                                        : q.photoRequired
+                                          ? 'bg-amber-500/15 text-amber-200 border-amber-400/35'
+                                          : 'bg-[#132B52] text-slate-300 border-[#254578]'
+                                    }`}
+                                  >
+                                    {hasPhoto
+                                      ? 'Foto Terlampir'
+                                      : q.photoRequired
+                                        ? 'Foto Wajib *'
+                                        : 'Foto Opsional'}
+                                  </span>
+                                </div>
+
+                                {/* Yes / No Radio Buttons */}
+                                <div className="grid grid-cols-2 gap-2.5 max-w-xs">
+                                  <button
+                                    type="button"
+                                    disabled={isShiftApproved}
+                                    onClick={() =>
+                                      updateQuestionDraft(area, q.id, {
+                                        yesNo: 'yes',
+                                      })
+                                    }
+                                    className={`min-h-[42px] px-4 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                                      entry.yesNo === 'yes'
+                                        ? 'bg-emerald-500 text-white border-emerald-400'
+                                        : 'bg-[#132B52] text-slate-200 border-[#254578] hover:border-emerald-400/60'
+                                    }`}
+                                  >
+                                    <Check className="w-4 h-4" />
+                                    <span>YES</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={isShiftApproved}
+                                    onClick={() =>
+                                      updateQuestionDraft(area, q.id, {
+                                        yesNo: 'no',
+                                      })
+                                    }
+                                    className={`min-h-[42px] px-4 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                                      entry.yesNo === 'no'
+                                        ? 'bg-rose-500 text-white border-rose-400'
+                                        : 'bg-[#132B52] text-slate-200 border-[#254578] hover:border-rose-400/60'
+                                    }`}
+                                  >
+                                    <X className="w-4 h-4" />
+                                    <span>NO</span>
+                                  </button>
+                                </div>
+
+                                {/* Remark Input */}
+                                <div>
+                                  <input
+                                    type="text"
+                                    disabled={isShiftApproved}
+                                    value={entry.remark}
+                                    onChange={(e) =>
+                                      updateQuestionDraft(area, q.id, {
+                                        remark: e.target.value,
+                                      })
+                                    }
+                                    placeholder={
+                                      entry.yesNo === 'no'
+                                        ? 'Tulis kendala / keterangan temuan (disarankan)...'
+                                        : 'Catatan tambahan (opsional)...'
+                                    }
+                                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853] disabled:opacity-60"
+                                  />
+                                </div>
+
+                                {/* Mandatory Photo Upload + Preview */}
+                                <div className="flex flex-wrap items-center gap-3 pt-1">
+                                  {entry.photoDataUrl ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewPhoto({
+                                          src: entry.photoDataUrl!,
+                                          caption: `${area.title} — ${q.label}`,
+                                        })
+                                      }
+                                      className="relative group cursor-pointer"
+                                    >
+                                      <img
+                                        src={entry.photoDataUrl}
+                                        alt={q.label}
+                                        className="w-16 h-16 rounded-xl object-cover border border-[#D4A853]"
+                                      />
+                                    </button>
+                                  ) : entry.photoId ? (
+                                    <HkPhotoThumb
+                                      photoId={entry.photoId}
+                                      alt={`${area.title} — ${q.label}`}
+                                      className="w-16 h-16 rounded-xl object-cover border border-[#254578]"
+                                      onPreview={(src, caption) =>
+                                        setPreviewPhoto({ src, caption })
+                                      }
+                                    />
+                                  ) : null}
+
+                                  {!isShiftApproved && (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <label className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-xs font-semibold text-[#E7C675] inline-flex items-center gap-2 cursor-pointer transition-colors">
+                                        <Camera className="w-4 h-4" />
+                                        <span>
+                                          {hasPhoto
+                                            ? 'Ganti Foto Bukti'
+                                            : q.photoRequired
+                                              ? 'Upload / Ambil Foto (Wajib)'
+                                              : 'Upload Foto'}
+                                        </span>
+                                        <input
+                                          type="file"
+                                          accept="image/jpeg,image/png,image/webp"
+                                          capture="environment"
+                                          className="hidden"
+                                          onChange={(e) => {
+                                            void handlePhotoUploadForQuestion(
+                                              area,
+                                              q.id,
+                                              e.target.files
+                                            );
+                                            e.target.value = '';
+                                          }}
+                                        />
+                                      </label>
+
+                                      <label className="min-h-[40px] px-3 py-2 rounded-xl bg-[#0B1B36] hover:bg-[#132B52] border border-[#254578] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                                        <ImageIcon className="w-4 h-4 text-slate-300" />
+                                        <span>Pilih Galeri</span>
+                                        <input
+                                          type="file"
+                                          accept="image/jpeg,image/png,image/webp"
+                                          className="hidden"
+                                          onChange={(e) => {
+                                            void handlePhotoUploadForQuestion(
+                                              area,
+                                              q.id,
+                                              e.target.files
+                                            );
+                                            e.target.value = '';
+                                          }}
+                                        />
+                                      </label>
+
+                                      {hasPhoto && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateQuestionDraft(area, q.id, {
+                                              photoDataUrl: undefined,
+                                              photoId: undefined,
+                                              photoFileName: undefined,
+                                            })
+                                          }
+                                          className="min-h-[40px] px-3 rounded-xl border border-red-400/35 bg-red-500/10 hover:bg-red-500/20 text-xs font-semibold text-red-200 cursor-pointer"
+                                        >
+                                          Hapus Foto
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {areaErr && (
+                          <div className="rounded-xl border border-red-400/40 bg-red-500/15 px-3.5 py-2.5 text-xs text-red-100 flex items-center gap-2">
+                            <AlertTriangle className="w-4 h-4 text-red-300 shrink-0" />
+                            <span>{areaErr}</span>
+                          </div>
+                        )}
+
+                        {!isShiftApproved && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                            <p className="text-[11px] text-slate-300">
+                              Pembuat tercatat otomatis sebagai{' '}
+                              <strong className="text-white">
+                                {user?.name || 'Staff HK'}
+                              </strong>{' '}
+                              dengan jam submit WITA saat disimpan.
+                            </p>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {canDeleteThisSub && sub && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleDeleteSubmission(sub)
+                                  }
+                                  disabled={deletingSubId === sub.id}
+                                  className="min-h-[42px] px-3.5 py-2 rounded-xl border border-red-400/35 bg-red-500/10 hover:bg-red-500/20 text-xs font-semibold text-red-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                                >
+                                  {deletingSubId === sub.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-4 h-4" />
+                                  )}
+                                  <span>Hapus Submit Area</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => void handleSubmitArea(area)}
+                                disabled={isSubmitting}
+                                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+                              >
+                                {isSubmitting ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <Save className="w-4 h-4" />
+                                )}
+                                <span>
+                                  {isSubmitting
+                                    ? 'Menyimpan...'
+                                    : sub
+                                      ? 'Perbarui Submit Area Ini'
+                                      : 'Submit Area Ini'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* SUB-MENU 2: LEADER APPROVAL QUEUE & VERIFICATION                      */}
+      {/* ==================================================================== */}
+      {activeSubTab === 'leader' && canLeader && snapshot && (
+        <div className="space-y-4">
+          {/* Pending & In-Progress Queue Across Dates */}
+          <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-[#E7C675]" />
+                  <span>Antrian Review & Approval HK Leader</span>
+                </h2>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Periksa hasil kerja tim PA (Yes/No, catatan & foto bukti) lalu klik Approve agar status berubah menjadi Done.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                <span className="font-semibold">Tanggal Fokus:</span>
+                <input
+                  type="date"
+                  value={effectiveDate}
+                  onChange={(e) => handleChangeDate(e.target.value)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-white text-xs font-semibold tabular-nums focus:outline-none focus:border-[#D4A853]"
+                />
+              </label>
+            </div>
+
+            {snapshot.recentPendingShifts.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-[#E7C675] uppercase tracking-wide">
+                  Shift Aktif / Menunggu Approval ({snapshot.recentPendingShifts.length})
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {snapshot.recentPendingShifts.slice(0, 6).map((item) => {
+                    const statusMeta = getHkStatusMeta(item.status);
+                    const isFocused =
+                      item.reportDate === effectiveDate &&
+                      item.shift === activeShift;
+                    return (
+                      <div
+                        key={`${item.reportDate}__${item.shift}`}
+                        className={`rounded-xl border p-3.5 flex items-center justify-between gap-3 transition-colors ${
+                          isFocused
+                            ? 'bg-[#132B52] border-[#D4A853]'
+                            : 'bg-[#0B1B36] border-[#1E3A63]'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-white tabular-nums">
+                              {item.reportDate} · {item.shiftLabel}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusMeta.badgeClass}`}
+                            >
+                              {statusMeta.label}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 tabular-nums">
+                            {item.submittedCount}/{item.totalAreas} area ·{' '}
+                            {item.yesCount} Yes · {item.noCount} No
+                            {item.lastSubmittedBy
+                              ? ` · Terakhir: ${item.lastSubmittedBy} (${item.lastSubmittedTimeWita})`
+                              : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveShift(item.shift);
+                            if (item.reportDate !== effectiveDate) {
+                              handleChangeDate(item.reportDate);
+                            }
+                          }}
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-xs font-semibold text-[#E7C675] shrink-0 cursor-pointer"
+                        >
+                          Buka
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Shift Switcher for Focused Date */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#1E3A63]">
+              {HK_SHIFTS.map((s) => {
+                const sum = snapshot.shiftSummaries[s.key];
+                const isSel = activeShift === s.key;
+                const meta = getHkStatusMeta(sum.status);
+                return (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => setActiveShift(s.key)}
+                    className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 border cursor-pointer transition-colors ${
+                      isSel
+                        ? 'bg-[#D4A853] text-[#081428] border-[#D4A853]'
+                        : 'bg-[#132B52] text-slate-200 border-[#254578] hover:bg-[#193768]'
+                    }`}
+                  >
+                    <span>
+                      {s.label} ({sum.submittedCount}/{sum.totalAreas})
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.badgeClass}`}
+                    >
+                      {meta.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Selected Shift Approval Action Panel */}
+            {currentShiftSummary && (
+              <div className="rounded-2xl border border-[#254578] bg-[#0B1B36] p-4 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <h3 className="text-sm sm:text-base font-bold text-white">
+                      {currentShiftSummary.shiftLabel} · Tanggal{' '}
+                      <span className="tabular-nums">{effectiveDate}</span>
+                    </h3>
+                    <p className="text-xs text-slate-300 tabular-nums">
+                      Kelengkapan: {currentShiftSummary.submittedCount}/
+                      {currentShiftSummary.totalAreas} area ·{' '}
+                      <span className="text-emerald-300 font-semibold">
+                        {currentShiftSummary.yesCount} Yes
+                      </span>{' '}
+                      ·{' '}
+                      <span className="text-rose-300 font-semibold">
+                        {currentShiftSummary.noCount} No
+                      </span>
+                    </p>
+                  </div>
+
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-bold border ${
+                      getHkStatusMeta(currentShiftSummary.status).badgeClass
+                    }`}
+                  >
+                    {getHkStatusMeta(currentShiftSummary.status).label}
+                  </span>
+                </div>
+
+                {/* Contributors List */}
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                  <span className="font-semibold text-white inline-flex items-center gap-1.5">
+                    <UserCheck className="w-4 h-4 text-[#E7C675]" />
+                    <span>Petugas:</span>
+                  </span>
+                  {currentShiftSummary.contributors.length > 0 ? (
+                    currentShiftSummary.contributors.map((c) => (
+                      <span
+                        key={c.staffKey}
+                        className="px-2.5 py-1 rounded-lg bg-[#132B52] border border-[#254578] text-slate-100 tabular-nums"
+                      >
+                        {c.staffName} · {c.areaCount} area ·{' '}
+                        {c.lastSubmittedTimeWita}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-slate-400">
+                      Belum ada submit pada shift ini.
+                    </span>
+                  )}
+                </div>
+
+                {/* Approve / Reopen Controls */}
+                {currentShiftSummary.status === 'approved' &&
+                currentShiftSummary.approval ? (
+                  <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs space-y-0.5 text-emerald-100">
+                      <p className="font-bold">
+                        Sudah Di-Approve oleh{' '}
+                        {currentShiftSummary.approval.approvedByName} (
+                        {currentShiftSummary.approval.approvedAtLabelWita})
+                      </p>
+                      {currentShiftSummary.approval.leaderNote && (
+                        <p className="italic">
+                          Catatan: &ldquo;
+                          {currentShiftSummary.approval.leaderNote}&rdquo;
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleReopenShift(effectiveDate, activeShift)
+                      }
+                      disabled={
+                        reopeningKey === `${effectiveDate}__${activeShift}`
+                      }
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-emerald-300/40 bg-emerald-950/60 hover:bg-emerald-900/60 text-xs font-semibold text-emerald-100 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Batalkan Approve (Reopen)</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#1E3A63]">
+                    <input
+                      type="text"
+                      value={leaderNoteInput}
+                      onChange={(e) => setLeaderNoteInput(e.target.value)}
+                      placeholder="Catatan HK Leader saat approval (opsional)..."
+                      className="flex-1 min-w-[220px] min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0E2242] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        currentShiftSummary.status !== 'pending_approval' ||
+                        approvingKey === `${effectiveDate}__${activeShift}`
+                      }
+                      onClick={() =>
+                        void handleApproveShift(effectiveDate, activeShift)
+                      }
+                      className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      {approvingKey === `${effectiveDate}__${activeShift}` ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-4 h-4" />
+                      )}
+                      <span>
+                        {currentShiftSummary.status === 'pending_approval'
+                          ? 'Approve Laporan Shift (Done)'
+                          : `Menunggu Lengkap (${currentShiftSummary.submittedCount}/${currentShiftSummary.totalAreas})`}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Submitted Areas Preview Table for Leader Verification */}
+                <div className="space-y-2 pt-2">
+                  <p className="text-xs font-bold text-slate-200">
+                    Detail Area & Foto Bukti ({currentShiftSummary.submittedCount}
+                    /{currentShiftSummary.totalAreas} area):
+                  </p>
+                  <div className="divide-y divide-[#1E3A63] rounded-xl border border-[#1E3A63] bg-[#0E2242] overflow-hidden">
+                    {areas.map((area) => {
+                      const sub = submissionMapForShift.get(area.id);
+                      const openArea = leaderInspectAreaId === area.id;
+                      const noCount = sub
+                        ? Object.values(sub.answers).filter(
+                            (a) => a.yesNo === 'no'
+                          ).length
+                        : 0;
+                      return (
+                        <div key={area.id} className="p-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="text-xs font-bold text-[#E7C675] tabular-nums w-6">
+                                {area.no}.
+                              </span>
+                              <span className="text-xs font-bold text-white">
+                                {area.title}
+                              </span>
+                              {sub ? (
+                                <span className="text-[11px] text-slate-300 tabular-nums">
+                                  · {sub.staffName} ({sub.submittedTimeWita})
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-amber-300 font-semibold">
+                                  · Belum disubmit
+                                </span>
+                              )}
+                              {noCount > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px] font-bold">
+                                  {noCount} Temuan No
+                                </span>
+                              )}
+                            </div>
+
+                            {sub && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLeaderInspectAreaId((prev) =>
+                                    prev === area.id ? null : area.id
+                                  )
+                                }
+                                className="min-h-[32px] px-2.5 rounded-lg bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-[11px] font-semibold text-[#E7C675] cursor-pointer"
+                              >
+                                {openArea ? 'Tutup Bukti' : 'Lihat Foto & Hasil'}
+                              </button>
+                            )}
+                          </div>
+
+                          {sub && openArea && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
+                              {area.questions.map((q) => {
+                                const ans = sub.answers[q.id];
+                                return (
+                                  <div
+                                    key={q.id}
+                                    className="rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-2.5 flex items-start gap-3"
+                                  >
+                                    <HkPhotoThumb
+                                      photoId={ans?.photoId}
+                                      alt={`${area.title} - ${q.label}`}
+                                      className="w-16 h-16 rounded-lg object-cover border border-[#254578] shrink-0"
+                                      onPreview={(src, caption) =>
+                                        setPreviewPhoto({ src, caption })
+                                      }
+                                    />
+                                    <div className="min-w-0 flex-1 space-y-1 text-xs">
+                                      <p className="font-semibold text-white">
+                                        {q.label}
+                                      </p>
+                                      <span
+                                        className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                                          ans?.yesNo === 'yes'
+                                            ? 'bg-emerald-500/20 text-emerald-200'
+                                            : 'bg-rose-500/20 text-rose-200'
+                                        }`}
+                                      >
+                                        {ans?.yesNo === 'yes' ? 'YES' : 'NO'}
+                                      </span>
+                                      {ans?.remark && (
+                                        <p className="text-[11px] text-slate-300">
+                                          Catatan: {ans.remark}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Activity History Log */}
+          {snapshot.history.length > 0 && (
+            <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-3">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <HistoryIcon className="w-4 h-4 text-[#E7C675]" />
+                <span>Riwayat Aktivitas PA & Approval</span>
+              </h3>
+              <div className="divide-y divide-[#1E3A63] max-h-64 overflow-y-auto">
+                {snapshot.history.slice(0, 25).map((h) => (
+                  <div
+                    key={h.id}
+                    className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-white">{h.action}</p>
+                      <p className="text-slate-300">{h.summary}</p>
+                    </div>
+                    <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                      {new Date(h.timestamp).toLocaleString('id-ID', {
+                        timeZone: 'Asia/Makassar',
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}{' '}
+                      WITA
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* SUB-MENU 3: BEAUTIFUL REPORT + EXCEL / PDF / GSHEET / PRINT          */}
+      {/* ==================================================================== */}
+      {activeSubTab === 'report' && snapshot && (
+        <HkReportPrintView
+          todayDate={snapshot.todayDate}
+          reportDate={effectiveDate}
+          areas={areas}
+          submissions={snapshot.reportSubmissions}
+          approvals={snapshot.reportApprovals}
+          onApplyFilter={handleApplyReportFilter}
+        />
+      )}
+
+      {/* ==================================================================== */}
+      {/* SUB-MENU 4: PENGATURAN PERTANYAAN & AREA PA                          */}
+      {/* ==================================================================== */}
+      {activeSubTab === 'settings' && canSettings && snapshot && (
+        <div className="space-y-4">
+          <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <Settings className="w-5 h-5 text-[#E7C675]" />
+                <span>Pengaturan Area & Pertanyaan HK PA</span>
+              </h2>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Tambah, edit, urutkan, atau hapus pertanyaan checklist. Perubahan otomatis berlaku untuk seluruh Section (Pagi, Sore, dan Malam).
+              </p>
+            </div>
+
+            {/* Add New Area Form */}
+            <form
+              onSubmit={(e) => void handleAddArea(e)}
+              className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3.5 sm:p-4 space-y-3"
+            >
+              <p className="text-xs font-bold text-[#E7C675]">
+                + Tambah Area Public Baru
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={newAreaTitle}
+                  onChange={(e) => setNewAreaTitle(e.target.value)}
+                  placeholder="Nama Area Baru (contoh: Corridor LT4)"
+                  required
+                  className="min-h-[40px] px-3 py-2 rounded-xl bg-[#0E2242] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                />
+                <input
+                  type="text"
+                  value={newAreaQuestion}
+                  onChange={(e) => setNewAreaQuestion(e.target.value)}
+                  placeholder="Pertanyaan pertama (contoh: Vacuum & dusting list)"
+                  className="min-h-[40px] px-3 py-2 rounded-xl bg-[#0E2242] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={addingArea || !newAreaTitle.trim()}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {addingArea ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Plus className="w-4 h-4" />
+                  )}
+                  <span>Tambah Area PA</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Areas & Questions Editor */}
+            <div className="space-y-3">
+              {areas.map((area, areaIdx) => {
+                const isOpen = settingsExpandedAreaId === area.id;
+                const isEditingTitle = editingAreaId === area.id;
+                const isConfirmDelete = confirmDeleteAreaId === area.id;
+
+                return (
+                  <div
+                    key={area.id}
+                    className="rounded-2xl border border-[#1E3A63] bg-[#0B1B36] overflow-hidden"
+                  >
+                    <div className="p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <span className="w-7 h-7 rounded-lg bg-[#132B52] border border-[#254578] text-xs font-bold text-[#E7C675] tabular-nums flex items-center justify-center shrink-0">
+                          {area.no}
+                        </span>
+                        {isEditingTitle ? (
+                          <div className="flex flex-wrap items-center gap-2 flex-1">
+                            <input
+                              type="text"
+                              value={editAreaTitleInput}
+                              onChange={(e) =>
+                                setEditAreaTitleInput(e.target.value)
+                              }
+                              className="min-h-[36px] px-3 py-1 rounded-lg bg-[#0E2242] border border-[#D4A853] text-xs text-white flex-1 min-w-[160px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleSaveAreaRename(area.id)
+                              }
+                              className="min-h-[36px] px-3 rounded-lg bg-[#D4A853] text-[#081428] text-xs font-bold cursor-pointer"
+                            >
+                              Simpan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingAreaId(null)}
+                              className="min-h-[36px] px-3 rounded-lg bg-[#132B52] text-slate-300 text-xs cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-white truncate">
+                              {area.title}
+                            </p>
+                            <p className="text-[11px] text-slate-400 tabular-nums">
+                              {area.questions.length} pertanyaan checklist
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={areaIdx === 0 || settingsBusyId === area.id}
+                          onClick={() => void handleMoveArea(area.id, 'up')}
+                          aria-label="Naikkan urutan area"
+                          className="min-h-[34px] min-w-[34px] rounded-lg bg-[#132B52] border border-[#254578] text-slate-200 hover:text-white inline-flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            areaIdx === areas.length - 1 ||
+                            settingsBusyId === area.id
+                          }
+                          onClick={() => void handleMoveArea(area.id, 'down')}
+                          aria-label="Turunkan urutan area"
+                          className="min-h-[34px] min-w-[34px] rounded-lg bg-[#132B52] border border-[#254578] text-slate-200 hover:text-white inline-flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingAreaId(area.id);
+                            setEditAreaTitleInput(area.title);
+                          }}
+                          aria-label="Ubah nama area"
+                          className="min-h-[34px] min-w-[34px] rounded-lg bg-[#132B52] border border-[#254578] text-slate-200 hover:text-white inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+
+                        {isConfirmDelete ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteArea(area.id)}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Yakin Hapus
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteAreaId(null)}
+                              className="min-h-[34px] px-2 rounded-lg bg-[#132B52] text-slate-300 text-[11px] cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteAreaId(area.id)}
+                            aria-label="Hapus area"
+                            className="min-h-[34px] min-w-[34px] rounded-lg border border-red-400/30 bg-red-500/10 text-red-200 hover:bg-red-500/20 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSettingsExpandedAreaId((prev) =>
+                              prev === area.id ? null : area.id
+                            )
+                          }
+                          className="min-h-[34px] px-3 rounded-lg bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-xs font-semibold text-[#E7C675] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>{isOpen ? 'Tutup' : 'Kelola Pertanyaan'}</span>
+                          {isOpen ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {isOpen && (
+                      <div className="p-3.5 sm:p-4 pt-2 border-t border-[#1E3A63] bg-[#0E2242]/80 space-y-3">
+                        <div className="space-y-2">
+                          {area.questions.map((q, qIdx) => {
+                            const isEditingQ =
+                              editingQuestion?.areaId === area.id &&
+                              editingQuestion?.questionId === q.id;
+                            return (
+                              <div
+                                key={q.id}
+                                className="rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-3 flex flex-wrap items-center justify-between gap-2"
+                              >
+                                {isEditingQ ? (
+                                  <div className="flex flex-wrap items-center gap-2 flex-1">
+                                    <input
+                                      type="text"
+                                      value={editingQuestion.label}
+                                      onChange={(e) =>
+                                        setEditingQuestion({
+                                          ...editingQuestion,
+                                          label: e.target.value,
+                                        })
+                                      }
+                                      className="min-h-[36px] px-3 py-1 rounded-lg bg-[#0E2242] border border-[#D4A853] text-xs text-white flex-1 min-w-[200px]"
+                                    />
+                                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={editingQuestion.photoRequired}
+                                        onChange={(e) =>
+                                          setEditingQuestion({
+                                            ...editingQuestion,
+                                            photoRequired: e.target.checked,
+                                          })
+                                        }
+                                      />
+                                      <span>Foto Wajib</span>
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleSaveQuestionEdit()
+                                      }
+                                      className="min-h-[34px] px-3 rounded-lg bg-[#D4A853] text-[#081428] text-xs font-bold cursor-pointer"
+                                    >
+                                      Simpan
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingQuestion(null)}
+                                      className="min-h-[34px] px-3 rounded-lg bg-[#132B52] text-slate-300 text-xs cursor-pointer"
+                                    >
+                                      Batal
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                      <p className="text-xs font-semibold text-white">
+                                        {qIdx + 1}. {q.label}
+                                      </p>
+                                      <p className="text-[11px] text-slate-400">
+                                        Yes/No ·{' '}
+                                        {q.photoRequired
+                                          ? 'Upload Foto Wajib'
+                                          : 'Upload Foto Opsional'}
+                                      </p>
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={qIdx === 0}
+                                        onClick={() =>
+                                          void handleMoveQuestion(
+                                            area.id,
+                                            q.id,
+                                            'up'
+                                          )
+                                        }
+                                        aria-label="Naikkan pertanyaan"
+                                        className="min-h-[32px] min-w-[32px] rounded-lg bg-[#132B52] border border-[#254578] text-slate-200 disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
+                                      >
+                                        <ArrowUp className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          qIdx === area.questions.length - 1
+                                        }
+                                        onClick={() =>
+                                          void handleMoveQuestion(
+                                            area.id,
+                                            q.id,
+                                            'down'
+                                          )
+                                        }
+                                        aria-label="Turunkan pertanyaan"
+                                        className="min-h-[32px] min-w-[32px] rounded-lg bg-[#132B52] border border-[#254578] text-slate-200 disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
+                                      >
+                                        <ArrowDown className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingQuestion({
+                                            areaId: area.id,
+                                            questionId: q.id,
+                                            label: q.label,
+                                            photoRequired: q.photoRequired,
+                                          })
+                                        }
+                                        aria-label="Edit pertanyaan"
+                                        className="min-h-[32px] min-w-[32px] rounded-lg bg-[#132B52] border border-[#254578] text-slate-200 inline-flex items-center justify-center cursor-pointer"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={area.questions.length <= 1}
+                                        onClick={() =>
+                                          void handleDeleteQuestion(
+                                            area.id,
+                                            q.id
+                                          )
+                                        }
+                                        aria-label="Hapus pertanyaan"
+                                        title={
+                                          area.questions.length <= 1
+                                            ? 'Minimal 1 pertanyaan per area'
+                                            : 'Hapus pertanyaan ini'
+                                        }
+                                        className="min-h-[32px] min-w-[32px] rounded-lg border border-red-400/30 bg-red-500/10 text-red-200 hover:bg-red-500/20 disabled:opacity-35 inline-flex items-center justify-center cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Add Question Inline Form */}
+                        <div className="pt-2 border-t border-[#1E3A63] flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={newQuestionByArea[area.id] || ''}
+                            onChange={(e) =>
+                              setNewQuestionByArea((prev) => ({
+                                ...prev,
+                                [area.id]: e.target.value,
+                              }))
+                            }
+                            placeholder={`Tambah pertanyaan baru di ${area.title}...`}
+                            className="flex-1 min-w-[200px] min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                          />
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer px-2">
+                            <input
+                              type="checkbox"
+                              checked={
+                                newQuestionPhotoReqByArea[area.id] ?? true
+                              }
+                              onChange={(e) =>
+                                setNewQuestionPhotoReqByArea((prev) => ({
+                                  ...prev,
+                                  [area.id]: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>Foto Wajib</span>
+                          </label>
+                          <button
+                            type="button"
+                            disabled={
+                              !(newQuestionByArea[area.id] || '').trim() ||
+                              settingsBusyId === area.id
+                            }
+                            onClick={() => void handleAddQuestion(area.id)}
+                            className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>Tambah Pertanyaan</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <SpreadsheetSyncPanel
+            mode="hk"
+            config={snapshot.sheetsSync}
+            enabled={sheetsEnabled}
+            webAppUrl={sheetsUrl}
+            secretInput={sheetsSecretInput}
+            clearSecret={sheetsClearSecret}
+            onEnabledChange={setSheetsEnabled}
+            onWebAppUrlChange={setSheetsUrl}
+            onSecretInputChange={setSheetsSecretInput}
+            onClearSecretChange={setSheetsClearSecret}
+            onSaveConfig={handleSaveSheetsConfig}
+            onTestConnection={handleTestSheets}
+            onSyncNow={handleSyncSheets}
+            onPullFromSheets={handlePullSheets}
+            savingConfig={savingSheets}
+            testingConnection={testingSheets}
+            syncingNow={syncingSheets}
+            pullingNow={pullingSheets}
+          />
+        </div>
+      )}
+
+      {/* Lightbox Photo Preview */}
+      {previewPhoto && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pratinjau Foto Bukti PA"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 print:hidden"
+          onClick={() => setPreviewPhoto(null)}
+        >
+          <div
+            className="max-w-3xl w-full bg-[#0E2242] border border-[#254578] rounded-2xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[#1E3A63] flex items-center justify-between gap-3">
+              <p className="text-sm font-semibold text-white truncate">
+                {previewPhoto.caption}
+              </p>
+              <button
+                type="button"
+                onClick={() => setPreviewPhoto(null)}
+                aria-label="Tutup foto"
+                className="w-8 h-8 rounded-lg bg-[#132B52] text-slate-200 hover:text-white inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 bg-[#081428] flex items-center justify-center max-h-[78vh]">
+              <img
+                src={previewPhoto.src}
+                alt={previewPhoto.caption}
+                className="max-h-[72vh] w-auto object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

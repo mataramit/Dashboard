@@ -9,21 +9,24 @@ import {
   LayoutDashboard,
   LogIn,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   UserPlus,
   Utensils,
   Wrench,
 } from 'lucide-react';
 import { RemoteDeskProvider } from './aston-remote/context/RemoteDeskContext';
+import { AstonAssistantWidget } from './components/aston/AstonAssistantWidget';
 import { DashboardOverview } from './components/DashboardOverview';
 import { TvKioskClient } from './components/displaygrid/TvKioskClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeatureManualButton } from './components/FeatureManualButton';
 import { FoWorkspace, type FoSubTab } from './components/fo/FoWorkspace';
+import { HkWorkspace, type HkSubTab } from './components/hk/HkWorkspace';
 import { ItWorkspace, type ItSubTab } from './components/it/ItWorkspace';
 import { LoginModal } from './components/LoginModal';
 import { MealWorkspace } from './components/meal/MealWorkspace';
-import { ModWorkspace } from './components/mod/ModWorkspace';
+import { ModWorkspace, type ModTabKey } from './components/mod/ModWorkspace';
 import { NotificationBell } from './components/NotificationBell';
 import { PmsStatusBar } from './components/PmsStatusBar';
 import {
@@ -46,6 +49,7 @@ import {
   type NotificationTargetTab,
   type SessionStatusResponse,
 } from './services/authClient';
+import type { AstonNavTarget } from './services/astonClient';
 import type { SupportedLocale } from './types/fleet';
 
 type TabKey =
@@ -54,6 +58,7 @@ type TabKey =
   | 'workorder'
   | 'meal'
   | 'mod'
+  | 'hk'
   | 'sales'
   | 'it'
   | 'request-access';
@@ -67,6 +72,7 @@ const ALL_TAB_KEYS: readonly TabKey[] = [
   'workorder',
   'meal',
   'mod',
+  'hk',
   'sales',
   'it',
   'request-access',
@@ -137,6 +143,15 @@ function AdminApp() {
   } | null>(null);
   const [foRequestedSubTab, setFoRequestedSubTab] = useState<{
     tab: FoSubTab;
+    nonce: number;
+  } | null>(null);
+  const [hkRequestedSubTab, setHkRequestedSubTab] = useState<{
+    tab: HkSubTab;
+    nonce: number;
+  } | null>(null);
+  const [modRequestedReport, setModRequestedReport] = useState<{
+    tab: ModTabKey;
+    date?: string;
     nonce: number;
   } | null>(null);
   const [unreadByTab, setUnreadByTab] = useState<
@@ -227,6 +242,10 @@ function AdminApp() {
     hasMenuAccess('meal-hr');
   const canMod =
     hasMenuAccess('mod') || hasMenuAccess('mod-settings');
+  const canHk =
+    hasMenuAccess('hk-pa') ||
+    hasMenuAccess('hk-leader') ||
+    hasMenuAccess('hk-settings');
   const canSales =
     hasMenuAccess('sales-call') || hasMenuAccess('sales-admin');
   const canItSpeedtest = hasMenuAccess('it-speedtest');
@@ -306,6 +325,15 @@ function AdminApp() {
         badge: modBadge > 0 ? modBadge : undefined,
       });
     }
+    if (canHk) {
+      const hkBadge = unreadByTab.hk ?? 0;
+      tabs.push({
+        id: 'hk',
+        label: appT.nav.hk,
+        icon: Sparkles,
+        badge: hkBadge > 0 ? hkBadge : undefined,
+      });
+    }
     if (canSales) {
       const salesBadge = unreadByTab.sales ?? 0;
       tabs.push({
@@ -338,6 +366,7 @@ function AdminApp() {
   }, [
     appT.nav.dashboard,
     appT.nav.fo,
+    appT.nav.hk,
     appT.nav.it,
     appT.nav.meal,
     appT.nav.mod,
@@ -345,6 +374,7 @@ function AdminApp() {
     appT.nav.sales,
     appT.nav.workorder,
     canFo,
+    canHk,
     canIt,
     canMeal,
     canMod,
@@ -536,6 +566,68 @@ function AdminApp() {
       if (targetTab === 'fo' && targetSubTab === 'offer-handle') {
         setFoRequestedSubTab({ tab: 'offer-handle', nonce: Date.now() });
       }
+      if (
+        targetTab === 'hk' &&
+        targetSubTab &&
+        (targetSubTab === 'pa' ||
+          targetSubTab === 'leader' ||
+          targetSubTab === 'report' ||
+          targetSubTab === 'settings')
+      ) {
+        setHkRequestedSubTab({ tab: targetSubTab, nonce: Date.now() });
+      }
+    },
+    [navigateToTab, visibleNavTabs]
+  );
+
+  const handleAstonNavigate = useCallback(
+    (target: AstonNavTarget) => {
+      if (!visibleNavTabs.some((t) => t.id === target.tab)) {
+        return;
+      }
+      navigateToTab(target.tab);
+      const nonce = Date.now();
+      if (target.tab === 'mod') {
+        const modTab: ModTabKey =
+          target.subTab === 'checklist' ||
+          target.subTab === 'report' ||
+          target.subTab === 'history' ||
+          target.subTab === 'settings'
+            ? target.subTab
+            : 'report';
+        setModRequestedReport({ tab: modTab, date: target.date, nonce });
+      } else if (target.tab === 'fo' && target.subTab) {
+        const allowedFo: FoSubTab[] = [
+          'fuel',
+          'car-log',
+          'car-checklist',
+          'offer-handle',
+          'reports',
+          'history',
+          'settings',
+          'manual',
+        ];
+        if (allowedFo.includes(target.subTab as FoSubTab)) {
+          setFoRequestedSubTab({ tab: target.subTab as FoSubTab, nonce });
+        }
+      } else if (target.tab === 'hk' && target.subTab) {
+        const allowedHk: HkSubTab[] = ['pa', 'leader', 'report', 'settings'];
+        if (allowedHk.includes(target.subTab as HkSubTab)) {
+          setHkRequestedSubTab({ tab: target.subTab as HkSubTab, nonce });
+        }
+      } else if (target.tab === 'it' && target.subTab) {
+        const allowedIt: ItSubTab[] = [
+          'signage',
+          'dashboard-tv',
+          'it-speedtest',
+          'it-wifi',
+          'remote',
+          'users',
+        ];
+        if (allowedIt.includes(target.subTab as ItSubTab)) {
+          setItRequestedSubTab({ tab: target.subTab as ItSubTab, nonce });
+        }
+      }
     },
     [navigateToTab, visibleNavTabs]
   );
@@ -547,6 +639,7 @@ function AdminApp() {
       'workorder',
       'meal',
       'mod',
+      'hk',
       'sales',
       'it',
     ]);
@@ -898,6 +991,15 @@ function AdminApp() {
           <ModWorkspace
             user={signedInUser}
             locale={locale}
+            requestedReport={modRequestedReport}
+          />
+        )}
+
+        {activeTab === 'hk' && canHk && (
+          <HkWorkspace
+            user={signedInUser}
+            locale={locale}
+            requestedSubTab={hkRequestedSubTab}
           />
         )}
 
@@ -1001,6 +1103,13 @@ function AdminApp() {
           navigateToTab('dashboard', { resetHistory: true });
         }}
         onOpenRequestAccess={() => navigateToTab('request-access')}
+      />
+
+      <AstonAssistantWidget
+        user={signedInUser}
+        isAuthenticated={Boolean(authSession?.authenticated)}
+        onNavigate={handleAstonNavigate}
+        onOpenLogin={() => setLoginModalOpen(true)}
       />
 
       <OfflineIndicator message={appT.pwa.offlineNotice} />

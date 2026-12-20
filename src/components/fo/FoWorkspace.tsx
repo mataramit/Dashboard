@@ -1694,7 +1694,11 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#132B52] border border-[#254578] text-[#E7C675] hover:border-[#D4A853]"
                             >
-                              <span>Drive</span>
+                              <span>
+                                {log.receiptDriveUrl.startsWith('/api/aston/photos/')
+                                  ? 'Foto'
+                                  : 'Drive'}
+                              </span>
                               <ExternalLink className="w-3 h-3" />
                             </a>
                           ) : (

@@ -20,12 +20,16 @@ interface ReportExportActionsProps {
   buildExportPayload: () => ReportExportPayload;
   onPrint?: () => void;
   printLabel?: string;
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
   buildExportPayload,
   onPrint,
   printLabel = 'Print',
+  disabled = false,
+  disabledReason,
 }) => {
   const [busyAction, setBusyAction] = useState<'pdf' | 'excel' | 'gsheet' | null>(
     null
@@ -35,7 +39,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
   const [exportError, setExportError] = useState<string | null>(null);
 
   const handleDownloadPdf = async () => {
-    if (busyAction) return;
+    if (disabled || busyAction) return;
     setBusyAction('pdf');
     setExportError(null);
     try {
@@ -51,7 +55,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
   };
 
   const handleDownloadExcel = async () => {
-    if (busyAction) return;
+    if (disabled || busyAction) return;
     setBusyAction('excel');
     setExportError(null);
     try {
@@ -67,7 +71,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
   };
 
   const handleExportGsheet = async () => {
-    if (busyAction) return;
+    if (disabled || busyAction) return;
     setBusyAction('gsheet');
     setExportError(null);
     try {
@@ -86,6 +90,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
   };
 
   const handlePrint = () => {
+    if (disabled) return;
     if (onPrint) {
       onPrint();
     } else {
@@ -93,14 +98,17 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
     }
   };
 
+  const allDisabled = disabled || Boolean(busyAction);
+
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={() => void handleDownloadPdf()}
-          disabled={Boolean(busyAction)}
-          className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          disabled={allDisabled}
+          title={disabled ? disabledReason : undefined}
+          className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
           {busyAction === 'pdf' ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-300" />
@@ -113,8 +121,9 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
         <button
           type="button"
           onClick={() => void handleDownloadExcel()}
-          disabled={Boolean(busyAction)}
-          className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          disabled={allDisabled}
+          title={disabled ? disabledReason : undefined}
+          className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
           {busyAction === 'excel' ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-300" />
@@ -127,8 +136,9 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
         <button
           type="button"
           onClick={() => void handleExportGsheet()}
-          disabled={Boolean(busyAction)}
-          className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          disabled={allDisabled}
+          title={disabled ? disabledReason : undefined}
+          className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
           {busyAction === 'gsheet' ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
@@ -141,12 +151,20 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
         <button
           type="button"
           onClick={handlePrint}
-          className="min-h-[38px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          disabled={disabled}
+          title={disabled ? disabledReason : undefined}
+          className="min-h-[38px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-45 disabled:cursor-not-allowed text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
           <Printer className="w-3.5 h-3.5" />
           <span>{printLabel}</span>
         </button>
       </div>
+
+      {disabled && disabledReason && (
+        <p className="text-[11px] text-amber-300 font-medium">
+          {disabledReason}
+        </p>
+      )}
 
       {gsheetResult && (
         <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2">

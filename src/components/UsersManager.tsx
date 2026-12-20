@@ -167,6 +167,21 @@ const MENU_OPTIONS: Array<{
     desc: 'Atur objek verifikasi, QR & Spreadsheet MOD',
   },
   {
+    key: 'hk-pa',
+    label: 'HK · PA',
+    desc: 'Isi checklist HK Public Area (Pagi/Sore/Malam), upload foto & laporan',
+  },
+  {
+    key: 'hk-leader',
+    label: 'HK · Leader Approver',
+    desc: 'Notifikasi submit tim PA, review laporan kerja & melakukan Approve',
+  },
+  {
+    key: 'hk-settings',
+    label: 'HK · Pengaturan',
+    desc: 'Tambah, ubah & hapus pertanyaan/area PA',
+  },
+  {
     key: 'sales-call',
     label: 'Sales · Sales Call',
     desc: 'Input kunjungan, foto geotag watermark & riwayat sendiri',

@@ -20,12 +20,13 @@ import type { SheetsSyncConfig } from '../services/foClient';
 import {
   generateDashboardAppsScriptCode,
   generateFoAppsScriptCode,
+  generateHkAppsScriptCode,
   generateMealAppsScriptCode,
   generateModAppsScriptCode,
 } from '../utils/googleAppsScripts';
 
 interface SpreadsheetSyncPanelProps {
-  mode: 'fo' | 'meal' | 'mod' | 'dashboard';
+  mode: 'fo' | 'meal' | 'mod' | 'dashboard' | 'hk';
   sectionNumber?: string;
   config?: SheetsSyncConfig | null;
   enabled: boolean;
@@ -111,6 +112,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
         ? generateMealAppsScriptCode()
         : mode === 'mod'
         ? generateModAppsScriptCode()
+        : mode === 'hk'
+        ? generateHkAppsScriptCode()
         : generateDashboardAppsScriptCode(),
     [mode]
   );
@@ -118,6 +121,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
   const isFo = mode === 'fo';
   const isMod = mode === 'mod';
   const isDashboard = mode === 'dashboard';
+  const isHk = mode === 'hk';
   const titlePrefix = sectionNumber ? `${sectionNumber}. ` : '';
   const heading = isFo
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu FO & Work Order)`
@@ -125,6 +129,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu MOD Report)`
     : isDashboard
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Dashboard & Pengguna)`
+    : isHk
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu HK Public Area)`
     : `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu Meal & Kantin)`;
 
   const subtitle = isFo
@@ -133,6 +139,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? 'Gunakan 1 file Google Spreadsheet terpisah khusus MOD Report (sheet ModSubmissions, ModTargets, ModHistory, dan ModMeta) agar laporan harian Manager on Duty tersimpan rapi tanpa memenuhi Spreadsheet lain.'
     : isDashboard
     ? 'Gunakan 1 file Google Spreadsheet khusus Dashboard (sheet Users, AccessRequests, SalesCalls, SignageScreens, SignageEvents, dan DashboardMeta). Foto Sales Call otomatis dibuatkan folder Google Drive bernama "Aston Inn Mataram - Sales Call Photos" dan link-nya tersimpan di sheet SalesCalls.'
+    : isHk
+    ? 'Hubungkan ke Google Spreadsheet Database HK Public Area (sheet HkPaSubmissions, HkPaApprovals, HkPaAreas, HkHistory, dan HkMeta). Foto bukti kebersihan PA otomatis diarsipkan ke folder Google Drive "Aston Inn Mataram - HK PA Photos" per tanggal.'
     : 'Gunakan 1 file Google Spreadsheet terpisah khusus Meal & Kantin (sheet MealAttendances, MealSections, FeedbackCampaigns, FeedbackSubmissions, dan MealHistory) agar data ribuan absensi makan tetap ringan dan aman.';
 
   const scriptFilename = isFo
@@ -141,6 +149,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? 'mod-apps-script.gs'
     : isDashboard
     ? 'dashboard-apps-script.gs'
+    : isHk
+    ? 'hk-apps-script.gs'
     : 'meal-apps-script.gs';
 
   const handleCopyScript = async () => {
@@ -425,7 +435,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <Code2 className="w-4 h-4 text-[#E7C675] shrink-0" />
               <span className="text-xs sm:text-sm font-bold text-white truncate">
-                Google Apps Script Khusus {isFo ? 'FO & Work Order' : isMod ? 'MOD Report' : isDashboard ? 'Dashboard & Pengguna' : 'Meal & Kantin'} ({scriptFilename})
+                Google Apps Script Khusus {isFo ? 'FO & Work Order' : isMod ? 'MOD Report' : isDashboard ? 'Dashboard & Pengguna' : isHk ? 'HK Public Area' : 'Meal & Kantin'} ({scriptFilename})
               </span>
             </div>
             {showScript ? (
@@ -439,9 +449,10 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
             <div className="border-t border-[#1E3A63] p-4 space-y-4">
               <ol className="text-xs text-slate-300 space-y-1.5 list-decimal list-inside leading-relaxed">
                 <li>
-                  Buat <strong className="text-white">Google Spreadsheet baru yang terpisah</strong> khusus untuk{' '}
+                  Buka{' '}
+                  <strong className="text-white">Google Spreadsheet khusus</strong> untuk{' '}
                   <strong className="text-[#E7C675]">
-                    {isFo ? 'Menu FO & Work Order' : isMod ? 'Menu MOD Report' : isDashboard ? 'Dashboard & Pengguna' : 'Menu Meal & Kantin'}
+                    {isFo ? 'Menu FO & Work Order' : isMod ? 'Menu MOD Report' : isDashboard ? 'Dashboard & Pengguna' : isHk ? 'Menu HK Public Area (ID: 1zchx_B31spDAEyX3wMXRp9scvtmuqyX9jpvYWHhXgQ)' : 'Menu Meal & Kantin'}
                   </strong>{' '}
                   di Google Drive Anda.
                 </li>

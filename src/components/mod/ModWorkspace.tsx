@@ -88,12 +88,18 @@ import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 import { ModReportPrintView } from './ModReportPrintView';
 import { ModVerificationModal } from './ModVerificationModal';
 
+export type ModTabKey = 'checklist' | 'report' | 'history' | 'settings';
+
 interface ModWorkspaceProps {
   user: AuthUserSession | null;
   locale?: SupportedLocale;
+  requestedReport?: {
+    tab: ModTabKey;
+    date?: string;
+    nonce: number;
+  } | null;
 }
 
-type ModTabKey = 'checklist' | 'report' | 'history' | 'settings';
 type ChecklistFilter = 'all' | 'pending' | 'ready' | 'done';
 
 interface ActiveVerificationSession {
@@ -189,6 +195,7 @@ async function compressModImageToDataUrl(file: File): Promise<string> {
 export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   user,
   locale = 'id',
+  requestedReport = null,
 }) => {
   const perms = user?.permissions ?? [];
   const canManageSettings = perms.includes('mod-settings');
@@ -362,6 +369,23 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  useEffect(() => {
+    if (!requestedReport) return;
+    const allowedTab: ModTabKey =
+      !canManageSettings &&
+      (requestedReport.tab === 'history' || requestedReport.tab === 'settings')
+        ? 'report'
+        : requestedReport.tab;
+    setActiveTab(allowedTab);
+    if (requestedReport.date && /^\d{4}-\d{2}-\d{2}$/.test(requestedReport.date)) {
+      selectedDateRef.current = requestedReport.date;
+      setSelectedDate(requestedReport.date);
+      setDeleteTargetSubId(null);
+      setDeleteReason('');
+      void loadState(requestedReport.date);
+    }
+  }, [canManageSettings, loadState, requestedReport]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {

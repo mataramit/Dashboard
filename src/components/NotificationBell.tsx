@@ -10,6 +10,7 @@ import {
   Monitor,
   RefreshCw,
   Smartphone,
+  Sparkles,
   UserPlus,
   Utensils,
   Volume2,
@@ -166,6 +167,8 @@ function getCategoryIcon(category: NotificationCategory) {
       return Utensils;
     case 'mod_report':
       return ClipboardCheck;
+    case 'hk_pa':
+      return Sparkles;
     case 'sales_call':
       return Briefcase;
     case 'tv_alert':
@@ -186,6 +189,7 @@ function getCategoryStyle(
   switch (category) {
     case 'meal_feedback':
     case 'mod_report':
+    case 'hk_pa':
       return 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35';
     default:
       return 'bg-[#132B52] text-[#E7C675] border-[#254578]';
@@ -204,6 +208,8 @@ function getCategoryLabel(category: NotificationCategory): string {
       return 'Meal & Kantin';
     case 'mod_report':
       return 'Inspeksi MOD';
+    case 'hk_pa':
+      return 'HK · Public Area';
     case 'sales_call':
       return 'Sales · Sales Call';
     case 'tv_alert':

@@ -17,6 +17,9 @@ export type MenuPermissionKey =
   | 'meal-hr'
   | 'mod'
   | 'mod-settings'
+  | 'hk-pa'
+  | 'hk-leader'
+  | 'hk-settings'
   | 'sales-call'
   | 'sales-admin'
   | 'it-speedtest'
@@ -526,6 +529,7 @@ export type NotificationCategory =
   | 'fo_offer'
   | 'meal_feedback'
   | 'mod_report'
+  | 'hk_pa'
   | 'sales_call'
   | 'tv_alert';
 
@@ -537,6 +541,7 @@ export type NotificationTargetTab =
   | 'workorder'
   | 'meal'
   | 'mod'
+  | 'hk'
   | 'sales'
   | 'it';
 
@@ -545,7 +550,11 @@ export type NotificationTargetSubTab =
   | 'dashboard-tv'
   | 'remote'
   | 'users'
-  | 'offer-handle';
+  | 'offer-handle'
+  | 'pa'
+  | 'leader'
+  | 'report'
+  | 'settings';
 
 export interface UserNotificationItem {
   id: string;

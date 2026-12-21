@@ -18,13 +18,24 @@ function isRunningInsideNativeApk(): boolean {
 
 interface PWAInstallButtonProps {
   labels?: AppTranslation['pwa'];
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  hideTrigger?: boolean;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   labels = appTranslations.id.pwa,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger = false,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [showGuide, setShowGuide] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const showGuide = controlledOpen ?? internalOpen;
+  const setShowGuide = (next: boolean) => {
+    setInternalOpen(next);
+    onOpenChange?.(next);
+  };
 
   if (isInstalled || isRunningInsideNativeApk()) {
     return null;
@@ -197,23 +208,25 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setShowGuide(true)}
-        aria-label={triggerLabel}
-        className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-1.5 sm:px-3.5 py-1.5 sm:py-2 text-xs transition-colors whitespace-nowrap shrink-0 min-h-[34px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px] ${
-          isInstallable
-            ? 'bg-[#D4A853] font-bold text-[#081428] hover:bg-[#E2BA6A]'
-            : 'border border-[#254578] bg-[#132B52] font-medium text-slate-100 hover:bg-[#193768]'
-        }`}
-      >
-        {isInstallable ? (
-          <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-        ) : (
-          <Smartphone className="w-4 h-4 text-[#E7C675] shrink-0" aria-hidden="true" />
-        )}
-        <span className="hidden sm:inline">{triggerLabel}</span>
-      </button>
+      {!hideTrigger && (
+        <button
+          type="button"
+          onClick={() => setShowGuide(true)}
+          aria-label={triggerLabel}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-1.5 sm:px-3.5 py-1.5 sm:py-2 text-xs transition-colors whitespace-nowrap shrink-0 min-h-[34px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px] ${
+            isInstallable
+              ? 'bg-[#D4A853] font-bold text-[#081428] hover:bg-[#E2BA6A]'
+              : 'border border-[#254578] bg-[#132B52] font-medium text-slate-100 hover:bg-[#193768]'
+          }`}
+        >
+          {isInstallable ? (
+            <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+          ) : (
+            <Smartphone className="w-4 h-4 text-[#E7C675] shrink-0" aria-hidden="true" />
+          )}
+          <span className="hidden sm:inline">{triggerLabel}</span>
+        </button>
+      )}
 
       {modalMarkup}
     </>

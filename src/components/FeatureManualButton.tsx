@@ -12,6 +12,9 @@ interface FeatureManualButtonProps {
   locale?: SupportedLocale;
   className?: string;
   compactMobile?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  hideTrigger?: boolean;
 }
 
 export const FeatureManualButton: React.FC<FeatureManualButtonProps> = ({
@@ -19,8 +22,16 @@ export const FeatureManualButton: React.FC<FeatureManualButtonProps> = ({
   locale = 'id',
   className = '',
   compactMobile = false,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger = false,
 }) => {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean) => {
+    setInternalOpen(next);
+    onOpenChange?.(next);
+  };
   const manual = getFeatureManual(feature, locale);
   const Icon = manual.icon;
 
@@ -39,18 +50,20 @@ export const FeatureManualButton: React.FC<FeatureManualButtonProps> = ({
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-label={buttonLabel}
-        title={buttonLabel}
-        className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-[#E7C675] hover:bg-[#193768] hover:border-[#D4A853]/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${className}`}
-      >
-        <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-        <span className={compactMobile ? 'hidden sm:inline' : ''}>
-          {buttonLabel}
-        </span>
-      </button>
+      {!hideTrigger && (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-label={buttonLabel}
+          title={buttonLabel}
+          className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-[#E7C675] hover:bg-[#193768] hover:border-[#D4A853]/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${className}`}
+        >
+          <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span className={compactMobile ? 'hidden sm:inline' : ''}>
+            {buttonLabel}
+          </span>
+        </button>
+      )}
 
       {open &&
         typeof document !== 'undefined' &&

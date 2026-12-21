@@ -8,7 +8,6 @@ import {
   Globe,
   LayoutDashboard,
   LogIn,
-  Menu,
   MessageSquare,
   ShieldCheck,
   Sparkles,
@@ -818,8 +817,6 @@ function AdminApp() {
     (sum, item) => sum + (typeof item.badge === 'number' ? item.badge : 0),
     0
   );
-  const dashboardBadge = unreadByTab.dashboard ?? 0;
-  const mealBadge = unreadByTab.meal ?? 0;
 
   const showTopManual =
     activeTab === 'dashboard' || activeTab === 'request-access';
@@ -830,7 +827,7 @@ function AdminApp() {
       isRemoteAuthorized={canRemote}
       isRemoteAdmin={isRemoteAdmin}
     >
-      <div className="min-h-screen flex flex-col bg-[#081428] text-slate-100 overflow-x-clip pb-20 md:pb-10 print:bg-white print:text-slate-900 print:pb-0">
+      <div className="min-h-screen flex flex-col bg-[#081428] text-slate-100 overflow-x-clip pb-6 md:pb-10 print:bg-white print:text-slate-900 print:pb-0">
         {/* Top Bar: Aston Logo (Unified Menu Trigger) + Controls */}
         <header className="print:hidden sticky top-0 z-30 h-14 md:h-16 bg-[#0B1B36]/95 backdrop-blur-md border-b border-[#1E3A63] w-full">
           <div className="max-w-6xl mx-auto h-full px-2 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4 min-w-0">
@@ -1203,113 +1200,6 @@ function AdminApp() {
           />
         )}
       </main>
-
-      {/* Simplified Mobile Bottom Bar: Left Dashboard, Right Meal (or Login/Menu) */}
-      <nav
-        aria-label={appT.nav.mobileAria}
-        className="print:hidden md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0B1B36]/95 backdrop-blur-md border-t border-[#1E3A63] pb-safe"
-      >
-        <div className="grid grid-cols-2 h-14 items-center">
-          {/* Left: Dashboard */}
-          <button
-            type="button"
-            onClick={() => {
-              navigateToTab('dashboard');
-              closeAllMenus();
-            }}
-            className={`relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors cursor-pointer ${
-              activeTab === 'dashboard' && !astonOpen
-                ? 'text-[#E7C675] font-semibold'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <div className="relative overflow-visible">
-              <LayoutDashboard className="w-5 h-5" aria-hidden="true" />
-              {dashboardBadge > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
-                  {dashboardBadge > 99 ? '99+' : dashboardBadge}
-                </span>
-              )}
-            </div>
-            <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
-              {appT.nav.dashboard}
-            </span>
-          </button>
-
-          {/* Right: Meal (if permitted), else Login (if guest), else Menu */}
-          {canMeal ? (
-            <button
-              type="button"
-              onClick={() => {
-                navigateToTab('meal');
-                closeAllMenus();
-              }}
-              className={`relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors cursor-pointer ${
-                activeTab === 'meal' && !astonOpen
-                  ? 'text-[#E7C675] font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <div className="relative overflow-visible">
-                <Utensils className="w-5 h-5" aria-hidden="true" />
-                {mealBadge > 0 && (
-                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
-                    {mealBadge > 99 ? '99+' : mealBadge}
-                  </span>
-                )}
-              </div>
-              <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
-                {appT.nav.meal}
-              </span>
-            </button>
-          ) : showLoginInNav ? (
-            <button
-              type="button"
-              onClick={() => {
-                closeAllMenus();
-                setLoginModalOpen(true);
-              }}
-              className="relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors text-[#E7C675] hover:text-white cursor-pointer"
-            >
-              <LogIn className="w-5 h-5" aria-hidden="true" />
-              <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1 font-semibold">
-                {appT.nav.login}
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setLogoMenuOpen((prev) => {
-                  const next = !prev;
-                  if (next) {
-                    setLangMenuOpen(false);
-                    setAstonOpen(false);
-                  }
-                  return next;
-                });
-              }}
-              className={`relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors cursor-pointer ${
-                logoMenuOpen
-                  ? 'text-[#E7C675] font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <div className="relative overflow-visible">
-                <Menu className="w-5 h-5" aria-hidden="true" />
-                {totalUnreadBadge > 0 && (
-                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
-                    {totalUnreadBadge > 99 ? '99+' : totalUnreadBadge}
-                  </span>
-                )}
-              </div>
-              <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
-                Menu
-              </span>
-            </button>
-          )}
-        </div>
-      </nav>
 
       <LoginModal
         open={loginModalOpen}

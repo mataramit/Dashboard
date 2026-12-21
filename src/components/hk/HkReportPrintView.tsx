@@ -955,10 +955,15 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
         await Promise.all(
           Array.from(photoIds).map(async (pid) => {
             try {
-              const dataUrl = await fetchHkPhotoDataUrl(pid);
+              const dataUrl = await Promise.race([
+                fetchHkPhotoDataUrl(pid),
+                new Promise<string>((_, reject) =>
+                  window.setTimeout(() => reject(new Error('timeout')), 6000)
+                ),
+              ]);
               if (dataUrl) photoDataMap.set(pid, dataUrl);
             } catch {
-              // Ignore failed image fetch during export
+              // Ignore failed or slow image fetch during export
             }
           })
         );
@@ -1168,7 +1173,12 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                 const size = Math.min(maxW, maxH);
                 const x = data.cell.x + (data.cell.width - size) / 2;
                 const y = data.cell.y + (data.cell.height - size) / 2;
-                doc.addImage(dataUrl, 'JPEG', x, y, size, size);
+                const imgFormat = dataUrl.startsWith('data:image/png')
+                  ? 'PNG'
+                  : dataUrl.startsWith('data:image/webp')
+                    ? 'WEBP'
+                    : 'JPEG';
+                doc.addImage(dataUrl, imgFormat, x, y, size, size);
               } catch {
                 // Ignore unsupported image format in jsPDF
               }
@@ -1594,6 +1604,7 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
             disabled={!isFilterReady}
             disabledReason={exportLockReason}
             printLabel="Print Laporan"
+            printJobTitle={`Laporan HK PA - ${appliedFilter ? (appliedFilter.mode === 'single' ? appliedFilter.singleDate : `${appliedFilter.startDate}_sd_${appliedFilter.endDate}`) : fallbackDate}`}
           />
         </div>
       </div>

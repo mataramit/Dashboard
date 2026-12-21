@@ -5,6 +5,11 @@ import type {
   HkPaQuestionType,
   HkShiftKey,
 } from '../data/hkPaTemplate';
+import type {
+  HkRoomInspectionSubmission,
+  HkRoomQuestionTemplate,
+  HkRoomSectionTemplate,
+} from '../data/hkRoomTemplate';
 import { authFetch } from './authClient';
 import type { SheetsSyncConfig } from './foClient';
 
@@ -20,6 +25,11 @@ export type HkHistoryCategory =
   | 'pa_reopen'
   | 'pa_delete'
   | 'pa_settings'
+  | 'room_submit'
+  | 'room_approve'
+  | 'room_reopen'
+  | 'room_delete'
+  | 'room_settings'
   | 'sheets_sync';
 
 export interface HkPaAnswerEntry {
@@ -118,6 +128,9 @@ export interface HkSnapshot {
   recentPendingShifts: HkShiftSummary[];
   reportSubmissions: HkPaAreaSubmission[];
   reportApprovals: HkPaShiftApproval[];
+  roomSections: HkRoomSectionTemplate[];
+  roomInspections: HkRoomInspectionSubmission[];
+  pendingRoomApprovalsCount: number;
   history: HkHistoryEntry[];
   sheetsSync: SheetsSyncConfig | null;
 }
@@ -520,4 +533,195 @@ export async function pullHkFromSheets(): Promise<{
   });
   return parseJsonOrThrow(res, 'Gagal memulihkan data dari Spreadsheet HK.');
 }
+
+// ============================================================================
+// Room Inspection Client APIs
+// ============================================================================
+
+export async function submitHkRoomInspection(payload: {
+  roomNumber: string;
+  answers: Record<string, { status: 'yes' | 'no'; remark?: string }>;
+  photoDataUrl?: string;
+  photoFileName?: string;
+}): Promise<{
+  ok: boolean;
+  inspection: HkRoomInspectionSubmission;
+  state: HkSnapshot;
+}> {
+  const res = await authFetch('/api/hk/room/submit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res, 'Gagal menyimpan Room Inspection.');
+}
+
+export async function approveHkRoomInspection(
+  id: string,
+  leaderNote?: string
+): Promise<{
+  ok: boolean;
+  inspection: HkRoomInspectionSubmission;
+  state: HkSnapshot;
+}> {
+  const res = await authFetch(
+    `/api/hk/room/${encodeURIComponent(id)}/approve`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leaderNote }),
+    }
+  );
+  return parseJsonOrThrow(res, 'Gagal menyetujui Room Inspection.');
+}
+
+export async function reopenHkRoomInspection(
+  id: string,
+  reason?: string
+): Promise<{
+  ok: boolean;
+  inspection: HkRoomInspectionSubmission;
+  state: HkSnapshot;
+}> {
+  const res = await authFetch(
+    `/api/hk/room/${encodeURIComponent(id)}/reopen`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    }
+  );
+  return parseJsonOrThrow(res, 'Gagal membuka kembali Room Inspection.');
+}
+
+export async function deleteHkRoomInspection(
+  id: string,
+  reason?: string
+): Promise<{ ok: boolean; state: HkSnapshot }> {
+  const res = await authFetch(`/api/hk/room/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  });
+  return parseJsonOrThrow(res, 'Gagal menghapus Room Inspection.');
+}
+
+export async function createHkRoomSection(payload: {
+  title: string;
+  initialQuestionLabel?: string;
+}): Promise<{
+  ok: boolean;
+  section: HkRoomSectionTemplate;
+  state: HkSnapshot;
+}> {
+  const res = await authFetch('/api/hk/settings/room/sections', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res, 'Gagal menambah kategori Room Inspection.');
+}
+
+export async function updateHkRoomSection(
+  sectionId: string,
+  patch: { title?: string; direction?: 'up' | 'down' }
+): Promise<{
+  ok: boolean;
+  section: HkRoomSectionTemplate;
+  state: HkSnapshot;
+}> {
+  const res = await authFetch(
+    `/api/hk/settings/room/sections/${encodeURIComponent(sectionId)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }
+  );
+  return parseJsonOrThrow(res, 'Gagal memperbarui kategori Room Inspection.');
+}
+
+export async function deleteHkRoomSection(
+  sectionId: string
+): Promise<{ ok: boolean; state: HkSnapshot }> {
+  const res = await authFetch(
+    `/api/hk/settings/room/sections/${encodeURIComponent(sectionId)}`,
+    { method: 'DELETE' }
+  );
+  return parseJsonOrThrow(res, 'Gagal menghapus kategori Room Inspection.');
+}
+
+export async function createHkRoomQuestion(
+  sectionId: string,
+  payload: { label: string }
+): Promise<{
+  ok: boolean;
+  question: HkRoomQuestionTemplate;
+  state: HkSnapshot;
+}> {
+  const res = await authFetch(
+    `/api/hk/settings/room/sections/${encodeURIComponent(sectionId)}/questions`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseJsonOrThrow(res, 'Gagal menambah pertanyaan Room Inspection.');
+}
+
+export async function updateHkRoomQuestion(
+  sectionId: string,
+  questionId: string,
+  patch: { label: string }
+): Promise<{
+  ok: boolean;
+  question: HkRoomQuestionTemplate;
+  state: HkSnapshot;
+}> {
+  const res = await authFetch(
+    `/api/hk/settings/room/sections/${encodeURIComponent(sectionId)}/questions/${encodeURIComponent(questionId)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }
+  );
+  return parseJsonOrThrow(res, 'Gagal memperbarui pertanyaan Room Inspection.');
+}
+
+export async function moveHkRoomQuestion(
+  sectionId: string,
+  questionId: string,
+  direction: 'up' | 'down'
+): Promise<{
+  ok: boolean;
+  questions: HkRoomQuestionTemplate[];
+  state: HkSnapshot;
+}> {
+  const res = await authFetch(
+    `/api/hk/settings/room/sections/${encodeURIComponent(sectionId)}/questions/${encodeURIComponent(questionId)}/move`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ direction }),
+    }
+  );
+  return parseJsonOrThrow(
+    res,
+    'Gagal mengubah urutan pertanyaan Room Inspection.'
+  );
+}
+
+export async function deleteHkRoomQuestion(
+  sectionId: string,
+  questionId: string
+): Promise<{ ok: boolean; state: HkSnapshot }> {
+  const res = await authFetch(
+    `/api/hk/settings/room/sections/${encodeURIComponent(sectionId)}/questions/${encodeURIComponent(questionId)}`,
+    { method: 'DELETE' }
+  );
+  return parseJsonOrThrow(res, 'Gagal menghapus pertanyaan Room Inspection.');
+}
+
 

@@ -5,10 +5,10 @@ import {
   Camera,
   CheckCircle2,
   ExternalLink,
+  GripVertical,
   Image as ImageIcon,
   Loader2,
   LogIn,
-  MessageSquare,
   Mic,
   RotateCcw,
   Send,
@@ -29,12 +29,67 @@ import {
   type AstonPendingAction,
   type AstonReportCard,
 } from '../../services/astonClient';
+import {
+  AstonPmsStatusCardView,
+  AstonSignalQualityCardView,
+  AstonSpeedtestCardView,
+} from './AstonLiveCards';
 
 interface AstonAssistantWidgetProps {
   user: AuthUserSession | null;
   isAuthenticated: boolean;
   onNavigate: (target: AstonNavTarget) => void;
   onOpenLogin: () => void;
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
+  floatingBubbleVisible?: boolean;
+  onFloatingBubbleVisibleChange?: (visible: boolean) => void;
+}
+
+interface FloatPos {
+  x: number;
+  y: number;
+}
+
+const FLOAT_BUBBLE_POS_KEY = 'aston_ai_float_pos_v1';
+
+function clampPosition(
+  pos: FloatPos,
+  elWidth: number,
+  elHeight: number,
+  bottomSafe = 72
+): FloatPos {
+  if (typeof window === 'undefined') return pos;
+  const minX = 8;
+  const minY = 64;
+  const maxX = Math.max(minX, window.innerWidth - elWidth - 8);
+  const maxY = Math.max(minY, window.innerHeight - elHeight - bottomSafe);
+  return {
+    x: Math.min(maxX, Math.max(minX, Math.round(pos.x))),
+    y: Math.min(maxY, Math.max(minY, Math.round(pos.y))),
+  };
+}
+
+function loadSavedBubblePos(): FloatPos | null {
+  try {
+    const raw = localStorage.getItem(FLOAT_BUBBLE_POS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FloatPos>;
+    if (typeof parsed.x === 'number' && typeof parsed.y === 'number' && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
+      return { x: parsed.x, y: parsed.y };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function saveBubblePos(pos: FloatPos): void {
+  try {
+    localStorage.setItem(FLOAT_BUBBLE_POS_KEY, JSON.stringify(pos));
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 interface ChatMessageItem {
@@ -127,17 +182,23 @@ function getUserAccessibleSummary(user: AuthUserSession | null): string[] {
   if (!user) return [];
   const p = user.permissions || [];
   const has = (k: AuthUserSession['permissions'][number]) => user.isOwner || p.includes(k);
-  const out: string[] = [];
+  const out: string[] = ['Dashboard & PMS'];
   if (has('mod') || has('mod-settings')) out.push('Laporan MOD');
   if (has('hk-pa') || has('hk-leader') || has('hk-settings')) out.push('HK Public Area');
   if (has('fo') || has('fo-fuel')) out.push('BBM Kendaraan');
   if (has('fo') || has('fo-car-log')) out.push('Car Log');
+  if (has('fo') || has('fo-car-checklist')) out.push('Car Checklist');
   if (has('fo') || has('fo-offer-handle')) out.push('Offer Handle');
   if (has('workorder')) out.push('Work Order');
   if (has('meal-hr')) out.push('Rekap Meal HR');
   else if (has('meal') || has('meal-canteen')) out.push('Meal');
   if (has('sales-call') || has('sales-admin')) out.push('Sales Call');
-  if (has('dashboard-tv') || has('signage')) out.push('TV & Signage');
+  if (has('dashboard-tv')) out.push('Dashboard TV');
+  if (has('signage')) out.push('Digital Signage');
+  if (has('it-speedtest')) out.push('Speed Test');
+  if (has('it-wifi')) out.push('Cek Sinyal WiFi');
+  if (has('remote')) out.push('Remote Desk');
+  if (has('users')) out.push('Manajemen User');
   return out;
 }
 
@@ -234,6 +295,7 @@ const AstonReportCardView: React.FC<{
       </div>
     )}
 
+    {!(card.kind === 'menu_link' && card.rows.length === 0) && (
     <div className="divide-y divide-[#1E3A63]/70 max-h-56 overflow-y-auto">
       {card.rows.length === 0 ? (
         <p className="px-3 py-3 text-[11px] text-slate-400 italic text-center">
@@ -281,6 +343,7 @@ const AstonReportCardView: React.FC<{
         ))
       )}
     </div>
+    )}
   </div>
 );
 
@@ -457,12 +520,211 @@ export const AstonAssistantWidget: React.FC<AstonAssistantWidgetProps> = ({
   isAuthenticated,
   onNavigate,
   onOpenLogin,
+  open: controlledOpen,
+  onOpenChange,
+  floatingBubbleVisible: controlledBubbleVisible,
+  onFloatingBubbleVisibleChange,
 }) => {
   const isRegisteredActive = Boolean(
     isAuthenticated && user?.isRegistered && user?.isActive
   );
 
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen !== undefined ? controlledOpen : internalOpen;
+  const setOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(open) : next;
+      if (controlledOpen === undefined) {
+        setInternalOpen(resolved);
+      }
+      onOpenChange?.(resolved);
+    },
+    [controlledOpen, onOpenChange, open]
+  );
+
+  const [internalBubbleVisible, setInternalBubbleVisible] = useState(true);
+  const floatingBubbleVisible =
+    controlledBubbleVisible !== undefined
+      ? controlledBubbleVisible
+      : internalBubbleVisible;
+  const setFloatingBubbleVisible = useCallback(
+    (visible: boolean) => {
+      if (controlledBubbleVisible === undefined) {
+        setInternalBubbleVisible(visible);
+      }
+      onFloatingBubbleVisibleChange?.(visible);
+    },
+    [controlledBubbleVisible, onFloatingBubbleVisibleChange]
+  );
+
+  // Draggable floating bubble state
+  const [bubblePos, setBubblePos] = useState<FloatPos | null>(() => loadSavedBubblePos());
+  const [isDraggingBubble, setIsDraggingBubble] = useState(false);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
+  const bubbleDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+
+  // Draggable open chat window state
+  const [panelPos, setPanelPos] = useState<FloatPos | null>(null);
+  const [isDraggingPanel, setIsDraggingPanel] = useState(false);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const panelDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+
+  // Keep draggable positions safely inside viewport on resize / rotation
+  useEffect(() => {
+    const handleResize = () => {
+      setBubblePos((prev) => {
+        if (!prev) return null;
+        const rect = bubbleRef.current?.getBoundingClientRect();
+        const w = rect?.width ?? 142;
+        const h = rect?.height ?? 48;
+        const bottomSafe = window.innerWidth < 768 ? 72 : 84;
+        return clampPosition(prev, w, h, bottomSafe);
+      });
+      setPanelPos((prev) => {
+        if (!prev) return null;
+        const rect = panelRef.current?.getBoundingClientRect();
+        const w = rect?.width ?? Math.min(430, window.innerWidth - 24);
+        const h = rect?.height ?? Math.min(window.innerHeight * 0.78, 680);
+        const bottomSafe = window.innerWidth < 768 ? 64 : 12;
+        return clampPosition(prev, w, h, bottomSafe);
+      });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Clamp saved bubble position once mounted
+  useEffect(() => {
+    if (!bubblePos || open || !floatingBubbleVisible) return;
+    const rect = bubbleRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const bottomSafe = window.innerWidth < 768 ? 72 : 84;
+    const clamped = clampPosition(bubblePos, rect.width, rect.height, bottomSafe);
+    if (clamped.x !== bubblePos.x || clamped.y !== bubblePos.y) {
+      setBubblePos(clamped);
+    }
+  }, [bubblePos, floatingBubbleVisible, open]);
+
+  const handleBubblePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button[data-close-float="true"]')) {
+      return;
+    }
+    const rect = bubbleRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    bubbleDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsDraggingBubble(true);
+  };
+
+  const handleBubblePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = bubbleDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+    drag.moved = true;
+    const rect = bubbleRef.current?.getBoundingClientRect();
+    const w = rect?.width ?? 142;
+    const h = rect?.height ?? 48;
+    const bottomSafe = window.innerWidth < 768 ? 72 : 84;
+    const next = clampPosition(
+      { x: drag.originX + dx, y: drag.originY + dy },
+      w,
+      h,
+      bottomSafe
+    );
+    setBubblePos(next);
+  };
+
+  const handleBubblePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = bubbleDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    bubbleDragRef.current = null;
+    setIsDraggingBubble(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore release errors
+    }
+    if (!drag.moved) {
+      setOpen(true);
+    } else {
+      const rect = bubbleRef.current?.getBoundingClientRect();
+      if (rect) {
+        const bottomSafe = window.innerWidth < 768 ? 72 : 84;
+        const clamped = clampPosition(
+          { x: rect.left, y: rect.top },
+          rect.width,
+          rect.height,
+          bottomSafe
+        );
+        setBubblePos(clamped);
+        saveBubblePos(clamped);
+      }
+    }
+  };
+
+  const handlePanelHeaderPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    const rect = panelRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    panelDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsDraggingPanel(true);
+  };
+
+  const handlePanelHeaderPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = panelDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    const rect = panelRef.current?.getBoundingClientRect();
+    const w = rect?.width ?? Math.min(430, window.innerWidth - 24);
+    const h = rect?.height ?? Math.min(window.innerHeight * 0.78, 680);
+    const bottomSafe = window.innerWidth < 768 ? 64 : 12;
+    setPanelPos(
+      clampPosition({ x: drag.originX + dx, y: drag.originY + dy }, w, h, bottomSafe)
+    );
+  };
+
+  const handlePanelHeaderPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = panelDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    panelDragRef.current = null;
+    setIsDraggingPanel(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore release errors
+    }
+  };
+
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [inputText, setInputText] = useState('');
@@ -498,7 +760,7 @@ export const AstonAssistantWidget: React.FC<AstonAssistantWidgetProps> = ({
     return {
       id: 'aston-welcome',
       role: 'assistant',
-      text: `Halo **${firstName}**! Saya **Aston**, Asisten AI **Aston Inn Mataram**.\n\nSaya bekerja sesuai hak akses akun Anda (**${modText}**). Anda bisa mengetik, memakai **suara**, atau **mengirim foto** untuk:\n- Menampilkan laporan langsung (contoh: *"tunjukkan report MOD tanggal 30 Desember"*)\n- Mencatat data seperti **isi BBM sambil upload foto struk**, Car Log, Offer Handle, atau Work Order.`,
+      text: `Halo **${firstName}**! Saya **Aston**, Asisten AI **Aston Inn Mataram**.\n\nSaya bekerja sesuai hak akses akun Anda (**${modText}**). Anda bisa mengetik, memakai **suara**, atau **mengirim foto** untuk:\n- Menampilkan laporan semua menu (MOD, HK PA, FO, Car Checklist, WO, Meal, Sales, TV/Signage, Remote Desk, User)\n- Menjalankan **Speed Test**, **Cek Kualitas Sinyal WiFi**, dan **Status PMS** langsung di chat\n- Mencatat data seperti **isi BBM sambil upload foto struk**, Car Log, Offer Handle, atau Work Order.`,
       timestamp: formatTimeShort(),
     };
   }, [accessibleModules, user?.name, user?.username]);
@@ -920,49 +1182,104 @@ export const AstonAssistantWidget: React.FC<AstonAssistantWidgetProps> = ({
 
   const handleNavigate = (target: AstonNavTarget) => {
     onNavigate(target);
-    if (window.innerWidth < 768) {
-      setOpen(false);
-    }
+    setOpen(false);
   };
 
   return (
     <div className="print:hidden">
-      {/* Floating Chat Launcher Button (Bottom-Right) */}
-      {!open && (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          aria-label="Buka Asisten AI Aston"
-          className="fixed right-4 bottom-20 md:bottom-6 z-40 group flex items-center gap-2.5 pl-2.5 pr-4 py-2 rounded-full bg-gradient-to-br from-[#0E2242] to-[#081428] border-2 border-[#D4A853] shadow-2xl shadow-black/50 hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+      {/* Closable & Draggable Floating Quick Bubble */}
+      {!open && floatingBubbleVisible && (
+        <div
+          ref={bubbleRef}
+          onPointerDown={handleBubblePointerDown}
+          onPointerMove={handleBubblePointerMove}
+          onPointerUp={handleBubblePointerUp}
+          onPointerCancel={handleBubblePointerUp}
+          role="button"
+          tabIndex={0}
+          aria-label="Buka atau pindahkan Asisten AI Aston"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setOpen(true);
+            }
+          }}
+          style={
+            bubblePos
+              ? { left: `${bubblePos.x}px`, top: `${bubblePos.y}px` }
+              : undefined
+          }
+          className={`fixed z-40 touch-none select-none flex items-center gap-1.5 pl-1.5 pr-1.5 py-1.5 rounded-full bg-[#0E2242]/95 backdrop-blur-md border border-[#D4A853]/80 shadow-2xl shadow-black/50 ${
+            bubblePos ? '' : 'right-3 bottom-20 md:right-6 md:bottom-6'
+          } ${isDraggingBubble ? 'cursor-grabbing scale-[1.03]' : 'cursor-grab hover:border-[#E7C675] transition-colors'}`}
         >
-          <span className="relative flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-[#E7C675] to-[#B88934] text-[#081428] font-extrabold shadow-inner">
-            <MessageSquare className="w-4 h-4" />
-            <span className="absolute -top-0.5 -right-0.5 flex h-3 w-3">
+          <GripVertical
+            className="w-3.5 h-3.5 text-slate-400/80 shrink-0"
+            aria-hidden="true"
+          />
+          <span className="relative flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#E7C675] to-[#B88934] text-[#081428] shrink-0 shadow-inner">
+            <Sparkles className="w-4 h-4" />
+            <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-400 border border-[#081428]" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400 border border-[#081428]" />
             </span>
           </span>
-          <span className="text-left leading-tight">
-            <span className="block text-xs font-extrabold text-white tracking-wide">
-              Aston
+          <span className="text-left leading-tight pr-1">
+            <span className="block text-[11px] font-extrabold text-white tracking-wide">
+              Aston AI
             </span>
-            <span className="block text-[10px] font-medium text-[#E7C675]">
-              Asisten AI
+            <span className="block text-[9px] font-medium text-[#E7C675]">
+              Geser / Tap
             </span>
           </span>
-        </button>
+          <button
+            type="button"
+            data-close-float="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              setFloatingBubbleVisible(false);
+            }}
+            title="Sembunyikan shortcut floating"
+            aria-label="Tutup tombol floating Aston AI"
+            className="w-6 h-6 rounded-full bg-[#132B52] hover:bg-rose-500/80 text-slate-300 hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
-      {/* Floating Assistant Window */}
+      {/* Floating Assistant Window (Draggable by Header) */}
       {open && (
         <section
+          ref={panelRef}
           role="dialog"
           aria-label="Aston Asisten AI Aston Inn Mataram"
-          className="fixed right-3 left-3 sm:left-auto sm:right-6 bottom-20 md:bottom-6 z-50 sm:w-[430px] h-[min(78vh,680px)] rounded-2xl border border-[#254578] bg-[#0B1B36] shadow-2xl shadow-black/60 flex flex-col overflow-hidden"
+          style={
+            panelPos
+              ? { left: `${panelPos.x}px`, top: `${panelPos.y}px` }
+              : undefined
+          }
+          className={`fixed z-50 w-[calc(100vw-1.5rem)] sm:w-[430px] h-[min(74vh,640px)] sm:h-[min(78vh,680px)] rounded-2xl border border-[#254578] bg-[#0B1B36] shadow-2xl shadow-black/60 flex flex-col overflow-hidden ${
+            panelPos
+              ? ''
+              : 'right-3 left-3 sm:left-auto sm:right-6 bottom-[4.5rem] md:bottom-6'
+          }`}
         >
-          {/* Header */}
-          <header className="px-4 py-3 bg-[#0E2242] border-b border-[#1E3A63] flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
+          {/* Draggable Header */}
+          <header
+            onPointerDown={handlePanelHeaderPointerDown}
+            onPointerMove={handlePanelHeaderPointerMove}
+            onPointerUp={handlePanelHeaderPointerUp}
+            onPointerCancel={handlePanelHeaderPointerUp}
+            className={`px-3 sm:px-4 py-3 bg-[#0E2242] border-b border-[#1E3A63] flex items-center justify-between gap-2 shrink-0 touch-none select-none ${
+              isDraggingPanel ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <GripVertical
+                className="w-4 h-4 text-slate-400/70 shrink-0"
+                aria-hidden="true"
+              />
               <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#E7C675] to-[#B88934] text-[#081428] flex items-center justify-center shrink-0 shadow">
                 <Sparkles className="w-4 h-4" />
               </div>
@@ -972,7 +1289,7 @@ export const AstonAssistantWidget: React.FC<AstonAssistantWidgetProps> = ({
                   <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
                 </h2>
                 <p className="text-[11px] text-[#E7C675] truncate">
-                  Asisten AI · Aston Inn Mataram
+                  Asisten AI · Geser untuk pindah
                 </p>
               </div>
             </div>
@@ -1090,16 +1407,45 @@ export const AstonAssistantWidget: React.FC<AstonAssistantWidgetProps> = ({
                       )}
                     </div>
 
-                    {/* Inline Rich Report Cards */}
+                    {/* Inline Rich & Live Interactive Cards */}
                     {msg.cards && msg.cards.length > 0 && (
                       <div className="w-full max-w-[96%]">
-                        {msg.cards.map((card) => (
-                          <AstonReportCardView
-                            key={card.id}
-                            card={card}
-                            onNavigate={handleNavigate}
-                          />
-                        ))}
+                        {msg.cards.map((card) => {
+                          if (card.kind === 'speedtest_live') {
+                            return (
+                              <AstonSpeedtestCardView
+                                key={card.id}
+                                card={card}
+                                onNavigate={handleNavigate}
+                              />
+                            );
+                          }
+                          if (card.kind === 'signal_live') {
+                            return (
+                              <AstonSignalQualityCardView
+                                key={card.id}
+                                card={card}
+                                onNavigate={handleNavigate}
+                              />
+                            );
+                          }
+                          if (card.kind === 'pms_status') {
+                            return (
+                              <AstonPmsStatusCardView
+                                key={card.id}
+                                card={card}
+                                onNavigate={handleNavigate}
+                              />
+                            );
+                          }
+                          return (
+                            <AstonReportCardView
+                              key={card.id}
+                              card={card}
+                              onNavigate={handleNavigate}
+                            />
+                          );
+                        })}
                       </div>
                     )}
 

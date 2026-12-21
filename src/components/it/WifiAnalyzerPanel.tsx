@@ -19,6 +19,9 @@ import { FeatureManualButton } from '../FeatureManualButton';
 interface AndroidWifiBridge {
   isAvailable: () => boolean;
   getBridgeVersion?: () => string;
+  clearCacheAndData?: () => void;
+  saveBase64File?: (base64Data: string, fileName: string, mimeType: string) => boolean;
+  printPage?: (jobName: string) => boolean;
   hasWifiPermissions: () => boolean;
   requestPermissions: () => void;
   openLocationSettings?: () => void;

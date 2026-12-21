@@ -688,6 +688,7 @@ export type NotificationTargetSubTab =
   | 'users'
   | 'offer-handle'
   | 'pa'
+  | 'room'
   | 'leader'
   | 'report'
   | 'settings';

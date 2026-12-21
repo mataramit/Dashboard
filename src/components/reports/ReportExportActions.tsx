@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   ExternalLink,
   FileDown,
   FileSpreadsheet,
@@ -12,6 +13,7 @@ import {
   downloadReportAsExcel,
   downloadReportAsPdf,
   exportReportToGoogleSheet,
+  printReportDocument,
   type ExportedGoogleSheetResult,
   type ReportExportPayload,
 } from '../../utils/reportExporter';
@@ -20,6 +22,7 @@ interface ReportExportActionsProps {
   buildExportPayload: () => ReportExportPayload;
   onPrint?: () => void;
   printLabel?: string;
+  printJobTitle?: string;
   disabled?: boolean;
   disabledReason?: string;
 }
@@ -28,6 +31,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
   buildExportPayload,
   onPrint,
   printLabel = 'Print',
+  printJobTitle = 'Aston Inn Mataram Report',
   disabled = false,
   disabledReason,
 }) => {
@@ -36,15 +40,22 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
   );
   const [gsheetResult, setGsheetResult] =
     useState<ExportedGoogleSheetResult | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const handleDownloadPdf = async () => {
     if (disabled || busyAction) return;
     setBusyAction('pdf');
     setExportError(null);
+    setExportNotice(null);
     try {
       const payload = buildExportPayload();
-      await downloadReportAsPdf(payload);
+      const result = await downloadReportAsPdf(payload);
+      setExportNotice(
+        result.method === 'native'
+          ? `PDF tersimpan di Downloads/AstonInnMataram/${result.fileName}`
+          : `PDF berhasil diunduh: ${result.fileName}`
+      );
     } catch (err) {
       setExportError(
         err instanceof Error ? err.message : 'Gagal membuat file PDF.'
@@ -58,9 +69,15 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
     if (disabled || busyAction) return;
     setBusyAction('excel');
     setExportError(null);
+    setExportNotice(null);
     try {
       const payload = buildExportPayload();
-      await downloadReportAsExcel(payload);
+      const result = await downloadReportAsExcel(payload);
+      setExportNotice(
+        result.method === 'native'
+          ? `Excel tersimpan di Downloads/AstonInnMataram/${result.fileName}`
+          : `Excel berhasil diunduh: ${result.fileName}`
+      );
     } catch (err) {
       setExportError(
         err instanceof Error ? err.message : 'Gagal membuat file Excel.'
@@ -74,6 +91,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
     if (disabled || busyAction) return;
     setBusyAction('gsheet');
     setExportError(null);
+    setExportNotice(null);
     try {
       const payload = buildExportPayload();
       const result = await exportReportToGoogleSheet(payload);
@@ -91,10 +109,15 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
 
   const handlePrint = () => {
     if (disabled) return;
+    setExportError(null);
+    setExportNotice(null);
     if (onPrint) {
       onPrint();
-    } else {
-      window.print();
+      return;
+    }
+    const res = printReportDocument(printJobTitle);
+    if (!res.ok) {
+      setExportError(res.message || 'Gagal membuka dialog print.');
     }
   };
 
@@ -164,6 +187,22 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
         <p className="text-[11px] text-amber-300 font-medium">
           {disabledReason}
         </p>
+      )}
+
+      {exportNotice && (
+        <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-100 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+            <span className="break-all">{exportNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setExportNotice(null)}
+            className="text-emerald-200/80 hover:text-white font-semibold shrink-0 cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
       )}
 
       {gsheetResult && (

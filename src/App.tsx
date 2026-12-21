@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
   Check,
@@ -8,6 +8,8 @@ import {
   Globe,
   LayoutDashboard,
   LogIn,
+  Menu,
+  MessageSquare,
   ShieldCheck,
   Sparkles,
   UserCheck,
@@ -65,6 +67,7 @@ type TabKey =
 
 const LOCALE_STORAGE_KEY = 'aston_ui_locale_v1';
 const ACTIVE_TAB_SESSION_KEY = 'aston_active_tab_v1';
+const ASTON_AUTO_OPEN_SESSION_KEY = 'aston_ai_auto_opened_v1';
 
 const ALL_TAB_KEYS: readonly TabKey[] = [
   'dashboard',
@@ -129,6 +132,9 @@ function AdminApp() {
   const [previewSlug, setPreviewSlug] = useState<string | null>(null);
   const [locale, setLocale] = useState<SupportedLocale>(() => loadSavedLocale());
   const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [logoMenuOpen, setLogoMenuOpen] = useState(false);
+  const [astonOpen, setAstonOpen] = useState(false);
+  const [floatingBubbleVisible, setFloatingBubbleVisible] = useState(true);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [authSession, setAuthSession] = useState<SessionStatusResponse | null>(
     null
@@ -158,11 +164,16 @@ function AdminApp() {
     Partial<Record<NotificationTargetTab, number>>
   >({});
   const langMenuRef = useRef<HTMLDivElement | null>(null);
+  const logoMenuRef = useRef<HTMLDivElement | null>(null);
   const tabHistoryRef = useRef<TabKey[]>([activeTab]);
   const activeTabRef = useRef<TabKey>(activeTab);
   activeTabRef.current = activeTab;
   const loginModalOpenRef = useRef<boolean>(loginModalOpen);
   loginModalOpenRef.current = loginModalOpen;
+  const logoMenuOpenRef = useRef<boolean>(logoMenuOpen);
+  logoMenuOpenRef.current = logoMenuOpen;
+  const astonOpenRef = useRef<boolean>(astonOpen);
+  astonOpenRef.current = astonOpen;
   const langMenuOpenRef = useRef<boolean>(langMenuOpen);
   langMenuOpenRef.current = langMenuOpen;
   const previewSlugRef = useRef<string | null>(previewSlug);
@@ -268,10 +279,29 @@ function AdminApp() {
   const pendingAccessCount = authSession?.pendingAccessRequestsCount ?? 0;
 
   useEffect(() => {
-    if (!isRegisteredActiveUser) {
+    if (!authInitialized) return;
+    if (!isRegisteredActiveUser || !signedInUser) {
       setUnreadByTab({});
+      setLogoMenuOpen(false);
+      setAstonOpen(false);
+      try {
+        sessionStorage.removeItem(ASTON_AUTO_OPEN_SESSION_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      return;
     }
-  }, [isRegisteredActiveUser]);
+    const userKey = (signedInUser.username || signedInUser.email || 'active').toLowerCase();
+    try {
+      if (sessionStorage.getItem(ASTON_AUTO_OPEN_SESSION_KEY) !== userKey) {
+        sessionStorage.setItem(ASTON_AUTO_OPEN_SESSION_KEY, userKey);
+        setFloatingBubbleVisible(true);
+        setAstonOpen(true);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [authInitialized, isRegisteredActiveUser, signedInUser]);
 
   const visibleNavTabs = useMemo(() => {
     const dashboardBadge = unreadByTab.dashboard ?? 0;
@@ -436,6 +466,14 @@ function AdminApp() {
       setLoginModalOpen(false);
       return { handled: true, targetForGuard: activeTabRef.current };
     }
+    if (logoMenuOpenRef.current) {
+      setLogoMenuOpen(false);
+      return { handled: true, targetForGuard: activeTabRef.current };
+    }
+    if (astonOpenRef.current) {
+      setAstonOpen(false);
+      return { handled: true, targetForGuard: activeTabRef.current };
+    }
     if (langMenuOpenRef.current) {
       setLangMenuOpen(false);
       return { handled: true, targetForGuard: activeTabRef.current };
@@ -545,11 +583,18 @@ function AdminApp() {
     }
   }, [activeTab, authInitialized, visibleNavTabs]);
 
+  const closeAllMenus = useCallback(() => {
+    setLogoMenuOpen(false);
+    setLangMenuOpen(false);
+    setAstonOpen(false);
+  }, []);
+
   const handleNotificationNavigate = useCallback(
     (
       targetTab: NotificationTargetTab,
       targetSubTab?: NotificationTargetSubTab
     ) => {
+      closeAllMenus();
       if (visibleNavTabs.some((t) => t.id === targetTab)) {
         navigateToTab(targetTab);
       }
@@ -570,6 +615,7 @@ function AdminApp() {
         targetTab === 'hk' &&
         targetSubTab &&
         (targetSubTab === 'pa' ||
+          targetSubTab === 'room' ||
           targetSubTab === 'leader' ||
           targetSubTab === 'report' ||
           targetSubTab === 'settings')
@@ -577,7 +623,7 @@ function AdminApp() {
         setHkRequestedSubTab({ tab: targetSubTab, nonce: Date.now() });
       }
     },
-    [navigateToTab, visibleNavTabs]
+    [closeAllMenus, navigateToTab, visibleNavTabs]
   );
 
   const handleAstonNavigate = useCallback(
@@ -585,6 +631,7 @@ function AdminApp() {
       if (!visibleNavTabs.some((t) => t.id === target.tab)) {
         return;
       }
+      closeAllMenus();
       navigateToTab(target.tab);
       const nonce = Date.now();
       if (target.tab === 'mod') {
@@ -611,7 +658,7 @@ function AdminApp() {
           setFoRequestedSubTab({ tab: target.subTab as FoSubTab, nonce });
         }
       } else if (target.tab === 'hk' && target.subTab) {
-        const allowedHk: HkSubTab[] = ['pa', 'leader', 'report', 'settings'];
+        const allowedHk: HkSubTab[] = ['pa', 'room', 'leader', 'report', 'settings'];
         if (allowedHk.includes(target.subTab as HkSubTab)) {
           setHkRequestedSubTab({ tab: target.subTab as HkSubTab, nonce });
         }
@@ -629,7 +676,7 @@ function AdminApp() {
         }
       }
     },
-    [navigateToTab, visibleNavTabs]
+    [closeAllMenus, navigateToTab, visibleNavTabs]
   );
 
   useEffect(() => {
@@ -725,6 +772,31 @@ function AdminApp() {
     };
   }, [langMenuOpen]);
 
+  useEffect(() => {
+    if (!logoMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (
+        logoMenuRef.current &&
+        !logoMenuRef.current.contains(e.target as Node)
+      ) {
+        setLogoMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLogoMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [logoMenuOpen]);
+
   if (previewSlug && canSignage) {
     return (
       <TvSignagePlayer
@@ -742,20 +814,12 @@ function AdminApp() {
           signedInUser.permissions.includes('remote')))
   );
   const showLoginInNav = authInitialized && !signedInUser && canRequestAccess;
-  const mobileNavCount = visibleNavTabs.length + (showLoginInNav ? 1 : 0);
-  const showMobileNav = mobileNavCount > 1;
-  const mobileGridClass =
-    mobileNavCount === 2
-      ? 'grid-cols-2'
-      : mobileNavCount === 3
-        ? 'grid-cols-3'
-        : mobileNavCount === 4
-          ? 'grid-cols-4'
-          : mobileNavCount === 5
-            ? 'grid-cols-5'
-            : mobileNavCount === 6
-              ? 'grid-cols-6'
-              : 'grid-cols-7';
+  const totalUnreadBadge = visibleNavTabs.reduce(
+    (sum, item) => sum + (typeof item.badge === 'number' ? item.badge : 0),
+    0
+  );
+  const dashboardBadge = unreadByTab.dashboard ?? 0;
+  const mealBadge = unreadByTab.meal ?? 0;
 
   const showTopManual =
     activeTab === 'dashboard' || activeTab === 'request-access';
@@ -766,72 +830,177 @@ function AdminApp() {
       isRemoteAuthorized={canRemote}
       isRemoteAdmin={isRemoteAdmin}
     >
-      <div
-        className={`min-h-screen flex flex-col bg-[#081428] text-slate-100 overflow-x-clip print:bg-white print:text-slate-900 print:pb-0 ${
-          showMobileNav ? 'pb-24 md:pb-10' : 'pb-6 md:pb-10'
-        }`}
-      >
-        {/* Top Bar: Aston Logo + Permission-Filtered Desktop Nav + Controls (Mobile-Safe Width) */}
+      <div className="min-h-screen flex flex-col bg-[#081428] text-slate-100 overflow-x-clip pb-20 md:pb-10 print:bg-white print:text-slate-900 print:pb-0">
+        {/* Top Bar: Aston Logo (Unified Menu Trigger) + Controls */}
         <header className="print:hidden sticky top-0 z-30 h-14 md:h-16 bg-[#0B1B36]/95 backdrop-blur-md border-b border-[#1E3A63] w-full">
           <div className="max-w-6xl mx-auto h-full px-2 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4 min-w-0">
-            <a
-              href="#top"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateToTab('dashboard');
-              }}
-              aria-label="Aston Inn Mataram - Dashboard"
-              className="h-8 sm:h-9 w-[66px] min-[390px]:w-[88px] sm:w-[126px] rounded-lg bg-white overflow-hidden flex items-center justify-center shrink-0 border border-white/15"
-            >
-              <img
-                src="/assets/aistudio/images_fb1ab1e8.jpeg"
-                alt="Aston Inn Mataram"
-                className="w-full h-full object-cover object-center scale-[1.16]"
-              />
-            </a>
-
-          <nav
-            aria-label={appT.nav.mainAria}
-            className="hidden md:flex items-center gap-2.5 lg:gap-3.5 text-xs lg:text-sm font-medium overflow-x-auto max-w-[54vw] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
-          >
-            {visibleNavTabs.map((item) => (
-              <Fragment key={item.id}>
-                {showLoginInNav && item.id === 'request-access' && (
-                  <button
-                    type="button"
-                    onClick={() => setLoginModalOpen(true)}
-                    className="py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 border-transparent text-[#E7C675] hover:text-white inline-flex items-center gap-1.5"
-                  >
-                    <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>{appT.nav.login}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => navigateToTab(item.id)}
-                  className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 inline-flex items-center gap-1.5 ${
-                    activeTab === item.id
-                      ? 'border-[#D4A853] text-white'
-                      : 'border-transparent text-slate-300 hover:text-white'
+            {/* Unified Aston Logo Menu Trigger */}
+            <div className="relative shrink-0" ref={logoMenuRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setLogoMenuOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setLangMenuOpen(false);
+                      setAstonOpen(false);
+                    }
+                    return next;
+                  });
+                }}
+                aria-expanded={logoMenuOpen}
+                aria-haspopup="menu"
+                aria-label="Menu utama Aston Inn Mataram"
+                className={`relative inline-flex items-center gap-1.5 sm:gap-2 p-1 pr-2 rounded-xl border transition-colors cursor-pointer ${
+                  logoMenuOpen
+                    ? 'bg-[#193768] border-[#D4A853]'
+                    : 'bg-[#132B52]/80 border-[#254578] hover:bg-[#193768] hover:border-[#D4A853]/70'
+                }`}
+              >
+                <span className="h-7 sm:h-8 w-[64px] min-[390px]:w-[82px] sm:w-[116px] rounded-lg bg-white overflow-hidden flex items-center justify-center shrink-0 border border-white/15">
+                  <img
+                    src="/assets/aistudio/images_fb1ab1e8.jpeg"
+                    alt="Aston Inn Mataram"
+                    className="w-full h-full object-cover object-center scale-[1.16]"
+                  />
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#E7C675] transition-transform shrink-0 ${
+                    logoMenuOpen ? 'rotate-180' : ''
                   }`}
+                  aria-hidden="true"
+                />
+                {!logoMenuOpen && totalUnreadBadge > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36] shadow">
+                    {totalUnreadBadge > 99 ? '99+' : totalUnreadBadge}
+                  </span>
+                )}
+              </button>
+
+              {logoMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label={appT.nav.mainAria}
+                  className="fixed sm:absolute left-2 sm:left-0 top-14 sm:top-full mt-1 sm:mt-2 w-72 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-5.5rem)] overflow-y-auto bg-[#0E2242] border border-[#254578] rounded-2xl shadow-2xl shadow-black/60 py-2 z-50"
                 >
-                  <span>{item.label}</span>
-                  {typeof item.badge === 'number' && item.badge > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
-                      {item.badge > 99 ? '99+' : item.badge}
-                    </span>
-                  )}
-                </button>
-              </Fragment>
-            ))}
-          </nav>
+                  <div className="px-4 pb-2.5 pt-1 border-b border-[#1E3A63] flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-white truncate">
+                        {signedInUser
+                          ? signedInUser.name || signedInUser.username || 'Aston User'
+                          : 'Aston Inn Mataram'}
+                      </p>
+                      <p className="text-[11px] text-[#E7C675] truncate">
+                        {signedInUser
+                          ? signedInUser.isOwner
+                            ? 'Owner · Semua Menu'
+                            : 'Menu sesuai hak akses'
+                          : 'Pilih menu navigasi'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="p-1.5 space-y-1">
+                    {visibleNavTabs.map((item) => {
+                      const Icon = item.icon;
+                      const isActive = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            navigateToTab(item.id);
+                            closeAllMenus();
+                          }}
+                          className={`w-full min-h-[42px] px-3 py-2 rounded-xl flex items-center justify-between gap-2.5 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#132B52] border border-[#D4A853]/60 text-white'
+                              : 'border border-transparent text-slate-200 hover:bg-[#132B52]/80 hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Icon
+                              className={`w-4 h-4 shrink-0 ${
+                                isActive ? 'text-[#E7C675]' : 'text-slate-400'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {typeof item.badge === 'number' && item.badge > 0 && (
+                            <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none shrink-0">
+                              {item.badge > 99 ? '99+' : item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    {showLoginInNav && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          closeAllMenus();
+                          setLoginModalOpen(true);
+                        }}
+                        className="w-full min-h-[42px] mt-1 px-3 py-2 rounded-xl flex items-center gap-2.5 text-left text-xs font-bold bg-[#D4A853]/15 border border-[#D4A853]/50 text-[#E7C675] hover:bg-[#D4A853]/25 transition-colors cursor-pointer"
+                      >
+                        <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>{appT.nav.login}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
 
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            {/* Non-Closable Aston Chat AI Button (Beside Language Selector) */}
+            <button
+              type="button"
+              onClick={() => {
+                setAstonOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setLogoMenuOpen(false);
+                    setLangMenuOpen(false);
+                  }
+                  return next;
+                });
+              }}
+              aria-pressed={astonOpen}
+              aria-label="Buka atau tutup Chat AI Aston"
+              title="Aston Chat AI"
+              className={`relative inline-flex items-center justify-center gap-1.5 min-h-[34px] min-w-[34px] sm:min-h-[40px] px-1.5 sm:px-3 py-1 sm:py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                astonOpen
+                  ? 'bg-[#D4A853] border-[#E7C675] text-[#081428]'
+                  : 'bg-[#132B52] border-[#254578] text-[#E7C675] hover:bg-[#193768] hover:border-[#D4A853]/70'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">AI</span>
+              <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400 border border-[#0B1B36]" />
+              </span>
+            </button>
+
             {/* Global Dashboard Language Menu */}
             <div className="relative" ref={langMenuRef}>
               <button
                 type="button"
-                onClick={() => setLangMenuOpen((v) => !v)}
+                onClick={() => {
+                  setLangMenuOpen((v) => {
+                    const next = !v;
+                    if (next) {
+                      setLogoMenuOpen(false);
+                      setAstonOpen(false);
+                    }
+                    return next;
+                  });
+                }}
                 aria-expanded={langMenuOpen}
                 aria-haspopup="listbox"
                 aria-label={appT.nav.selectLanguage}
@@ -926,11 +1095,14 @@ function AdminApp() {
               />
             )}
 
-            {/* Signed-In Profile Button (Logged-out Login moved to bottom bar between Dashboard & Request Access) */}
+            {/* Signed-In Profile Button */}
             {signedInUser && (
               <button
                 type="button"
-                onClick={() => setLoginModalOpen(true)}
+                onClick={() => {
+                  closeAllMenus();
+                  setLoginModalOpen(true);
+                }}
                 aria-label={signedInUser.name || signedInUser.username || 'Akun'}
                 className="inline-flex items-center justify-center gap-1.5 min-h-[34px] min-w-[34px] sm:min-h-[40px] px-1.5 sm:px-3 py-1 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-semibold text-white hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0"
               >
@@ -1032,63 +1204,112 @@ function AdminApp() {
         )}
       </main>
 
-      {/* Mobile Bottom Tab Bar */}
-      {showMobileNav && (
-        <nav
-          aria-label={appT.nav.mobileAria}
-          className="print:hidden md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0B1B36]/95 backdrop-blur-md border-t border-[#1E3A63] pb-safe"
-        >
-          <div
-            className={
-              mobileNavCount > 6
-                ? 'flex items-center overflow-x-auto h-14 px-1'
-                : `grid ${mobileGridClass} h-14 items-center`
-            }
+      {/* Simplified Mobile Bottom Bar: Left Dashboard, Right Meal (or Login/Menu) */}
+      <nav
+        aria-label={appT.nav.mobileAria}
+        className="print:hidden md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0B1B36]/95 backdrop-blur-md border-t border-[#1E3A63] pb-safe"
+      >
+        <div className="grid grid-cols-2 h-14 items-center">
+          {/* Left: Dashboard */}
+          <button
+            type="button"
+            onClick={() => {
+              navigateToTab('dashboard');
+              closeAllMenus();
+            }}
+            className={`relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors cursor-pointer ${
+              activeTab === 'dashboard' && !astonOpen
+                ? 'text-[#E7C675] font-semibold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
           >
-            {visibleNavTabs.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <Fragment key={item.id}>
-                  {showLoginInNav && item.id === 'request-access' && (
-                    <button
-                      type="button"
-                      onClick={() => setLoginModalOpen(true)}
-                      className="relative flex flex-col items-center justify-center h-full transition-colors text-[#E7C675] hover:text-white"
-                    >
-                      <LogIn className="w-5 h-5" aria-hidden="true" />
-                      <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1 font-semibold">
-                        {appT.nav.login}
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab(item.id)}
-                    className={`relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors ${
-                      mobileNavCount > 6 ? 'min-w-[60px] flex-1 shrink-0 px-1' : 'px-0.5'
-                    } ${
-                      isActive ? 'text-[#E7C675] font-semibold' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <div className="relative overflow-visible">
-                      <Icon className="w-5 h-5" aria-hidden="true" />
-                      {typeof item.badge === 'number' && item.badge > 0 && (
-                        <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
-                          {item.badge > 99 ? '99+' : item.badge}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-0.5">
-                      {item.label}
-                    </span>
-                  </button>
-                </Fragment>
-              );
-            })}
-          </div>
-        </nav>
-      )}
+            <div className="relative overflow-visible">
+              <LayoutDashboard className="w-5 h-5" aria-hidden="true" />
+              {dashboardBadge > 0 && (
+                <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
+                  {dashboardBadge > 99 ? '99+' : dashboardBadge}
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
+              {appT.nav.dashboard}
+            </span>
+          </button>
+
+          {/* Right: Meal (if permitted), else Login (if guest), else Menu */}
+          {canMeal ? (
+            <button
+              type="button"
+              onClick={() => {
+                navigateToTab('meal');
+                closeAllMenus();
+              }}
+              className={`relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors cursor-pointer ${
+                activeTab === 'meal' && !astonOpen
+                  ? 'text-[#E7C675] font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <div className="relative overflow-visible">
+                <Utensils className="w-5 h-5" aria-hidden="true" />
+                {mealBadge > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
+                    {mealBadge > 99 ? '99+' : mealBadge}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
+                {appT.nav.meal}
+              </span>
+            </button>
+          ) : showLoginInNav ? (
+            <button
+              type="button"
+              onClick={() => {
+                closeAllMenus();
+                setLoginModalOpen(true);
+              }}
+              className="relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors text-[#E7C675] hover:text-white cursor-pointer"
+            >
+              <LogIn className="w-5 h-5" aria-hidden="true" />
+              <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1 font-semibold">
+                {appT.nav.login}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setLogoMenuOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setLangMenuOpen(false);
+                    setAstonOpen(false);
+                  }
+                  return next;
+                });
+              }}
+              className={`relative flex flex-col items-center justify-center h-full min-w-0 py-0.5 transition-colors cursor-pointer ${
+                logoMenuOpen
+                  ? 'text-[#E7C675] font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <div className="relative overflow-visible">
+                <Menu className="w-5 h-5" aria-hidden="true" />
+                {totalUnreadBadge > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[9px] font-bold tabular-nums inline-flex items-center justify-center leading-none border border-[#0B1B36]">
+                    {totalUnreadBadge > 99 ? '99+' : totalUnreadBadge}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10px] mt-0.5 leading-none truncate max-w-full px-1">
+                Menu
+              </span>
+            </button>
+          )}
+        </div>
+      </nav>
 
       <LoginModal
         open={loginModalOpen}
@@ -1101,15 +1322,35 @@ function AdminApp() {
         }}
         onLoginSuccess={() => {
           navigateToTab('dashboard', { resetHistory: true });
+          setLogoMenuOpen(false);
+          setLangMenuOpen(false);
+          setFloatingBubbleVisible(true);
+          setAstonOpen(true);
         }}
-        onOpenRequestAccess={() => navigateToTab('request-access')}
+        onOpenRequestAccess={() => {
+          navigateToTab('request-access');
+          closeAllMenus();
+        }}
       />
 
       <AstonAssistantWidget
         user={signedInUser}
         isAuthenticated={Boolean(authSession?.authenticated)}
         onNavigate={handleAstonNavigate}
-        onOpenLogin={() => setLoginModalOpen(true)}
+        onOpenLogin={() => {
+          closeAllMenus();
+          setLoginModalOpen(true);
+        }}
+        open={astonOpen}
+        onOpenChange={(next) => {
+          setAstonOpen(next);
+          if (next) {
+            setLogoMenuOpen(false);
+            setLangMenuOpen(false);
+          }
+        }}
+        floatingBubbleVisible={floatingBubbleVisible}
+        onFloatingBubbleVisibleChange={setFloatingBubbleVisible}
       />
 
       <OfflineIndicator message={appT.pwa.offlineNotice} />

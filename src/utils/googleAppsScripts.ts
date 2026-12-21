@@ -1628,6 +1628,15 @@ const SHEET_SCHEMAS = {
   HkPaAreas: [
     'id', 'no', 'title', 'questionCount', 'questionsSummary', 'updatedAt', '_rawJson'
   ],
+  HkRoomSections: [
+    'id', 'no', 'title', 'itemCount', 'itemsSummary', 'updatedAt', '_rawJson'
+  ],
+  HkRoomInspections: [
+    'id', 'reportDate', 'submittedTimeWita', 'roomNumber', 'checkedByName',
+    'checkedByDepartment', 'status', 'yesCount', 'noCount', 'photoCount',
+    'approvedDate', 'approvedTimeWita', 'approvedByName', 'leaderNote',
+    'issuesSummary', 'drivePhotoUrls', '_rawJson'
+  ],
   HkHistory: [
     'id', 'timestamp', 'category', 'action', 'summary', 'reason',
     'actorName', 'actorDepartment', 'relatedId', '_rawJson'
@@ -1698,6 +1707,18 @@ function doPost(e) {
       });
     }
 
+    if (action === 'delete_room_inspection') {
+      const targetId = String(payload.id || '').trim();
+      if (targetId) {
+        deleteRowById(ss, 'HkRoomInspections', targetId);
+      }
+      return jsonOut({
+        ok: true,
+        app: 'HK',
+        spreadsheetName: ss.getName()
+      });
+    }
+
     if (action === 'sync_all') {
       const photosById = (payload.photosById && typeof payload.photosById === 'object')
         ? payload.photosById
@@ -1739,13 +1760,50 @@ function doPost(e) {
         submissionsToWrite.push(copySub);
       }
 
+      const rawRoomInspections = Array.isArray(payload.roomInspections)
+        ? payload.roomInspections
+        : [];
+      const roomInspectionsToWrite = [];
+      for (let i = 0; i < rawRoomInspections.length; i++) {
+        const ri = rawRoomInspections[i];
+        if (!ri || !ri.id) continue;
+        const copyRi = Object.assign({}, ri);
+        if (!copyRi.driveFileId && copyRi.photoId && photosById[copyRi.photoId]) {
+          try {
+            const uploaded = saveHkPhotoToDrive_(
+              {
+                reportDate: copyRi.reportDate,
+                shift: 'room-' + (copyRi.roomNumber || 'rm'),
+                areaTitleSnapshot: 'Room-' + (copyRi.roomNumber || 'rm'),
+                areaId: copyRi.id
+              },
+              { photoId: copyRi.photoId },
+              photosById[copyRi.photoId],
+              'image/jpeg',
+              'HKRI'
+            );
+            if (uploaded) {
+              copyRi.driveFileId = uploaded.driveFileId;
+              copyRi.driveUrl = uploaded.driveUrl;
+              uploadedDrivePhotos[copyRi.photoId] = uploaded;
+            }
+          } catch (driveErr) {}
+        }
+        roomInspectionsToWrite.push(copyRi);
+      }
+
       const areaList = Array.isArray(payload.areas) ? payload.areas : [];
       const approvalList = Array.isArray(payload.approvals) ? payload.approvals : [];
+      const roomSectionList = Array.isArray(payload.roomSections) ? payload.roomSections : [];
       const historyList = Array.isArray(payload.history) ? payload.history : [];
 
       const areaCount = replaceAllRows(ss, 'HkPaAreas', areaList, mapAreaRow);
       const subCount = upsertRowsById(ss, 'HkPaSubmissions', submissionsToWrite, mapSubmissionRow);
       const appCount = upsertRowsById(ss, 'HkPaApprovals', approvalList, mapApprovalRow);
+      const roomSectionCount = roomSectionList.length > 0
+        ? replaceAllRows(ss, 'HkRoomSections', roomSectionList, mapRoomSectionRow)
+        : 0;
+      const roomInspCount = upsertRowsById(ss, 'HkRoomInspections', roomInspectionsToWrite, mapRoomInspectionRow);
       const histCount = upsertRowsById(ss, 'HkHistory', historyList, mapHistoryRow);
       const metaCount = payload.meta
         ? upsertRowsById(ss, 'HkMeta', [payload.meta], mapMetaRow)
@@ -1759,6 +1817,8 @@ function doPost(e) {
           HkPaAreas: areaCount,
           HkPaSubmissions: subCount,
           HkPaApprovals: appCount,
+          HkRoomSections: roomSectionCount,
+          HkRoomInspections: roomInspCount,
           HkHistory: histCount,
           HkMeta: metaCount
         },
@@ -1775,6 +1835,10 @@ function doPost(e) {
       const areas = areaRows.length > 0
         ? areaRows
         : (Array.isArray(meta.areas) ? meta.areas : []);
+      const roomSectionRows = readRawJsonRows(ss, 'HkRoomSections');
+      const roomSections = roomSectionRows.length > 0
+        ? roomSectionRows
+        : (Array.isArray(meta.roomSections) ? meta.roomSections : []);
 
       return jsonOut({
         ok: true,
@@ -1784,6 +1848,8 @@ function doPost(e) {
           areas: areas,
           submissions: readRawJsonRows(ss, 'HkPaSubmissions'),
           approvals: readRawJsonRows(ss, 'HkPaApprovals'),
+          roomSections: roomSections,
+          roomInspections: readRawJsonRows(ss, 'HkRoomInspections'),
           history: readRawJsonRows(ss, 'HkHistory')
         }
       });
@@ -1955,8 +2021,10 @@ function mapSubmissionRow(item) {
     if (ans.yesNo === 'no') noCount += 1;
     if (ans.photoId) photoCount += 1;
     const label = ans.questionLabelSnapshot || keys[i];
+    const isText = ans.questionTypeSnapshot === 'text' || (ans.textValue != null && ans.textValue !== '' && !ans.yesNo);
+    const valStr = isText ? String(ans.textValue || '') : String(ans.yesNo || '').toUpperCase();
     summaryParts.push(
-      label + '=' + String(ans.yesNo || '').toUpperCase() + (ans.remark ? ' (' + ans.remark + ')' : '')
+      label + '=' + valStr + (ans.remark ? ' (' + ans.remark + ')' : '')
     );
     if (ans.driveUrl) {
       driveUrls.push(ans.driveUrl);
@@ -2018,6 +2086,63 @@ function mapAreaRow(item) {
   ];
 }
 
+function mapRoomSectionRow(item) {
+  const qs = Array.isArray(item.questions) ? item.questions : [];
+  const qLabels = [];
+  for (let i = 0; i < qs.length; i++) {
+    if (qs[i] && qs[i].label) qLabels.push((i + 1) + '. ' + qs[i].label);
+  }
+  return [
+    item.id || '',
+    Number(item.no || 0),
+    item.title || '',
+    qs.length,
+    qLabels.join(' | ').slice(0, 1200),
+    new Date().toISOString(),
+    JSON.stringify(item)
+  ];
+}
+
+function mapRoomInspectionRow(item) {
+  const items = Array.isArray(item.orderedItems)
+    ? item.orderedItems
+    : (item.answers && typeof item.answers === 'object' ? Object.keys(item.answers).map(function (k) { return item.answers[k]; }) : []);
+  let yesCount = Number(item.yesCount || 0);
+  let noCount = Number(item.noCount || 0);
+  const issues = [];
+  if (yesCount === 0 && noCount === 0 && items.length > 0) {
+    for (let i = 0; i < items.length; i++) {
+      if (items[i] && items[i].status === 'yes') yesCount += 1;
+      if (items[i] && items[i].status === 'no') noCount += 1;
+    }
+  }
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it && it.status === 'no') {
+      issues.push((it.questionLabelSnapshot || it.questionId) + (it.remark ? ' (' + it.remark + ')' : ''));
+    }
+  }
+  return [
+    item.id || '',
+    item.reportDate || '',
+    item.submittedTimeWita || '',
+    item.roomNumber || '',
+    item.checkedByName || '',
+    item.checkedByDepartment || '',
+    item.status || 'pending_approval',
+    yesCount,
+    noCount,
+    item.photoId ? 1 : 0,
+    item.approvedDate || '',
+    item.approvedTimeWita || '',
+    item.approvedByName || '',
+    item.leaderNote || '',
+    issues.join(' | ').slice(0, 1200),
+    item.driveUrl || '',
+    JSON.stringify(item)
+  ];
+}
+
 function mapHistoryRow(item) {
   return [
     item.id || '',
@@ -2038,6 +2163,7 @@ function mapMetaRow(meta) {
   if (rawMeta.length > 48000) {
     const compact = Object.assign({}, meta);
     delete compact.areas;
+    delete compact.roomSections;
     rawMeta = JSON.stringify(compact);
   }
   return [
@@ -2067,14 +2193,15 @@ function sanitizeFilenamePart_(str, fallback) {
   return clean ? clean.slice(0, 32) : fallback;
 }
 
-function saveHkPhotoToDrive_(sub, ans, photoBase64, photoMimeType) {
+function saveHkPhotoToDrive_(sub, ans, photoBase64, photoMimeType, prefix) {
   if (!photoBase64) return null;
   const folder = ensureHkPhotosFolder_(sub.reportDate);
   const cleanBase64 = String(photoBase64).replace(/^data:[^;]+;base64,/, '').replace(/\\s+/g, '');
   const bytes = Utilities.base64Decode(cleanBase64);
   const mime = photoMimeType || 'image/jpeg';
+  const filePrefix = prefix || 'HKPA';
   const fileName =
-    'HKPA_' +
+    filePrefix + '_' +
     sanitizeFilenamePart_(sub.reportDate, 'date') + '_' +
     sanitizeFilenamePart_(sub.shift, 'shift') + '_' +
     sanitizeFilenamePart_(sub.areaTitleSnapshot || sub.areaId, 'area') + '_' +

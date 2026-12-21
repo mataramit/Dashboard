@@ -36,6 +36,123 @@ export interface ExportedGoogleSheetResult {
   webViewLink: string;
 }
 
+export interface ReportFileSaveResult {
+  method: 'native' | 'browser';
+  fileName: string;
+}
+
+function getNativeBridge():
+  | {
+      saveBase64File?: (
+        base64Data: string,
+        fileName: string,
+        mimeType: string
+      ) => boolean;
+      printPage?: (jobName: string) => boolean;
+    }
+  | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (
+    window as unknown as {
+      AstonAndroidWifi?: {
+        saveBase64File?: (
+          base64Data: string,
+          fileName: string,
+          mimeType: string
+        ) => boolean;
+        printPage?: (jobName: string) => boolean;
+      };
+    }
+  ).AstonAndroidWifi;
+}
+
+function isAstonAndroidApkRuntime(): boolean {
+  if (typeof navigator !== 'undefined' && /AstonMobileAPK/i.test(navigator.userAgent)) {
+    return true;
+  }
+  return Boolean(getNativeBridge());
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function saveReportBytes(
+  rawBytes: ArrayBuffer | Uint8Array,
+  fileName: string,
+  mimeType: string
+): ReportFileSaveResult {
+  const bytes =
+    rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+  const bridge = getNativeBridge();
+
+  if (typeof bridge?.saveBase64File === 'function') {
+    const ok = bridge.saveBase64File(bytesToBase64(bytes), fileName, mimeType);
+    if (!ok) {
+      throw new Error(
+        `Gagal menyimpan ${fileName} di perangkat Android. Periksa izin penyimpanan lalu coba lagi.`
+      );
+    }
+    return { method: 'native', fileName };
+  }
+
+  if (isAstonAndroidApkRuntime()) {
+    throw new Error(
+      'Versi aplikasi APK ini belum mendukung unduh file langsung. Silakan perbarui APK terbaru atau buka dashboard melalui browser Chrome.'
+    );
+  }
+
+  const copied = new Uint8Array(bytes.byteLength);
+  copied.set(bytes);
+  const blob = new Blob([copied], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.rel = 'noopener';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  // Delay revoking so mobile/embedded browsers finish reading the Blob stream
+  window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
+  return { method: 'browser', fileName };
+}
+
+export function printReportDocument(jobTitle = 'Aston Inn Mataram Report'): {
+  ok: boolean;
+  message?: string;
+} {
+  const bridge = getNativeBridge();
+  if (typeof bridge?.printPage === 'function') {
+    const ok = bridge.printPage(jobTitle);
+    if (!ok) {
+      return {
+        ok: false,
+        message: 'Gagal membuka dialog print di perangkat Android.',
+      };
+    }
+    return { ok: true };
+  }
+
+  if (isAstonAndroidApkRuntime()) {
+    return {
+      ok: false,
+      message:
+        'Versi aplikasi APK ini belum mendukung fitur Print langsung. Silakan perbarui APK terbaru atau buka dashboard melalui browser Chrome.',
+    };
+  }
+
+  window.print();
+  return { ok: true };
+}
+
 /**
  * Normalizes characters that built-in PDF Helvetica (WinAnsi) cannot render cleanly.
  */
@@ -129,10 +246,18 @@ async function buildWorkbookFromPayload(payload: ReportExportPayload) {
 
 export async function downloadReportAsExcel(
   payload: ReportExportPayload
-): Promise<void> {
+): Promise<ReportFileSaveResult> {
   const { XLSX, wb } = await buildWorkbookFromPayload(payload);
   const fileName = `${sanitizeFileName(payload.fileBaseName)}.xlsx`;
-  XLSX.writeFile(wb, fileName);
+  const xlsxArray = XLSX.write(wb, {
+    type: 'array',
+    bookType: 'xlsx',
+  }) as ArrayBuffer;
+  return saveReportBytes(
+    xlsxArray,
+    fileName,
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
 }
 
 function getLastAutoTableFinalY(doc: JsPdfType): number | undefined {
@@ -142,11 +267,21 @@ function getLastAutoTableFinalY(doc: JsPdfType): number | undefined {
 
 export async function downloadReportAsPdf(
   payload: ReportExportPayload
-): Promise<void> {
-  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+): Promise<ReportFileSaveResult> {
+  const [jspdfMod, autoTableMod] = await Promise.all([
     import('jspdf'),
     import('jspdf-autotable'),
   ]);
+  const jsPDF = jspdfMod.jsPDF || jspdfMod.default;
+  const autoTable = (
+    typeof autoTableMod.default === 'function'
+      ? autoTableMod.default
+      : (autoTableMod as unknown as { autoTable?: AutoTableFn }).autoTable
+  ) as AutoTableFn;
+
+  if (typeof autoTable !== 'function') {
+    throw new Error('Modul tabel PDF tidak dapat dimuat. Silakan muat ulang halaman.');
+  }
 
   const orientation = payload.pdfOrientation || 'landscape';
   const doc = new jsPDF({
@@ -157,7 +292,7 @@ export async function downloadReportAsPdf(
   });
 
   if (payload.buildCustomPdf) {
-    await payload.buildCustomPdf(doc, autoTable as AutoTableFn);
+    await payload.buildCustomPdf(doc, autoTable);
   } else {
     const pageW = doc.internal.pageSize.getWidth();
     const marginX = 12;
@@ -294,7 +429,9 @@ export async function downloadReportAsPdf(
     }
   }
 
-  doc.save(`${sanitizeFileName(payload.fileBaseName)}.pdf`);
+  const fileName = `${sanitizeFileName(payload.fileBaseName)}.pdf`;
+  const pdfBytes = doc.output('arraybuffer');
+  return saveReportBytes(pdfBytes, fileName, 'application/pdf');
 }
 
 async function uploadWorkbookAsGoogleSheetOnce(

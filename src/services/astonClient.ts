@@ -40,11 +40,19 @@ export interface AstonReportCard {
     | 'hk_report'
     | 'fo_fuel'
     | 'fo_car_log'
+    | 'fo_car_checklist'
     | 'fo_offers'
     | 'workorder'
     | 'meal'
     | 'sales'
     | 'tv_status'
+    | 'signage'
+    | 'speedtest_live'
+    | 'signal_live'
+    | 'pms_status'
+    | 'remote_hosts'
+    | 'users_access'
+    | 'menu_link'
     | 'access_summary';
   title: string;
   subtitle: string;

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  BedDouble,
   Camera,
   Check,
   CheckCircle2,
@@ -70,9 +71,10 @@ import {
 import type { SupportedLocale } from '../../types/fleet';
 import { getHkStatusMeta, HkReportPrintView } from './HkReportPrintView';
 import { HkPhotoThumb } from './HkPhotoThumb';
+import { HkRoomInspectionPanel } from './HkRoomInspectionPanel';
 import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 
-export type HkSubTab = 'pa' | 'leader' | 'report' | 'settings';
+export type HkSubTab = 'pa' | 'room' | 'leader' | 'report' | 'settings';
 
 interface HkWorkspaceProps {
   user: AuthUserSession | null;
@@ -107,6 +109,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     const list: Array<{ id: HkSubTab; label: string; badge?: number }> = [];
     if (canPa) {
       list.push({ id: 'pa', label: 'PA · Public Area' });
+      list.push({ id: 'room', label: 'Room Inspection' });
     }
     if (canLeader) {
       list.push({ id: 'leader', label: 'Approval Leader' });
@@ -913,7 +916,11 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
           {availableTabs.map((tab) => {
             const active = activeSubTab === tab.id;
             const badgeCount =
-              tab.id === 'leader' ? pendingLeaderCount : undefined;
+              tab.id === 'leader'
+                ? pendingLeaderCount
+                : tab.id === 'room' && canLeader
+                  ? snapshot?.pendingRoomApprovalsCount ?? 0
+                  : undefined;
             return (
               <button
                 key={tab.id}
@@ -926,6 +933,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 }`}
               >
                 {tab.id === 'pa' && <ClipboardCheck className="w-4 h-4" />}
+                {tab.id === 'room' && <BedDouble className="w-4 h-4" />}
                 {tab.id === 'leader' && <ShieldCheck className="w-4 h-4" />}
                 {tab.id === 'report' && <FileSpreadsheet className="w-4 h-4" />}
                 {tab.id === 'settings' && <Settings className="w-4 h-4" />}
@@ -978,6 +986,27 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
           </div>
         )}
       </section>
+
+      {/* ==================================================================== */}
+      {/* SUB-MENU: ROOM INSPECTION CHECK LIST                                 */}
+      {/* ==================================================================== */}
+      {activeSubTab === 'room' && snapshot && (
+        <HkRoomInspectionPanel
+          user={user}
+          snapshot={snapshot}
+          canPa={canPa}
+          canLeader={canLeader}
+          canSettings={canSettings}
+          currentActorKey={currentActorKey}
+          onSnapshotUpdate={(next) => {
+            setSnapshot(next);
+            syncSheetsStateFromSnapshot(next);
+          }}
+          onPreviewPhoto={(photo) => setPreviewPhoto(photo)}
+          onNotify={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
+      )}
 
       {/* ==================================================================== */}
       {/* SUB-MENU 1: PA CHECKLIST (PAGI / SORE / MALAM + PARTIAL SUBMIT)     */}

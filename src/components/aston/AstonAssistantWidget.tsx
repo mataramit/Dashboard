@@ -1210,7 +1210,7 @@ export const AstonAssistantWidget: React.FC<AstonAssistantWidgetProps> = ({
               : undefined
           }
           className={`fixed z-40 touch-none select-none flex items-center gap-1.5 pl-1.5 pr-1.5 py-1.5 rounded-full bg-[#0E2242]/95 backdrop-blur-md border border-[#D4A853]/80 shadow-2xl shadow-black/50 ${
-            bubblePos ? '' : 'right-3 bottom-20 md:right-6 md:bottom-6'
+            bubblePos ? '' : 'right-3 bottom-4 md:right-6 md:bottom-6'
           } ${isDraggingBubble ? 'cursor-grabbing scale-[1.03]' : 'cursor-grab hover:border-[#E7C675] transition-colors'}`}
         >
           <GripVertical

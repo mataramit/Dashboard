@@ -17,6 +17,56 @@ export interface AstonUserContext {
   permissions: MenuPermissionKey[];
 }
 
+export interface AstonSignageSnapshot {
+  screens: Array<{
+    id: string;
+    slug: string;
+    screenName: string;
+    location: string;
+    isEnabled: boolean;
+    orientation?: string;
+  }>;
+  events: Array<{
+    id: string;
+    title: string;
+    isEnabled: boolean;
+    startDate?: string;
+    endDate?: string;
+    startTime?: string;
+    endTime?: string;
+    screenIds?: string[];
+  }>;
+}
+
+export interface AstonRemoteDirectoryEntry {
+  deskId: string;
+  deviceName: string;
+  osName: string;
+  online: boolean;
+  isHosting: boolean;
+  autoAccept: boolean;
+  lastSeen: number;
+}
+
+export interface AstonUsersSummarySnapshot {
+  users: Array<{
+    id: string;
+    displayName: string;
+    username?: string;
+    department?: string;
+    isActive: boolean;
+    isOwner: boolean;
+    permissions: MenuPermissionKey[];
+  }>;
+  pendingRequests: Array<{
+    id: string;
+    displayName: string;
+    department?: string;
+    status: string;
+    requestedAt?: string;
+  }>;
+}
+
 export interface AstonStores {
   foStore: FoStore;
   modStore: ModStore;
@@ -24,6 +74,9 @@ export interface AstonStores {
   mealStore: MealStore;
   salesStore: SalesStore;
   fleetStore?: FleetStore;
+  signageSnapshot?: AstonSignageSnapshot;
+  remoteDirectory?: AstonRemoteDirectoryEntry[];
+  usersSummary?: AstonUsersSummarySnapshot;
 }
 
 export interface AstonChatMessageInput {
@@ -71,11 +124,19 @@ export interface AstonReportCard {
     | 'hk_report'
     | 'fo_fuel'
     | 'fo_car_log'
+    | 'fo_car_checklist'
     | 'fo_offers'
     | 'workorder'
     | 'meal'
     | 'sales'
     | 'tv_status'
+    | 'signage'
+    | 'speedtest_live'
+    | 'signal_live'
+    | 'pms_status'
+    | 'remote_hosts'
+    | 'users_access'
+    | 'menu_link'
     | 'access_summary';
   title: string;
   subtitle: string;
@@ -256,17 +317,24 @@ export function getUserAccessFlags(user: AstonUserContext) {
     canMealCanteen: has('meal-canteen'),
     canSales: has('sales-call') || has('sales-admin'),
     canSalesAdmin: has('sales-admin'),
+    canSignage: has('signage'),
+    canDashboardTv: has('dashboard-tv'),
     canTv: has('dashboard-tv') || has('signage'),
+    canSpeedtest: has('it-speedtest'),
+    canWifi: has('it-wifi'),
+    canRemote: has('remote'),
+    canUsers: has('users'),
   };
 }
 
 export function buildAccessibleModuleLabels(user: AstonUserContext): string[] {
   const f = getUserAccessFlags(user);
-  const labels: string[] = [];
+  const labels: string[] = ['Dashboard & Status PMS'];
   if (f.canMod) labels.push('MOD Report');
   if (f.canHk) labels.push('HK Public Area');
   if (f.canFoFuel) labels.push('FO BBM / Fuel');
   if (f.canFoCarLog) labels.push('FO Car Log');
+  if (f.canFoChecklist) labels.push('FO Car Checklist');
   if (f.canFoOffers) labels.push('FO Offer Handle');
   if (f.canWorkOrder) labels.push('Work Order');
   if (f.canMealHr) labels.push('Meal HR');
@@ -274,24 +342,35 @@ export function buildAccessibleModuleLabels(user: AstonUserContext): string[] {
   else if (f.canMeal) labels.push('Meal Pribadi');
   if (f.canSalesAdmin) labels.push('Sales Admin');
   else if (f.canSales) labels.push('Sales Call');
-  if (f.canTv) labels.push('TV & Signage');
+  if (f.canSignage) labels.push('Digital Signage');
+  if (f.canDashboardTv) labels.push('Dashboard TV');
+  if (f.canSpeedtest) labels.push('Speed Test');
+  if (f.canWifi) labels.push('Cek Kualitas Sinyal WiFi');
+  if (f.canRemote) labels.push('Remote Desk');
+  if (f.canUsers) labels.push('Manajemen User');
   return labels;
 }
 
 export function buildPersonalizedSuggestions(user: AstonUserContext): string[] {
   const f = getUserAccessFlags(user);
   const out: string[] = [];
+  if (f.canSpeedtest) out.push('Lakukan speed test sekarang');
+  if (f.canWifi) out.push('Cek kualitas signal WiFi');
   if (f.canMod) out.push('Tunjukkan report MOD hari ini');
   if (f.canHk) out.push('Cek laporan HK PA hari ini');
   if (f.canFoFuel) out.push('Isi bahan bakar kendaraan');
   if (f.canFoCarLog) out.push('Catat mobil keluar/masuk');
+  if (f.canFoChecklist) out.push('Lihat Car Checklist terbaru');
   if (f.canWorkOrder) out.push('Buat Work Order baru');
   if (f.canFoOffers) out.push('Lihat Offer Handle yang pending');
   if (f.canMealHr) out.push('Rekap makan karyawan hari ini');
   if (f.canSales) out.push('Lihat laporan Sales Call terbaru');
-  if (f.canTv) out.push('Cek status TV kamar online');
-  if (out.length === 0) out.push('Apa saja akses akun saya?');
-  return out.slice(0, 4);
+  if (f.canDashboardTv) out.push('Cek status TV kamar online');
+  if (f.canSignage) out.push('Cek layar Digital Signage');
+  if (f.canRemote) out.push('Cek perangkat Remote Desk online');
+  if (f.canUsers) out.push('Cek permintaan akses user baru');
+  out.push('Cek status server PMS');
+  return out.slice(0, 6);
 }
 
 type ToolDeclaration = {
@@ -311,6 +390,41 @@ function buildToolsForUser(user: AstonUserContext): ToolDeclaration[] {
       parameters: {
         type: 'object',
         properties: {},
+      },
+    },
+    {
+      type: 'function',
+      name: 'check_pms_status',
+      description:
+        'Cek status dan latensi real-time server Sentec PMS (apse1.pms.sentec.io) langsung dari perangkat pengguna.',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    },
+    {
+      type: 'function',
+      name: 'open_menu_page',
+      description:
+        'Tampilkan kartu pintasan navigasi untuk langsung membuka halaman menu atau submenu tertentu sesuai izin pengguna (dashboard, fo, workorder, meal, mod, hk, sales, it).',
+      parameters: {
+        type: 'object',
+        properties: {
+          tab: {
+            type: 'string',
+            description: 'Tab utama: dashboard, fo, workorder, meal, mod, hk, sales, atau it.',
+          },
+          subTab: {
+            type: 'string',
+            description:
+              'Sub-menu opsional (fo: fuel/car-log/car-checklist/offer-handle/reports/history/settings; mod: checklist/report/history/settings; hk: pa/leader/report/settings; it: signage/dashboard-tv/it-speedtest/it-wifi/remote/users).',
+          },
+          label: {
+            type: 'string',
+            description: 'Label tombol singkat (misal Buka Menu Pengaturan FO).',
+          },
+        },
+        required: ['tab'],
       },
     },
   ];
@@ -489,6 +603,21 @@ function buildToolsForUser(user: AstonUserContext): ToolDeclaration[] {
     );
   }
 
+  if (f.canFoChecklist) {
+    tools.push({
+      type: 'function',
+      name: 'get_fo_car_checklist_report',
+      description: 'Ambil laporan hasil pemeriksaan harian kendaraan (FO Car Checklist).',
+      parameters: {
+        type: 'object',
+        properties: {
+          date: { type: 'string', description: 'Filter tanggal opsional (YYYY-MM-DD).' },
+          plateOrName: { type: 'string', description: 'Filter plat/nama kendaraan (opsional).' },
+        },
+      },
+    });
+  }
+
   if (f.canWorkOrder) {
     tools.push(
       {
@@ -556,14 +685,86 @@ function buildToolsForUser(user: AstonUserContext): ToolDeclaration[] {
     });
   }
 
-  if (f.canTv && !tools.some((t) => t.name === 'get_tv_status_report')) {
+  if (f.canDashboardTv && !tools.some((t) => t.name === 'get_tv_status_report')) {
     tools.push({
       type: 'function',
       name: 'get_tv_status_report',
-      description: 'Cek ringkasan status TV kamar / Android TV dan Signage.',
+      description: 'Cek ringkasan status TV kamar / Android TV.',
       parameters: {
         type: 'object',
         properties: {},
+      },
+    });
+  }
+
+  if (f.canSignage) {
+    tools.push({
+      type: 'function',
+      name: 'get_signage_report',
+      description: 'Cek daftar layar Digital Signage TV lobi/area umum dan jadwal konten event aktif.',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    });
+  }
+
+  if (f.canSpeedtest) {
+    tools.push({
+      type: 'function',
+      name: 'run_speedtest',
+      description:
+        'Jalankan uji kecepatan internet (Speed Test: Ping, Jitter, Download Mbps, Upload Mbps) secara langsung di dalam kartu chat perangkat pengguna.',
+      parameters: {
+        type: 'object',
+        properties: {
+          serverPreference: {
+            type: 'string',
+            description: 'Preferensi server opsional: auto, sg-mlab, dps-mlab, jkt-mlab, cf-edge, atau app-edge.',
+          },
+        },
+      },
+    });
+  }
+
+  if (f.canWifi) {
+    tools.push({
+      type: 'function',
+      name: 'check_signal_quality',
+      description:
+        'Ukur kualitas sinyal WiFi / jaringan secara langsung (dBm, SSID, channel, band 2.4/5GHz, link speed di Android APK; atau latency/jitter/packet loss/estimasi dBm di browser).',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    });
+  }
+
+  if (f.canRemote) {
+    tools.push({
+      type: 'function',
+      name: 'get_remote_hosts_status',
+      description: 'Cek daftar komputer / perangkat Remote Desk beserta status online dan hosting.',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    });
+  }
+
+  if (f.canUsers) {
+    tools.push({
+      type: 'function',
+      name: 'get_users_access_report',
+      description: 'Cek daftar akun pengguna aktif dan permintaan akses baru yang menunggu persetujuan Admin.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filter: {
+            type: 'string',
+            description: 'Filter opsional: all, pending, atau active.',
+          },
+        },
       },
     });
   }
@@ -613,10 +814,12 @@ function buildSystemInstruction(user: AstonUserContext, stores: AstonStores, has
     `1. Jawab selalu dalam Bahasa Indonesia yang ramah, ringkas, jelas, dan profesional sebagai "Aston".`,
     `2. JANGAN PERNAH membocorkan, menebak, atau mengarang data dari modul yang TIDAK ada dalam daftar izin pengguna di atas. Jika pengguna meminta laporan atau input di luar akses akunnya, tolak dengan sopan dan sebutkan izin apa yang diperlukan (atau sarankan menghubungi Admin).`,
     `3. Untuk pertanyaan tanggal alami seperti "30 desember", "kemarin", "hari ini", "minggu lalu", konversikan selalu ke format YYYY-MM-DD menggunakan tahun aktif ${now.year} (kecuali user menyebut tahun lain).`,
-    `4. Saat user meminta laporan (contoh: "tunjukkan report MOD tanggal 30 desember"), SELALU panggil tool laporan yang sesuai agar kartu laporan visual interaktif langsung muncul di layar chat user.`,
-    `5. Saat user ingin INPUT data (seperti isi bahan bakar BBM, catat mobil keluar/masuk, buat offer handle, atau buat work order), SELALU panggil tool prepare_* yang sesuai untuk memunculkan kartu konfirmasi interaktif sebelum menyimpan ke database.`,
-    `6. Jangan pernah mengarang angka laporan, nama petugas, atau status — selalu gunakan hasil dari tool.`,
-    `7. Gunakan format bullet singkat bila perlu, tanpa heading berlebihan karena UI sudah menampilkan kartu laporan yang rapi.`,
+    `4. Saat user meminta laporan (contoh: "tunjukkan report MOD tanggal 30 desember", "lihat car checklist", "cek signage", "cek user baru", "cek remote desk"), SELALU panggil tool laporan yang sesuai agar kartu visual interaktif langsung muncul di layar chat user.`,
+    `5. Saat user meminta melakukan **speed test** / tes kecepatan internet, panggil tool run_speedtest agar kartu Speed Test langsung berjalan di dalam chat. Saat user meminta cek **kualitas signal / sinyal WiFi / analisis jaringan**, panggil tool check_signal_quality. Saat user meminta cek **status PMS**, panggil check_pms_status.`,
+    `6. Saat user meminta membuka menu atau halaman tertentu (contoh: "buka menu settings FO", "buka halaman HK leader", "buka menu users"), panggil open_menu_page dengan tab dan subTab yang sesuai izin akunnya.`,
+    `7. Saat user ingin INPUT data (seperti isi bahan bakar BBM, catat mobil keluar/masuk, buat offer handle, atau buat work order), SELALU panggil tool prepare_* yang sesuai untuk memunculkan kartu konfirmasi interaktif sebelum menyimpan ke database.`,
+    `8. Jangan pernah mengarang angka laporan, hasil speed test, kekuatan sinyal, nama petugas, atau status — selalu gunakan tool.`,
+    `9. Gunakan format bullet singkat bila perlu, tanpa heading berlebihan karena UI sudah menampilkan kartu interaktif yang rapi.`,
   ];
 
   if (hasPhoto) {
@@ -684,6 +887,75 @@ function executeAstonTool(
     };
     return {
       modelOutput: { name: user.name, department: user.department, isOwner: user.isOwner, modules: labels },
+      card,
+    };
+  }
+
+  if (callName === 'check_pms_status') {
+    const card: AstonReportCard = {
+      id: makeAstonId('card'),
+      kind: 'pms_status',
+      title: 'Status Server Sentec PMS',
+      subtitle: 'Pengukuran langsung ke apse1.pms.sentec.io',
+      kpis: [],
+      rows: [],
+      navTarget: { tab: 'dashboard', label: 'Buka Dashboard' },
+    };
+    return {
+      modelOutput: {
+        liveCardStarted: true,
+        host: 'apse1.pms.sentec.io',
+        note: 'Kartu pengecekan latensi Sentec PMS langsung ditampilkan dan berjalan otomatis di perangkat pengguna.',
+      },
+      card,
+    };
+  }
+
+  if (callName === 'open_menu_page') {
+    const rawTab = String(args.tab || 'dashboard').trim().toLowerCase() as AstonNavTargetTab;
+    const rawSub = typeof args.subTab === 'string' && args.subTab.trim() ? args.subTab.trim().toLowerCase() : undefined;
+    const allowedByPerm: Record<AstonNavTargetTab, boolean> = {
+      dashboard: true,
+      fo: flags.canFoFuel || flags.canFoCarLog || flags.canFoChecklist || flags.canFoOffers || flags.canFoSettings,
+      workorder: flags.canWorkOrder,
+      meal: flags.canMeal,
+      mod: flags.canMod,
+      hk: flags.canHk,
+      sales: flags.canSales,
+      it: flags.canSignage || flags.canDashboardTv || flags.canSpeedtest || flags.canWifi || flags.canRemote || flags.canUsers,
+    };
+    if (!allowedByPerm[rawTab]) {
+      return {
+        modelOutput: { error: `Akses ditolak: akun tidak memiliki izin membuka menu "${rawTab}".` },
+      };
+    }
+    const labelMap: Record<AstonNavTargetTab, string> = {
+      dashboard: 'Buka Dashboard',
+      fo: 'Buka Menu FO',
+      workorder: 'Buka Work Order',
+      meal: 'Buka Menu Meal',
+      mod: 'Buka Menu MOD',
+      hk: 'Buka Menu HK',
+      sales: 'Buka Menu Sales',
+      it: 'Buka Menu IT',
+    };
+    const label =
+      typeof args.label === 'string' && args.label.trim()
+        ? args.label.trim().slice(0, 48)
+        : rawSub
+          ? `${labelMap[rawTab]} (${rawSub})`
+          : labelMap[rawTab];
+    const card: AstonReportCard = {
+      id: makeAstonId('card'),
+      kind: 'menu_link',
+      title: label,
+      subtitle: `Pintasan langsung ke ${rawTab.toUpperCase()}${rawSub ? ` · ${rawSub}` : ''}`,
+      kpis: [],
+      rows: [],
+      navTarget: { tab: rawTab, subTab: rawSub, label },
+    };
+    return {
+      modelOutput: { ok: true, tab: rawTab, subTab: rawSub || null, label },
       card,
     };
   }
@@ -1360,6 +1632,52 @@ function executeAstonTool(
     return { modelOutput: { prepared: true, missingFields }, pendingAction };
   }
 
+  if (callName === 'get_fo_car_checklist_report') {
+    if (!flags.canFoChecklist) {
+      return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin FO Car Checklist.' } };
+    }
+    const snap = stores.foStore.getSnapshot();
+    const dateFilter = typeof args.date === 'string' && ISO_DATE_RE.test(args.date) ? args.date : '';
+    const plateQuery = typeof args.plateOrName === 'string' ? args.plateOrName.trim() : '';
+    const plateNorm = normalizePlate(plateQuery);
+    const filtered = (snap.carChecklists || []).filter((c) => {
+      if (dateFilter && c.checkDate !== dateFilter) return false;
+      if (plateNorm) {
+        const mp = normalizePlate(c.plateNumber || '').includes(plateNorm);
+        const mn = (c.carType || '').toLowerCase().includes(plateQuery.toLowerCase());
+        if (!mp && !mn) return false;
+      }
+      return true;
+    });
+
+    const card: AstonReportCard = {
+      id: makeAstonId('card'),
+      kind: 'fo_car_checklist',
+      title: 'Laporan Car Checklist Kendaraan',
+      subtitle: dateFilter ? formatDateIdShort(dateFilter) : `${filtered.length} pemeriksaan terbaru`,
+      kpis: [
+        { label: 'Total Cek', value: String(filtered.length), tone: 'sky' },
+      ],
+      rows: filtered.slice(0, 8).map((c) => {
+        const values = Object.values(c.items || {});
+        const badCount = values.filter((v) => v === 'Poor' || v === 'Add').length;
+        return {
+          primary: `${c.carType || 'Kendaraan'} (${c.plateNumber || '-'})`,
+          secondary: `${formatDateIdShort(c.checkDate)} · Shift ${c.timeCheck} · KM ${c.actualKm.toLocaleString('id-ID')} · Fuel ${c.fuelMeter} · ${c.inspectorName}`,
+          badge: badCount > 0 ? `${badCount} Catatan` : 'Lengkap',
+          badgeTone: badCount > 0 ? 'amber' : 'emerald',
+        };
+      }),
+      emptyMessage: 'Belum ada data Car Checklist sesuai filter.',
+      navTarget: { tab: 'fo', subTab: 'car-checklist', label: 'Buka Car Checklist' },
+    };
+
+    return {
+      modelOutput: { count: filtered.length, recent: filtered.slice(0, 6).map((c) => ({ plate: c.plateNumber, date: c.checkDate, km: c.actualKm, fuel: c.fuelMeter, inspector: c.inspectorName })) },
+      card,
+    };
+  }
+
   if (callName === 'get_workorders_report') {
     if (!flags.canWorkOrder) {
       return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin Work Order.' } };
@@ -1546,8 +1864,8 @@ function executeAstonTool(
   }
 
   if (callName === 'get_tv_status_report') {
-    if (!flags.canTv || !stores.fleetStore) {
-      return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin TV/Signage.' } };
+    if (!flags.canDashboardTv || !stores.fleetStore) {
+      return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin Dashboard TV.' } };
     }
     const snap = stores.fleetStore.getSnapshot();
     const online = snap.devices.filter((d) => d.status === 'online').length;
@@ -1571,6 +1889,179 @@ function executeAstonTool(
       navTarget: { tab: 'it', subTab: 'dashboard-tv', label: 'Buka Dashboard TV' },
     };
     return { modelOutput: { total: snap.devices.length, online, offline }, card };
+  }
+
+  if (callName === 'get_signage_report') {
+    if (!flags.canSignage || !stores.signageSnapshot) {
+      return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin Digital Signage.' } };
+    }
+    const { screens, events } = stores.signageSnapshot;
+    const activeScreens = screens.filter((s) => s.isEnabled).length;
+    const activeEvents = events.filter((e) => e.isEnabled).length;
+    const card: AstonReportCard = {
+      id: makeAstonId('card'),
+      kind: 'signage',
+      title: 'Laporan Digital Signage TV',
+      subtitle: `${screens.length} layar · ${events.length} jadwal event`,
+      kpis: [
+        { label: 'Layar Aktif', value: `${activeScreens}/${screens.length}`, tone: 'emerald' },
+        { label: 'Event Aktif', value: `${activeEvents}/${events.length}`, tone: 'sky' },
+      ],
+      rows: [
+        ...screens.slice(0, 5).map((s) => ({
+          primary: s.screenName,
+          secondary: `${s.location} · /tv/${s.slug}`,
+          badge: s.isEnabled ? 'Aktif' : 'Off',
+          badgeTone: s.isEnabled ? ('emerald' as const) : ('default' as const),
+        })),
+        ...events.slice(0, 4).map((e) => ({
+          primary: `Event: ${e.title}`,
+          secondary: `${e.startDate || '-'} s/d ${e.endDate || '-'}${e.startTime ? ` (${e.startTime}–${e.endTime || '-'})` : ''}`,
+          badge: e.isEnabled ? 'Tayang' : 'Pause',
+          badgeTone: e.isEnabled ? ('sky' as const) : ('amber' as const),
+        })),
+      ],
+      emptyMessage: 'Belum ada layar atau event signage terdaftar.',
+      navTarget: { tab: 'it', subTab: 'signage', label: 'Buka Signage' },
+    };
+    return {
+      modelOutput: {
+        totalScreens: screens.length,
+        activeScreens,
+        totalEvents: events.length,
+        activeEvents,
+      },
+      card,
+    };
+  }
+
+  if (callName === 'run_speedtest') {
+    if (!flags.canSpeedtest) {
+      return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin Speed Test.' } };
+    }
+    const pref = typeof args.serverPreference === 'string' ? args.serverPreference.trim() : 'auto';
+    const card: AstonReportCard = {
+      id: makeAstonId('card'),
+      kind: 'speedtest_live',
+      title: 'Speed Test Internet Langsung',
+      subtitle: pref && pref !== 'auto' ? `Preferensi server: ${pref}` : 'Otomatis memilih server terdekat',
+      kpis: [],
+      rows: [],
+      footerNote: pref,
+      navTarget: { tab: 'it', subTab: 'it-speedtest', label: 'Buka Speedtest' },
+    };
+    return {
+      modelOutput: {
+        liveCardStarted: true,
+        serverPreference: pref,
+        note: 'Kartu Speed Test interaktif sedang dijalankan langsung pada perangkat pengguna untuk mengukur Ping, Jitter, Download, dan Upload secara real-time.',
+      },
+      card,
+    };
+  }
+
+  if (callName === 'check_signal_quality') {
+    if (!flags.canWifi) {
+      return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin WiFi / Cek Sinyal.' } };
+    }
+    const card: AstonReportCard = {
+      id: makeAstonId('card'),
+      kind: 'signal_live',
+      title: 'Cek Kualitas Sinyal WiFi',
+      subtitle: 'Pengukuran langsung dari perangkat pengguna',
+      kpis: [],
+      rows: [],
+      navTarget: { tab: 'it', subTab: 'it-wifi', label: 'Buka WiFi Signal' },
+    };
+    return {
+      modelOutput: {
+        liveCardStarted: true,
+        note: 'Kartu analisis sinyal WiFi interaktif ditampilkan dan langsung mengukur kualitas sinyal dari perangkat pengguna (hardware RSSI di Android APK atau estimasi latency/jitter/packet loss di browser).',
+      },
+      card,
+    };
+  }
+
+  if (callName === 'get_remote_hosts_status') {
+    if (!flags.canRemote) {
+      return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin Remote Desk.' } };
+    }
+    const list = stores.remoteDirectory ?? [];
+    const online = list.filter((d) => d.online).length;
+    const hosting = list.filter((d) => d.isHosting).length;
+    const card: AstonReportCard = {
+      id: makeAstonId('card'),
+      kind: 'remote_hosts',
+      title: 'Status Perangkat Remote Desk',
+      subtitle: `${list.length} host terdaftar di direktori`,
+      kpis: [
+        { label: 'Online', value: String(online), tone: 'emerald' },
+        { label: 'Hosting', value: String(hosting), tone: 'sky' },
+      ],
+      rows: list.slice(0, 8).map((d) => ({
+        primary: d.deviceName || d.deskId,
+        secondary: `ID ${d.deskId} · ${d.osName || 'OS'}${d.autoAccept ? ' · Auto-Accept' : ''}`,
+        badge: d.isHosting ? 'Hosting' : d.online ? 'Online' : 'Offline',
+        badgeTone: d.isHosting ? 'sky' : d.online ? 'emerald' : 'default',
+      })),
+      emptyMessage: 'Belum ada perangkat Remote Desk yang online atau terdaftar.',
+      navTarget: { tab: 'it', subTab: 'remote', label: 'Buka Remote Desk' },
+    };
+    return { modelOutput: { total: list.length, online, hosting }, card };
+  }
+
+  if (callName === 'get_users_access_report') {
+    if (!flags.canUsers || !stores.usersSummary) {
+      return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin Manajemen User.' } };
+    }
+    const filter = typeof args.filter === 'string' ? args.filter.toLowerCase() : 'all';
+    const { users, pendingRequests } = stores.usersSummary;
+    const activeUsers = users.filter((u) => u.isActive).length;
+    const pendingList = pendingRequests.filter((r) => r.status === 'pending');
+
+    const rows: AstonReportRow[] = [];
+    if (filter === 'pending' || filter === 'all') {
+      for (const req of pendingList.slice(0, 6)) {
+        rows.push({
+          primary: `Permintaan: ${req.displayName}`,
+          secondary: `Dept: ${req.department || '-'}`,
+          badge: 'Pending',
+          badgeTone: 'amber',
+        });
+      }
+    }
+    if (filter !== 'pending') {
+      for (const u of users.slice(0, 8)) {
+        rows.push({
+          primary: u.displayName || u.username || u.id,
+          secondary: `${u.department || '-'} · ${u.isOwner ? 'Owner' : `${u.permissions.length} izin`}`,
+          badge: u.isActive ? 'Aktif' : 'Nonaktif',
+          badgeTone: u.isActive ? 'emerald' : 'rose',
+        });
+      }
+    }
+
+    const card: AstonReportCard = {
+      id: makeAstonId('card'),
+      kind: 'users_access',
+      title: 'Manajemen Akun & Akses User',
+      subtitle: `${users.length} akun · ${pendingList.length} permintaan baru`,
+      kpis: [
+        { label: 'User Aktif', value: `${activeUsers}/${users.length}`, tone: 'emerald' },
+        { label: 'Pending Akses', value: String(pendingList.length), tone: pendingList.length > 0 ? 'amber' : 'default' },
+      ],
+      rows: rows.slice(0, 10),
+      emptyMessage: 'Tidak ada data user sesuai filter.',
+      navTarget: { tab: 'it', subTab: 'users', label: 'Buka Manajemen User' },
+    };
+    return {
+      modelOutput: {
+        totalUsers: users.length,
+        activeUsers,
+        pendingAccessRequests: pendingList.length,
+      },
+      card,
+    };
   }
 
   return { modelOutput: { error: `Tool tidak dikenali: ${callName}` } };

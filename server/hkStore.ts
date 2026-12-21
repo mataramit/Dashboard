@@ -13,6 +13,13 @@ import {
   type HkPaQuestionType,
   type HkShiftKey,
 } from '../src/data/hkPaTemplate.ts';
+import {
+  cloneDefaultHkRoomSections,
+  type HkRoomInspectionSubmission,
+  type HkRoomItemAnswer,
+  type HkRoomQuestionTemplate,
+  type HkRoomSectionTemplate,
+} from '../src/data/hkRoomTemplate.ts';
 import { encodeBytesToBase64 } from './salesStore.ts';
 import {
   callGoogleAppsScript,
@@ -46,6 +53,11 @@ export type HkHistoryCategory =
   | 'pa_reopen'
   | 'pa_delete'
   | 'pa_settings'
+  | 'room_submit'
+  | 'room_approve'
+  | 'room_reopen'
+  | 'room_delete'
+  | 'room_settings'
   | 'sheets_sync';
 
 export interface HkPaAnswerEntry {
@@ -137,6 +149,8 @@ export interface HkDatabaseState {
   areas: HkPaAreaTemplate[];
   submissions: HkPaAreaSubmission[];
   approvals: HkPaShiftApproval[];
+  roomSections?: HkRoomSectionTemplate[];
+  roomInspections?: HkRoomInspectionSubmission[];
   history: HkHistoryEntry[];
   sheetsSync?: SheetsSyncStoredConfig;
 }
@@ -165,6 +179,9 @@ export interface HkSnapshot {
   recentPendingShifts: HkShiftSummary[];
   reportSubmissions: HkPaAreaSubmission[];
   reportApprovals: HkPaShiftApproval[];
+  roomSections: HkRoomSectionTemplate[];
+  roomInspections: HkRoomInspectionSubmission[];
+  pendingRoomApprovalsCount: number;
   history: HkHistoryEntry[];
   sheetsSync: SheetsSyncPublicConfig | null;
 }
@@ -180,6 +197,7 @@ const HK_DB_FILE = path.join(DATA_DIR, 'hk-db.json');
 const HK_PHOTOS_DIR = path.join(DATA_DIR, 'hk-photos');
 const MAX_SUBMISSIONS = 5000;
 const MAX_APPROVALS = 1000;
+const MAX_ROOM_INSPECTIONS = 3000;
 const MAX_HISTORY_ENTRIES = 1500;
 const MAX_PHOTO_BYTES = 950 * 1024; // ~950 KB max per evidence photo
 
@@ -363,6 +381,92 @@ function normalizeAreas(raw: unknown): HkPaAreaTemplate[] {
   return normalized.map((a, idx) => ({ ...a, no: idx + 1 }));
 }
 
+function normalizeRoomSections(raw: unknown): HkRoomSectionTemplate[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return cloneDefaultHkRoomSections();
+  }
+  const seenSectionIds = new Set<string>();
+  const normalized: HkRoomSectionTemplate[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = sanitizeShortText(rec.id, 80) || randomId('room-sec');
+    if (seenSectionIds.has(id)) continue;
+    seenSectionIds.add(id);
+
+    const title = sanitizeShortText(rec.title, 120);
+    if (!title) continue;
+
+    const rawQuestions = Array.isArray(rec.questions) ? rec.questions : [];
+    const seenQIds = new Set<string>();
+    const questions: HkRoomQuestionTemplate[] = [];
+    for (const rq of rawQuestions) {
+      if (!rq || typeof rq !== 'object') continue;
+      const qRec = rq as Record<string, unknown>;
+      const qId = sanitizeShortText(qRec.id, 80) || randomId(`${id}-q`);
+      if (seenQIds.has(qId)) continue;
+      seenQIds.add(qId);
+      const label = sanitizeShortText(qRec.label, 240);
+      if (!label) continue;
+      questions.push({ id: qId, label });
+    }
+
+    normalized.push({
+      id,
+      no:
+        typeof rec.no === 'number' && Number.isFinite(rec.no) && rec.no > 0
+          ? Math.round(rec.no)
+          : normalized.length + 1,
+      title,
+      questions,
+    });
+  }
+  if (normalized.length === 0) {
+    return cloneDefaultHkRoomSections();
+  }
+  return normalized.map((sec, idx) => ({ ...sec, no: idx + 1 }));
+}
+
+function normalizeRoomInspections(raw: unknown): HkRoomInspectionSubmission[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HkRoomInspectionSubmission[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Partial<HkRoomInspectionSubmission>;
+    if (
+      typeof r.id !== 'string' ||
+      !r.id.trim() ||
+      typeof r.reportDate !== 'string' ||
+      typeof r.roomNumber !== 'string'
+    ) {
+      continue;
+    }
+    const answers =
+      r.answers && typeof r.answers === 'object' ? r.answers : {};
+    const orderedItems = Array.isArray(r.orderedItems)
+      ? r.orderedItems
+      : Object.values(answers);
+    let yesCount = 0;
+    let noCount = 0;
+    for (const a of orderedItems) {
+      if (a?.status === 'yes') yesCount += 1;
+      else if (a?.status === 'no') noCount += 1;
+    }
+    out.push({
+      ...(r as HkRoomInspectionSubmission),
+      status: r.status === 'approved' ? 'approved' : 'pending_approval',
+      answers,
+      orderedItems,
+      yesCount: typeof r.yesCount === 'number' ? r.yesCount : yesCount,
+      noCount: typeof r.noCount === 'number' ? r.noCount : noCount,
+    });
+  }
+  return out
+    .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''))
+    .slice(0, MAX_ROOM_INSPECTIONS);
+}
+
 export class HkStore {
   private skipDisk: boolean;
   private onChange?: (state: HkDatabaseState) => void;
@@ -380,6 +484,8 @@ export class HkStore {
         areas: cloneDefaultHkPaAreas(),
         submissions: [],
         approvals: [],
+        roomSections: cloneDefaultHkRoomSections(),
+        roomInspections: [],
         history: [],
         sheetsSync: defaultHkSheetsConfig(),
       };
@@ -392,6 +498,8 @@ export class HkStore {
         areas: cloneDefaultHkPaAreas(),
         submissions: [],
         approvals: [],
+        roomSections: cloneDefaultHkRoomSections(),
+        roomInspections: [],
         history: [],
         sheetsSync: defaultHkSheetsConfig(),
       };
@@ -423,6 +531,8 @@ export class HkStore {
             )
         )
       : [];
+    const roomSections = normalizeRoomSections(obj.roomSections);
+    const roomInspections = normalizeRoomInspections(obj.roomInspections);
     const history = Array.isArray(obj.history)
       ? obj.history.filter(
           (h): h is HkHistoryEntry =>
@@ -433,6 +543,8 @@ export class HkStore {
       areas,
       submissions: submissions.slice(0, MAX_SUBMISSIONS),
       approvals: approvals.slice(0, MAX_APPROVALS),
+      roomSections,
+      roomInspections,
       history: history.slice(0, MAX_HISTORY_ENTRIES),
       sheetsSync: (() => {
         const cleaned = sanitizeStoredSheetsSync(obj.sheetsSync);
@@ -461,6 +573,8 @@ export class HkStore {
       areas: cloneDefaultHkPaAreas(),
       submissions: [],
       approvals: [],
+      roomSections: cloneDefaultHkRoomSections(),
+      roomInspections: [],
       history: [],
       sheetsSync: defaultHkSheetsConfig(),
     };
@@ -491,6 +605,23 @@ export class HkStore {
     }
     if (this.state.approvals.length > MAX_APPROVALS) {
       this.state.approvals = this.state.approvals.slice(0, MAX_APPROVALS);
+    }
+    if (
+      Array.isArray(this.state.roomInspections) &&
+      this.state.roomInspections.length > MAX_ROOM_INSPECTIONS
+    ) {
+      const removedRooms = this.state.roomInspections.splice(
+        MAX_ROOM_INSPECTIONS
+      );
+      for (const rm of removedRooms) {
+        if (
+          !this.skipDisk &&
+          rm.photoId &&
+          !this.isPhotoReferencedElsewhere(rm.photoId, rm.id)
+        ) {
+          this.deleteDiskPhoto(rm.photoId);
+        }
+      }
     }
     if (this.state.history.length > MAX_HISTORY_ENTRIES) {
       this.state.history = this.state.history.slice(0, MAX_HISTORY_ENTRIES);
@@ -563,6 +694,10 @@ export class HkStore {
       for (const ans of Object.values(sub.answers || {})) {
         if (ans?.photoId === photoId) return true;
       }
+    }
+    for (const rm of this.state.roomInspections || []) {
+      if (excludeSubmissionId && rm.id === excludeSubmissionId) continue;
+      if (rm?.photoId === photoId) return true;
     }
     return false;
   }
@@ -764,6 +899,23 @@ export class HkStore {
           })
         : this.state.approvals.slice(0, 400);
 
+    const roomSections = this.ensureRoomSections().map((sec) => ({
+      ...sec,
+      questions: sec.questions.map((q) => ({ ...q })),
+    }));
+    const allRooms = this.ensureRoomInspections();
+    const roomInspections =
+      rangeStart || rangeEnd
+        ? allRooms.filter((r) => {
+            if (rangeStart && r.reportDate < rangeStart) return false;
+            if (rangeEnd && r.reportDate > rangeEnd) return false;
+            return true;
+          })
+        : allRooms.slice(0, 600);
+    const pendingRoomApprovalsCount = allRooms.filter(
+      (r) => r.status === 'pending_approval'
+    ).length;
+
     return {
       todayDate,
       selectedDate,
@@ -778,6 +930,9 @@ export class HkStore {
       recentPendingShifts: recentPendingShifts.slice(0, 30),
       reportSubmissions,
       reportApprovals,
+      roomSections,
+      roomInspections,
+      pendingRoomApprovalsCount,
       history: this.state.history.slice(0, 200),
       sheetsSync: canManageSettings
         ? toPublicSheetsSync(this.state.sheetsSync)
@@ -1502,6 +1657,540 @@ export class HkStore {
   }
 
   // ==========================================================================
+  // Room Inspection (Checklist, Approval, Delete & Settings CRUD)
+  // ==========================================================================
+
+  private ensureRoomSections(): HkRoomSectionTemplate[] {
+    if (
+      !Array.isArray(this.state.roomSections) ||
+      this.state.roomSections.length === 0
+    ) {
+      this.state.roomSections = cloneDefaultHkRoomSections();
+    }
+    return this.state.roomSections;
+  }
+
+  private ensureRoomInspections(): HkRoomInspectionSubmission[] {
+    if (!Array.isArray(this.state.roomInspections)) {
+      this.state.roomInspections = [];
+    }
+    return this.state.roomInspections;
+  }
+
+  submitRoomInspection(
+    payload: {
+      roomNumber?: unknown;
+      answers?: Record<
+        string,
+        {
+          status?: unknown;
+          remark?: unknown;
+        }
+      >;
+      photoDataUrl?: unknown;
+      photoFileName?: unknown;
+    },
+    actor: HkActorInfo
+  ): {
+    inspection: HkRoomInspectionSubmission;
+    photosToSave: HkPendingPhotoUpload[];
+  } {
+    const sections = this.ensureRoomSections();
+    const activeSections = sections.filter((s) => s.questions.length > 0);
+    if (activeSections.length === 0) {
+      throw new Error('Template pertanyaan Room Inspection masih kosong.');
+    }
+
+    const roomNumber = sanitizeShortText(payload.roomNumber, 30);
+    if (!roomNumber) {
+      throw new Error('Nomor kamar wajib diisi.');
+    }
+
+    const rawAnswers =
+      payload.answers && typeof payload.answers === 'object'
+        ? payload.answers
+        : {};
+    const answers: Record<string, HkRoomItemAnswer> = {};
+    const orderedItems: HkRoomItemAnswer[] = [];
+    let yesCount = 0;
+    let noCount = 0;
+
+    for (const sec of activeSections) {
+      for (const q of sec.questions) {
+        const inc = rawAnswers[q.id];
+        const statusRaw = inc?.status;
+        if (statusRaw !== 'yes' && statusRaw !== 'no') {
+          throw new Error(
+            `Item "${q.label}" (${sec.title}) wajib dipilih Centang (✓) atau No (-).`
+          );
+        }
+        const remark = sanitizeShortText(inc?.remark, 400);
+        if (statusRaw === 'no' && !remark) {
+          throw new Error(
+            `Remark wajib diisi untuk item "${q.label}" (${sec.title}) karena status No / tidak centang.`
+          );
+        }
+        if (statusRaw === 'yes') yesCount += 1;
+        else noCount += 1;
+        const entry: HkRoomItemAnswer = {
+          questionId: q.id,
+          sectionId: sec.id,
+          sectionNoSnapshot: sec.no,
+          sectionTitleSnapshot: sec.title,
+          questionLabelSnapshot: q.label,
+          status: statusRaw,
+          ...(remark ? { remark } : {}),
+        };
+        answers[q.id] = entry;
+        orderedItems.push(entry);
+      }
+    }
+
+    const photosToSave: HkPendingPhotoUpload[] = [];
+    let photoId = '';
+    const photoFileName = sanitizeShortText(payload.photoFileName, 140);
+    const photoDataUrl =
+      typeof payload.photoDataUrl === 'string'
+        ? payload.photoDataUrl.trim()
+        : '';
+    if (photoDataUrl) {
+      const decoded = decodeBase64HkPhotoDataUrl(photoDataUrl);
+      photoId = randomId('hkriimg');
+      photosToSave.push({
+        photoId,
+        bytes: decoded.bytes,
+        base64: decoded.base64,
+        mimeType: decoded.mimeType,
+      });
+    }
+
+    if (!this.skipDisk && photosToSave.length > 0) {
+      fs.mkdirSync(HK_PHOTOS_DIR, { recursive: true });
+      for (const p of photosToSave) {
+        const dest = this.resolveDiskPhotoPath(p.photoId);
+        if (dest) fs.writeFileSync(dest, p.bytes);
+      }
+    }
+
+    const now = getHkWitaDateAndTime();
+    const id = randomId('hkri');
+    const inspection: HkRoomInspectionSubmission = {
+      id,
+      reportDate: now.hkDate,
+      roomNumber,
+      checkedByKey: actor.userKey,
+      checkedByName: actor.displayName,
+      checkedByDepartment: actor.department || 'Housekeeping',
+      submittedAt: now.iso,
+      submittedTimeWita: now.hkTimeShort,
+      submittedAtLabelWita: now.hkLabel,
+      status: 'pending_approval',
+      answers,
+      orderedItems,
+      yesCount,
+      noCount,
+      ...(photoId ? { photoId } : {}),
+      ...(photoId && photoFileName ? { photoFileName } : {}),
+    };
+
+    const list = this.ensureRoomInspections();
+    list.unshift(inspection);
+
+    this.pushHistory({
+      category: 'room_submit',
+      action: `Submit Room Inspection · Kamar ${roomNumber}`,
+      summary: `${actor.displayName} mengisi Room Inspection kamar ${roomNumber} (✓ ${yesCount} · No ${noCount}${photoId ? ' · +Foto' : ''} · ${now.hkTimeShort})`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: id,
+    });
+
+    this.commit();
+    return { inspection, photosToSave };
+  }
+
+  approveRoomInspection(
+    inspectionId: string,
+    actor: HkActorInfo,
+    leaderNote?: string
+  ): HkRoomInspectionSubmission {
+    const list = this.ensureRoomInspections();
+    const target = list.find((r) => r.id === inspectionId);
+    if (!target) {
+      throw new Error('Data Room Inspection tidak ditemukan.');
+    }
+    if (target.status === 'approved') {
+      throw new Error(
+        `Room Inspection kamar ${target.roomNumber} sudah di-Approve oleh ${target.approvedByName || 'HK Leader'}.`
+      );
+    }
+    const now = getHkWitaDateAndTime();
+    const cleanNote = sanitizeShortText(leaderNote, 400);
+    target.status = 'approved';
+    target.approvedAt = now.iso;
+    target.approvedDate = now.hkDate;
+    target.approvedTimeWita = now.hkTimeShort;
+    target.approvedAtLabelWita = now.hkLabel;
+    target.approvedByKey = actor.userKey;
+    target.approvedByName = actor.displayName;
+    target.approvedByDepartment = actor.department || 'Housekeeping';
+    if (cleanNote) {
+      target.leaderNote = cleanNote;
+    } else {
+      delete target.leaderNote;
+    }
+
+    this.pushHistory({
+      category: 'room_approve',
+      action: `Approve Room Inspection · Kamar ${target.roomNumber}`,
+      summary: `${actor.displayName} menyetujui Room Inspection kamar ${target.roomNumber} (${target.reportDate} · ${now.hkTimeShort})`,
+      ...(cleanNote ? { reason: cleanNote } : {}),
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: target.id,
+    });
+
+    this.commit();
+    return target;
+  }
+
+  reopenRoomInspection(
+    inspectionId: string,
+    actor: HkActorInfo,
+    reason?: string
+  ): HkRoomInspectionSubmission {
+    const list = this.ensureRoomInspections();
+    const target = list.find((r) => r.id === inspectionId);
+    if (!target) {
+      throw new Error('Data Room Inspection tidak ditemukan.');
+    }
+    if (target.status !== 'approved') {
+      throw new Error('Room Inspection ini belum berstatus Approved.');
+    }
+    target.status = 'pending_approval';
+    delete target.approvedAt;
+    delete target.approvedDate;
+    delete target.approvedTimeWita;
+    delete target.approvedAtLabelWita;
+    delete target.approvedByKey;
+    delete target.approvedByName;
+    delete target.approvedByDepartment;
+
+    this.pushHistory({
+      category: 'room_reopen',
+      action: `Buka Kembali Room Inspection · Kamar ${target.roomNumber}`,
+      summary: `${actor.displayName} mengembalikan Room Inspection kamar ${target.roomNumber} ke status Pending Approval`,
+      ...(reason ? { reason: sanitizeShortText(reason, 300) } : {}),
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: target.id,
+    });
+
+    this.commit();
+    return target;
+  }
+
+  deleteRoomInspection(
+    inspectionId: string,
+    opts: { actor: HkActorInfo; canOverride: boolean; reason?: string }
+  ): {
+    removed: HkRoomInspectionSubmission;
+    deletedPhotoIds: string[];
+  } {
+    const list = this.ensureRoomInspections();
+    const idx = list.findIndex((r) => r.id === inspectionId);
+    if (idx === -1) {
+      throw new Error('Data Room Inspection tidak ditemukan.');
+    }
+    const existing = list[idx];
+    if (existing.status === 'approved' && !opts.canOverride) {
+      throw new Error(
+        'Room Inspection sudah di-Approve oleh HK Leader dan tidak dapat dihapus.'
+      );
+    }
+    const isCreator =
+      existing.checkedByKey.toLowerCase() === opts.actor.userKey.toLowerCase();
+    if (!opts.canOverride && !isCreator) {
+      throw new Error(
+        'Anda hanya dapat menghapus Room Inspection yang Anda buat sendiri.'
+      );
+    }
+
+    const [removed] = list.splice(idx, 1);
+    const deletedPhotoIds: string[] = [];
+    if (
+      removed.photoId &&
+      !this.isPhotoReferencedElsewhere(removed.photoId, removed.id)
+    ) {
+      deletedPhotoIds.push(removed.photoId);
+      if (!this.skipDisk) {
+        this.deleteDiskPhoto(removed.photoId);
+      }
+    }
+
+    this.pushHistory({
+      category: 'room_delete',
+      action: `Hapus Room Inspection · Kamar ${removed.roomNumber}`,
+      summary: `${opts.actor.displayName} menghapus Room Inspection kamar ${removed.roomNumber} (${removed.reportDate})`,
+      ...(opts.reason ? { reason: sanitizeShortText(opts.reason, 300) } : {}),
+      actorKey: opts.actor.userKey,
+      actorName: opts.actor.displayName,
+      actorDepartment: opts.actor.department || 'Housekeeping',
+      relatedId: removed.id,
+    });
+
+    this.commit();
+    return { removed, deletedPhotoIds };
+  }
+
+  createRoomSection(
+    payload: { title?: unknown; initialQuestionLabel?: unknown },
+    actor: HkActorInfo
+  ): HkRoomSectionTemplate {
+    const sections = this.ensureRoomSections();
+    const title = sanitizeShortText(payload.title, 120);
+    if (!title) {
+      throw new Error('Nama kategori/section Room Inspection wajib diisi.');
+    }
+    const sectionId = randomId('room-sec');
+    const qLabel =
+      sanitizeShortText(payload.initialQuestionLabel, 240) || title;
+    const section: HkRoomSectionTemplate = {
+      id: sectionId,
+      no: sections.length + 1,
+      title,
+      questions: [{ id: randomId(`${sectionId}-q`), label: qLabel }],
+    };
+    sections.push(section);
+    this.state.roomSections = sections.map((s, idx) => ({ ...s, no: idx + 1 }));
+
+    this.pushHistory({
+      category: 'room_settings',
+      action: 'Tambah Kategori Room Inspection',
+      summary: `${actor.displayName} menambahkan kategori "${title}"`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: sectionId,
+    });
+
+    this.commit();
+    return this.state.roomSections.find((s) => s.id === sectionId) || section;
+  }
+
+  updateRoomSection(
+    sectionId: string,
+    patch: { title?: unknown; direction?: unknown },
+    actor: HkActorInfo
+  ): HkRoomSectionTemplate {
+    const sections = this.ensureRoomSections();
+    const idx = sections.findIndex((s) => s.id === sectionId);
+    if (idx === -1) {
+      throw new Error('Kategori Room Inspection tidak ditemukan.');
+    }
+    if (patch.direction === 'up' && idx > 0) {
+      const [moved] = sections.splice(idx, 1);
+      sections.splice(idx - 1, 0, moved);
+    } else if (patch.direction === 'down' && idx < sections.length - 1) {
+      const [moved] = sections.splice(idx, 1);
+      sections.splice(idx + 1, 0, moved);
+    }
+    if (typeof patch.title === 'string') {
+      const cleanTitle = sanitizeShortText(patch.title, 120);
+      if (!cleanTitle) {
+        throw new Error('Nama kategori Room Inspection tidak boleh kosong.');
+      }
+      const target = sections.find((s) => s.id === sectionId);
+      if (target) target.title = cleanTitle;
+    }
+    this.state.roomSections = sections.map((s, i) => ({ ...s, no: i + 1 }));
+    const updated = this.state.roomSections.find((s) => s.id === sectionId)!;
+
+    this.pushHistory({
+      category: 'room_settings',
+      action: 'Ubah Kategori Room Inspection',
+      summary: `${actor.displayName} memperbarui kategori "${updated.title}"`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: sectionId,
+    });
+
+    this.commit();
+    return updated;
+  }
+
+  deleteRoomSection(sectionId: string, actor: HkActorInfo): void {
+    const sections = this.ensureRoomSections();
+    const idx = sections.findIndex((s) => s.id === sectionId);
+    if (idx === -1) {
+      throw new Error('Kategori Room Inspection tidak ditemukan.');
+    }
+    if (sections.length <= 1) {
+      throw new Error('Minimal harus tersisa satu kategori Room Inspection.');
+    }
+    const [removed] = sections.splice(idx, 1);
+    this.state.roomSections = sections.map((s, i) => ({ ...s, no: i + 1 }));
+
+    this.pushHistory({
+      category: 'room_settings',
+      action: 'Hapus Kategori Room Inspection',
+      summary: `${actor.displayName} menghapus kategori "${removed.title}"`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: sectionId,
+    });
+
+    this.commit();
+  }
+
+  createRoomQuestion(
+    sectionId: string,
+    payload: { label?: unknown },
+    actor: HkActorInfo
+  ): HkRoomQuestionTemplate {
+    const sections = this.ensureRoomSections();
+    const sec = sections.find((s) => s.id === sectionId);
+    if (!sec) {
+      throw new Error('Kategori Room Inspection tidak ditemukan.');
+    }
+    const label = sanitizeShortText(payload.label, 240);
+    if (!label) {
+      throw new Error('Teks pertanyaan Room Inspection wajib diisi.');
+    }
+    const question: HkRoomQuestionTemplate = {
+      id: randomId(`${sec.id}-q`),
+      label,
+    };
+    sec.questions.push(question);
+
+    this.pushHistory({
+      category: 'room_settings',
+      action: `Tambah Pertanyaan Room · ${sec.title}`,
+      summary: `${actor.displayName} menambah pertanyaan "${label}" pada ${sec.title}`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: question.id,
+    });
+
+    this.commit();
+    return question;
+  }
+
+  updateRoomQuestion(
+    sectionId: string,
+    questionId: string,
+    patch: { label?: unknown },
+    actor: HkActorInfo
+  ): HkRoomQuestionTemplate {
+    const sections = this.ensureRoomSections();
+    const sec = sections.find((s) => s.id === sectionId);
+    if (!sec) {
+      throw new Error('Kategori Room Inspection tidak ditemukan.');
+    }
+    const q = sec.questions.find((item) => item.id === questionId);
+    if (!q) {
+      throw new Error('Pertanyaan Room Inspection tidak ditemukan.');
+    }
+    if (typeof patch.label === 'string') {
+      const clean = sanitizeShortText(patch.label, 240);
+      if (!clean) {
+        throw new Error('Teks pertanyaan tidak boleh kosong.');
+      }
+      q.label = clean;
+    }
+
+    this.pushHistory({
+      category: 'room_settings',
+      action: `Ubah Pertanyaan Room · ${sec.title}`,
+      summary: `${actor.displayName} mengubah pertanyaan "${q.label}" pada ${sec.title}`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: q.id,
+    });
+
+    this.commit();
+    return q;
+  }
+
+  moveRoomQuestion(
+    sectionId: string,
+    questionId: string,
+    direction: 'up' | 'down',
+    actor: HkActorInfo
+  ): HkRoomQuestionTemplate[] {
+    const sections = this.ensureRoomSections();
+    const sec = sections.find((s) => s.id === sectionId);
+    if (!sec) {
+      throw new Error('Kategori Room Inspection tidak ditemukan.');
+    }
+    const idx = sec.questions.findIndex((q) => q.id === questionId);
+    if (idx === -1) {
+      throw new Error('Pertanyaan Room Inspection tidak ditemukan.');
+    }
+    if (direction === 'up' && idx > 0) {
+      const [moved] = sec.questions.splice(idx, 1);
+      sec.questions.splice(idx - 1, 0, moved);
+    } else if (direction === 'down' && idx < sec.questions.length - 1) {
+      const [moved] = sec.questions.splice(idx, 1);
+      sec.questions.splice(idx + 1, 0, moved);
+    }
+
+    this.pushHistory({
+      category: 'room_settings',
+      action: `Urutkan Pertanyaan Room · ${sec.title}`,
+      summary: `${actor.displayName} mengatur urutan pertanyaan di ${sec.title}`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: sectionId,
+    });
+
+    this.commit();
+    return sec.questions;
+  }
+
+  deleteRoomQuestion(
+    sectionId: string,
+    questionId: string,
+    actor: HkActorInfo
+  ): void {
+    const sections = this.ensureRoomSections();
+    const sec = sections.find((s) => s.id === sectionId);
+    if (!sec) {
+      throw new Error('Kategori Room Inspection tidak ditemukan.');
+    }
+    const idx = sec.questions.findIndex((q) => q.id === questionId);
+    if (idx === -1) {
+      throw new Error('Pertanyaan Room Inspection tidak ditemukan.');
+    }
+    if (sec.questions.length <= 1) {
+      throw new Error(
+        'Setiap kategori minimal harus memiliki 1 pertanyaan. Hapus kategori jika tidak lagi digunakan.'
+      );
+    }
+    const [removed] = sec.questions.splice(idx, 1);
+
+    this.pushHistory({
+      category: 'room_settings',
+      action: `Hapus Pertanyaan Room · ${sec.title}`,
+      summary: `${actor.displayName} menghapus pertanyaan "${removed.label}" pada ${sec.title}`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+      relatedId: sectionId,
+    });
+
+    this.commit();
+  }
+
+  // ==========================================================================
   // Dedicated HK Google Spreadsheet & Drive Photo Sync
   // ==========================================================================
 
@@ -1665,12 +2354,30 @@ export class HkStore {
       }
     }
 
+    const roomSectionsList = this.ensureRoomSections().map((sec) => ({
+      ...sec,
+      questions: sec.questions.map((q) => ({ ...q })),
+    }));
+    const roomInspectionsList = this.ensureRoomInspections().slice(0, 400);
+    for (const ri of roomInspectionsList) {
+      if (queuedCount >= MAX_PHOTOS_PER_SYNC) break;
+      if (ri.photoId && !ri.driveFileId && !photosById[ri.photoId]) {
+        const b64 = await resolvePhotoBase64(ri.photoId);
+        if (b64) {
+          photosById[ri.photoId] = b64;
+          queuedCount += 1;
+        }
+      }
+    }
+
     return {
       app: 'HK',
       exportedAt: new Date().toISOString(),
       areas: areasList,
       submissions: submissionsList,
       approvals: this.state.approvals.slice(0, 300),
+      roomSections: roomSectionsList,
+      roomInspections: roomInspectionsList,
       history: this.state.history.slice(0, 150),
       photosById,
       meta: {
@@ -1679,7 +2386,10 @@ export class HkStore {
         totalSubmissions: this.state.submissions.length,
         totalApprovals: this.state.approvals.length,
         totalAreas: areasList.length,
+        totalRoomInspections: this.ensureRoomInspections().length,
+        totalRoomSections: roomSectionsList.length,
         areas: areasList,
+        roomSections: roomSectionsList,
       },
     };
   }
@@ -1708,6 +2418,17 @@ export class HkStore {
           }
           mutated = true;
         }
+      }
+    }
+    for (const ri of this.ensureRoomInspections()) {
+      if (!ri.photoId) continue;
+      const meta = uploaded[ri.photoId];
+      if (meta?.driveFileId && ri.driveFileId !== meta.driveFileId) {
+        ri.driveFileId = String(meta.driveFileId);
+        if (meta.driveUrl) {
+          ri.driveUrl = String(meta.driveUrl);
+        }
+        mutated = true;
       }
     }
     if (mutated) {
@@ -1814,6 +2535,21 @@ export class HkStore {
     }
   }
 
+  async syncRoomDeletionToSheetsIfEnabled(inspectionId: string): Promise<void> {
+    const cfg = sanitizeStoredSheetsSync(this.state.sheetsSync);
+    if (!cfg.enabled || !cfg.scriptUrl || !inspectionId) return;
+    try {
+      await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'delete_room_inspection',
+        payload: { id: inspectionId },
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
   async pullFromGoogleSheets(actor: HkActorInfo): Promise<{
     message: string;
     spreadsheetName?: string;
@@ -1838,6 +2574,8 @@ export class HkStore {
         areas?: HkPaAreaTemplate[];
         submissions?: HkPaAreaSubmission[];
         approvals?: HkPaShiftApproval[];
+        roomSections?: HkRoomSectionTemplate[];
+        roomInspections?: HkRoomInspectionSubmission[];
         history?: HkHistoryEntry[];
       };
 
@@ -1872,6 +2610,16 @@ export class HkStore {
           )
         : this.state.approvals;
 
+      const nextRoomSections =
+        Array.isArray(remoteData.roomSections) &&
+        remoteData.roomSections.length > 0
+          ? normalizeRoomSections(remoteData.roomSections)
+          : this.ensureRoomSections();
+
+      const nextRoomInspections = Array.isArray(remoteData.roomInspections)
+        ? normalizeRoomInspections(remoteData.roomInspections)
+        : this.ensureRoomInspections();
+
       const remoteHistory = Array.isArray(remoteData.history)
         ? remoteData.history.filter(
             (h): h is HkHistoryEntry =>
@@ -1886,13 +2634,15 @@ export class HkStore {
       this.state.approvals = remoteApprovals
         .sort((a, b) => (b.approvedAt || '').localeCompare(a.approvedAt || ''))
         .slice(0, MAX_APPROVALS);
+      this.state.roomSections = nextRoomSections;
+      this.state.roomInspections = nextRoomInspections;
       this.state.history = remoteHistory.slice(0, MAX_HISTORY_ENTRIES);
 
       const sheetName =
         typeof resp.spreadsheetName === 'string'
           ? resp.spreadsheetName
           : cfg.lastSyncedSpreadsheetName || 'Spreadsheet HK';
-      const msg = `Data HK PA berhasil dipulihkan (${this.state.submissions.length} entri checklist) dari ${sheetName}.`;
+      const msg = `Data HK (PA: ${this.state.submissions.length}, Room: ${this.state.roomInspections.length}) berhasil dipulihkan dari ${sheetName}.`;
 
       this.pushHistory({
         category: 'sheets_sync',

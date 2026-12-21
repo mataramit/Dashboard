@@ -56,6 +56,7 @@ export interface WebPushMessagePayload {
     | 'users'
     | 'offer-handle'
     | 'pa'
+    | 'room'
     | 'leader'
     | 'report'
     | 'settings';

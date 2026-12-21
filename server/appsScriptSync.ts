@@ -195,7 +195,8 @@ export async function callGoogleAppsScript(options: {
     | 'fetch_all'
     | 'sync_sales_call'
     | 'delete_sales_call'
-    | 'delete_submission';
+    | 'delete_submission'
+    | 'delete_room_inspection';
   payload?: Record<string, unknown>;
   timeoutMs?: number;
 }): Promise<AppsScriptCallResult> {

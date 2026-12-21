@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -24,11 +25,15 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
+import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -54,6 +59,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.core.app.ActivityCompat
@@ -63,6 +69,7 @@ import androidx.core.location.LocationManagerCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : Activity() {
 
@@ -428,6 +435,12 @@ class MainActivity : Activity() {
         }
 
         webView.addJavascriptInterface(AstonWifiBridge(), "AstonAndroidWifi")
+
+        webView.setDownloadListener { url, _, _, _, _ ->
+            if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                openExternalUri(Uri.parse(url))
+            }
+        }
 
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -933,7 +946,139 @@ class MainActivity : Activity() {
         fun isAvailable(): Boolean = true
 
         @JavascriptInterface
-        fun getBridgeVersion(): String = "1.1.0"
+        fun getBridgeVersion(): String = "1.2.0"
+
+        @JavascriptInterface
+        fun saveBase64File(base64Data: String, fileName: String, mimeType: String): Boolean {
+            return try {
+                val safeName = fileName
+                    .replace(Regex("[^a-zA-Z0-9._-]+"), "_")
+                    .trim('_', '.')
+                    .ifBlank { "Aston_Inn_Mataram_Report" }
+                val cleanMime = mimeType.ifBlank { "application/octet-stream" }
+                val pureBase64 = base64Data.substringAfter("base64,", base64Data).trim()
+                val bytes = Base64.decode(pureBase64, Base64.DEFAULT)
+
+                // Always write a copy in app cache for instant View/Share preview
+                val exportsDir = File(cacheDir, "exports").apply { mkdirs() }
+                val cacheFile = File(exportsDir, safeName)
+                FileOutputStream(cacheFile).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+
+                // Also persist to public Downloads/AstonInnMataram
+                var savedToDownloads = false
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                            put(MediaStore.Downloads.MIME_TYPE, cleanMime)
+                            put(
+                                MediaStore.Downloads.RELATIVE_PATH,
+                                "${Environment.DIRECTORY_DOWNLOADS}/AstonInnMataram"
+                            )
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        val resolver = contentResolver
+                        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        if (uri != null) {
+                            resolver.openOutputStream(uri)?.use { out ->
+                                out.write(bytes)
+                                out.flush()
+                            }
+                            values.clear()
+                            values.put(MediaStore.Downloads.IS_PENDING, 0)
+                            resolver.update(uri, values, null, null)
+                            savedToDownloads = true
+                        }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val downloadsDir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                            "AstonInnMataram"
+                        ).apply { mkdirs() }
+                        val target = File(downloadsDir, safeName)
+                        FileOutputStream(target).use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
+                        savedToDownloads = true
+                    }
+                } catch (_: Exception) {
+                    savedToDownloads = false
+                }
+
+                runOnUiThread {
+                    val msg = if (savedToDownloads) {
+                        "Tersimpan di Downloads/AstonInnMataram/$safeName"
+                    } else {
+                        "File siap dibuka: $safeName"
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+
+                    try {
+                        val contentUri = FileProvider.getUriForFile(
+                            this@MainActivity,
+                            "${packageName}.fileprovider",
+                            cacheFile
+                        )
+                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(contentUri, cleanMime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = cleanMime
+                            putExtra(Intent.EXTRA_STREAM, contentUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooser = Intent.createChooser(viewIntent, "Buka / Bagikan $safeName").apply {
+                            putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(shareIntent))
+                        }
+                        startActivity(chooser)
+                    } catch (_: Exception) {
+                        // File is already saved in Downloads
+                    }
+                }
+                true
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Gagal menyimpan file: ${e.message ?: "Error"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun printPage(jobName: String): Boolean {
+            return try {
+                runOnUiThread {
+                    try {
+                        val printManager = getSystemService(Context.PRINT_SERVICE) as PrintManager
+                        val safeJob = jobName.trim().ifBlank { "Aston Inn Mataram Report" }
+                        val adapter = webView.createPrintDocumentAdapter(safeJob)
+                        val attributes = PrintAttributes.Builder()
+                            .setMediaSize(PrintAttributes.MediaSize.ISO_A4.asLandscape())
+                            .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+                            .build()
+                        printManager.print(safeJob, adapter, attributes)
+                    } catch (e: Exception) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Gagal membuka print: ${e.message ?: "Error"}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         @JavascriptInterface
         fun clearCacheAndData() {

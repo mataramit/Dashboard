@@ -7231,6 +7231,510 @@ export class AstonHubDO implements DurableObject {
     }
 
     // ------------------------------------------------------------------------
+    // HK Room Inspection Routes
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/hk/room/submit' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, [
+          'hk-pa',
+          'hk-leader',
+          'hk-settings',
+        ]);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = toHkActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as Parameters<
+          HkStore['submitRoomInspection']
+        >[0];
+        const result = this.hkStore.submitRoomInspection(body, actor);
+        for (const photo of result.photosToSave) {
+          await this.ctx.storage.put(`hkPhoto:${photo.photoId}`, photo.base64);
+        }
+        this.ctx.waitUntil(
+          this.dispatchPushToUsers(
+            (u) => u.isOwner || u.permissions.includes('hk-leader'),
+            {
+              id: `hk-ri:${result.inspection.id}:${result.inspection.submittedAt}`,
+              category: 'hk_pa',
+              severity: result.inspection.noCount > 0 ? 'urgent' : 'info',
+              title: `Room Inspection · Kamar ${result.inspection.roomNumber}`,
+              body: `${result.inspection.checkedByName} submit inspeksi kamar ${result.inspection.roomNumber} (✓ ${result.inspection.yesCount} · No ${result.inspection.noCount} · ${result.inspection.submittedTimeWita}). Menunggu approval HK Leader.`,
+              tag: `hk-ri-${result.inspection.id}`,
+              targetTab: 'hk',
+              targetSubTab: 'room',
+              requireInteraction: result.inspection.noCount > 0,
+            },
+            actor.userKey
+          )
+        );
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse(
+          {
+            ok: true,
+            inspection: result.inspection,
+            state: this.hkStore.getSnapshot(
+              result.inspection.reportDate,
+              canManageHkSettings(authUser)
+            ),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/hk/room/') &&
+      pathname.endsWith('/approve') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-leader');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = toHkActor(authUser);
+      try {
+        const id = decodeURIComponent(
+          pathname.slice('/api/hk/room/'.length, -'/approve'.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          leaderNote?: string;
+        };
+        const inspection = this.hkStore.approveRoomInspection(
+          id,
+          actor,
+          typeof body?.leaderNote === 'string' ? body.leaderNote : undefined
+        );
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse({
+          ok: true,
+          inspection,
+          state: this.hkStore.getSnapshot(
+            inspection.reportDate,
+            canManageHkSettings(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyetujui Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/hk/room/') &&
+      pathname.endsWith('/reopen') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-leader');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = toHkActor(authUser);
+      try {
+        const id = decodeURIComponent(
+          pathname.slice('/api/hk/room/'.length, -'/reopen'.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          reason?: string;
+        };
+        const inspection = this.hkStore.reopenRoomInspection(
+          id,
+          actor,
+          typeof body?.reason === 'string' ? body.reason : undefined
+        );
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse({
+          ok: true,
+          inspection,
+          state: this.hkStore.getSnapshot(
+            inspection.reportDate,
+            canManageHkSettings(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal membuka kembali Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname.startsWith('/api/hk/room/') && method === 'DELETE') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, [
+          'hk-pa',
+          'hk-leader',
+          'hk-settings',
+        ]);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = toHkActor(authUser);
+      const canOverride =
+        authUser.isOwner ||
+        authUser.permissions.includes('hk-leader') ||
+        authUser.permissions.includes('hk-settings');
+      try {
+        const id = decodeURIComponent(
+          pathname.slice('/api/hk/room/'.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          reason?: string;
+        };
+        const { removed, deletedPhotoIds } = this.hkStore.deleteRoomInspection(
+          id,
+          { actor, canOverride, reason: body?.reason }
+        );
+        for (const photoId of deletedPhotoIds) {
+          void this.ctx.storage.delete(`hkPhoto:${photoId}`);
+        }
+        this.ctx.waitUntil(
+          this.hkStore
+            .syncRoomDeletionToSheetsIfEnabled(removed.id)
+            .then(() =>
+              this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+            )
+        );
+        return jsonResponse({
+          ok: true,
+          state: this.hkStore.getSnapshot(
+            removed.reportDate,
+            canManageHkSettings(authUser)
+          ),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menghapus Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/hk/settings/room/sections' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          title?: unknown;
+          initialQuestionLabel?: unknown;
+        };
+        const section = this.hkStore.createRoomSection(
+          body,
+          toHkActor(authUser)
+        );
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse(
+          {
+            ok: true,
+            section,
+            state: this.hkStore.getSnapshot(undefined, true),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menambah kategori Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/hk/settings/room/sections/') &&
+      !pathname.includes('/questions') &&
+      method === 'PUT'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const sectionId = decodeURIComponent(
+          pathname.slice('/api/hk/settings/room/sections/'.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          title?: unknown;
+          direction?: unknown;
+        };
+        const section = this.hkStore.updateRoomSection(
+          sectionId,
+          body,
+          toHkActor(authUser)
+        );
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse({
+          ok: true,
+          section,
+          state: this.hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memperbarui kategori Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/hk/settings/room/sections/') &&
+      !pathname.includes('/questions') &&
+      method === 'DELETE'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const sectionId = decodeURIComponent(
+          pathname.slice('/api/hk/settings/room/sections/'.length)
+        ).trim();
+        this.hkStore.deleteRoomSection(sectionId, toHkActor(authUser));
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse({
+          ok: true,
+          state: this.hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menghapus kategori Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/hk/settings/room/sections/') &&
+      pathname.endsWith('/questions') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const sectionId = decodeURIComponent(
+          pathname.slice(
+            '/api/hk/settings/room/sections/'.length,
+            -'/questions'.length
+          )
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          label?: unknown;
+        };
+        const question = this.hkStore.createRoomQuestion(
+          sectionId,
+          body,
+          toHkActor(authUser)
+        );
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse(
+          {
+            ok: true,
+            question,
+            state: this.hkStore.getSnapshot(undefined, true),
+          },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menambah pertanyaan Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/hk/settings/room/sections/') &&
+      pathname.includes('/questions/') &&
+      pathname.endsWith('/move') &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const rest = pathname.slice('/api/hk/settings/room/sections/'.length);
+        const qMarker = '/questions/';
+        const qIdx = rest.indexOf(qMarker);
+        const sectionId = decodeURIComponent(rest.slice(0, qIdx)).trim();
+        const questionId = decodeURIComponent(
+          rest.slice(qIdx + qMarker.length, -'/move'.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          direction?: unknown;
+        };
+        const direction = body?.direction === 'up' ? 'up' : 'down';
+        const questions = this.hkStore.moveRoomQuestion(
+          sectionId,
+          questionId,
+          direction,
+          toHkActor(authUser)
+        );
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse({
+          ok: true,
+          questions,
+          state: this.hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal mengubah urutan pertanyaan Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/hk/settings/room/sections/') &&
+      pathname.includes('/questions/') &&
+      !pathname.endsWith('/move') &&
+      method === 'PUT'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const rest = pathname.slice('/api/hk/settings/room/sections/'.length);
+        const qMarker = '/questions/';
+        const qIdx = rest.indexOf(qMarker);
+        const sectionId = decodeURIComponent(rest.slice(0, qIdx)).trim();
+        const questionId = decodeURIComponent(
+          rest.slice(qIdx + qMarker.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          label?: unknown;
+        };
+        const question = this.hkStore.updateRoomQuestion(
+          sectionId,
+          questionId,
+          body,
+          toHkActor(authUser)
+        );
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse({
+          ok: true,
+          question,
+          state: this.hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memperbarui pertanyaan Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/hk/settings/room/sections/') &&
+      pathname.includes('/questions/') &&
+      !pathname.endsWith('/move') &&
+      method === 'DELETE'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const rest = pathname.slice('/api/hk/settings/room/sections/'.length);
+        const qMarker = '/questions/';
+        const qIdx = rest.indexOf(qMarker);
+        const sectionId = decodeURIComponent(rest.slice(0, qIdx)).trim();
+        const questionId = decodeURIComponent(
+          rest.slice(qIdx + qMarker.length)
+        ).trim();
+        this.hkStore.deleteRoomQuestion(
+          sectionId,
+          questionId,
+          toHkActor(authUser)
+        );
+        this.ctx.waitUntil(
+          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        return jsonResponse({
+          ok: true,
+          state: this.hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menghapus pertanyaan Room Inspection.',
+          },
+          400
+        );
+      }
+    }
+
+    // ------------------------------------------------------------------------
     // Aston AI Assistant Routes (RBAC-enforced chat, reports, voice & input)
     // ------------------------------------------------------------------------
     if (pathname === '/api/aston/intro' && method === 'GET') {
@@ -7292,6 +7796,54 @@ export class AstonHubDO implements DurableObject {
             mealStore: this.mealStore,
             salesStore: this.salesStore,
             fleetStore: this.fleetStore,
+            signageSnapshot:
+              authUser.isOwner || authUser.permissions.includes('signage')
+                ? {
+                    screens: this.signageDb.screens.map((s) => ({
+                      id: s.id,
+                      slug: s.slug,
+                      screenName: s.screenName,
+                      location: s.location,
+                      isEnabled: s.isEnabled,
+                      orientation: s.orientation,
+                    })),
+                    events: this.signageDb.events.map((e) => ({
+                      id: e.id,
+                      title: e.title,
+                      isEnabled: e.isActive,
+                      startDate: e.startDate,
+                      endDate: e.endDate,
+                      startTime: e.startTime,
+                      endTime: e.endTime,
+                      screenIds: e.screenIds,
+                    })),
+                  }
+                : undefined,
+            remoteDirectory:
+              authUser.isOwner || authUser.permissions.includes('remote')
+                ? this.buildDirectorySnapshot()
+                : undefined,
+            usersSummary:
+              authUser.isOwner || authUser.permissions.includes('users')
+                ? {
+                    users: this.usersDb.users.map((u) => ({
+                      id: u.id,
+                      displayName: u.displayName,
+                      username: u.username,
+                      department: u.department,
+                      isActive: u.isActive,
+                      isOwner: u.isOwner,
+                      permissions: u.permissions,
+                    })),
+                    pendingRequests: this.usersDb.accessRequests.map((r) => ({
+                      id: r.id,
+                      displayName: r.displayName,
+                      department: r.department,
+                      status: r.status,
+                      requestedAt: r.createdAt,
+                    })),
+                  }
+                : undefined,
           },
           messages,
           photoDataUrl:

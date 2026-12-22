@@ -197,6 +197,18 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({
     [servers]
   );
 
+  const sgNodeOptions = useMemo(
+    () =>
+      servers
+        .filter((s) => s.isSingaporeOption && s.id !== 'sg-mlab')
+        .sort((a, b) => {
+          const pa = a.pingMs ?? Number.POSITIVE_INFINITY;
+          const pb = b.pingMs ?? Number.POSITIVE_INFINITY;
+          return pa - pb;
+        }),
+    [servers]
+  );
+
   const isRunning = phase === 'ping' || phase === 'download' || phase === 'upload';
 
   const handleStopTest = useCallback(() => {
@@ -291,6 +303,8 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({
     return [...list].sort((a, b) => {
       if (a.isMain && !b.isMain) return -1;
       if (b.isMain && !a.isMain) return 1;
+      if (a.isSingaporeOption && !b.isSingaporeOption) return -1;
+      if (b.isSingaporeOption && !a.isSingaporeOption) return 1;
       if (a.isClosest && !b.isClosest) return -1;
       if (b.isClosest && !a.isClosest) return 1;
       const pa = a.pingMs ?? Number.POSITIVE_INFINITY;
@@ -522,7 +536,7 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({
             <circle cx={cx} cy={cy} r="5" fill={gaugeStrokeColor} />
           </svg>
 
-          <div className="absolute inset-0 flex flex-col items-center justify-center pt-10 pointer-events-none select-none text-center">
+          <div className="absolute inset-0 flex flex-col items-center justify-center pt-14 pointer-events-none select-none text-center">
             <span className="text-[11px] font-medium text-slate-400">{phaseText}</span>
             <span className="font-mono tabular-nums text-3xl font-extrabold text-white leading-none mt-0.5">
               {phase === 'idle' ? '0.00' : formatMbps(displayedMbps)}
@@ -582,9 +596,9 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({
         )}
       </div>
 
-      {/* Clean Server Switcher (Singapore Main -> Nearest Recommended) */}
+      {/* Clean Server Switcher (Singapore Main + named SG nodes -> Nearest Recommended) */}
       <div className="pt-3 border-t border-[#1E3A63]/80 space-y-2.5 min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs min-w-0">
           <div className="min-w-0 truncate text-slate-300">
             <span className="font-semibold text-white">
               {isRunning && activeServerLabel ? activeServerLabel : selectedServer?.name}
@@ -612,47 +626,85 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({
           )}
         </div>
 
+        {selectedServer?.resolvedLocation && (
+          <p className="text-[11px] text-slate-400 truncate -mt-1.5">
+            {selectedServer.resolvedLocation}
+          </p>
+        )}
+
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={isRunning}
             onClick={() => handleSelectServer('sg-mlab')}
-            className={`min-h-[34px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               selectedServerId === 'sg-mlab'
                 ? 'bg-[#D4A853] text-[#081428] font-semibold'
                 : 'bg-[#132B52] text-slate-200 hover:bg-[#193768]'
             }`}
           >
-            <span>Singapore</span>
+            <span>SG Auto</span>
             <span className="opacity-80 text-[11px] font-mono tabular-nums">
-              {sgServer?.pingMs !== null && sgServer?.pingMs !== undefined
-                ? `${formatMs(sgServer.pingMs)}ms`
-                : isId
-                  ? 'Utama'
-                  : 'Main'}
+              {sgServer?.status === 'pending'
+                ? '...'
+                : sgServer?.pingMs !== null && sgServer?.pingMs !== undefined
+                  ? `${formatMs(sgServer.pingMs)}ms`
+                  : isId
+                    ? 'Utama'
+                    : 'Main'}
             </span>
           </button>
 
-          {closestServer && closestServer.id !== 'sg-mlab' && (
-            <button
-              type="button"
-              disabled={isRunning}
-              onClick={() => handleSelectServer(closestServer.id)}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedServerId === closestServer.id
-                  ? 'bg-emerald-500 text-[#081428] font-semibold'
-                  : 'bg-[#132B52] text-emerald-200 hover:bg-[#193768]'
-              }`}
-            >
-              <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>
-                {closestServer.name}
-                {closestServer.pingMs !== null
-                  ? ` · ${formatMs(closestServer.pingMs)}ms`
-                  : ''}
-              </span>
-            </button>
-          )}
+          {sgNodeOptions.map((node) => {
+            const active = selectedServerId === node.id;
+            return (
+              <button
+                key={node.id}
+                type="button"
+                disabled={isRunning}
+                onClick={() => handleSelectServer(node.id)}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-[#D4A853] text-[#081428] font-semibold'
+                    : node.status === 'unreachable'
+                      ? 'bg-[#132B52]/60 text-slate-400 hover:bg-[#193768]'
+                      : 'bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+                }`}
+              >
+                <span>{node.shortName || node.name}</span>
+                <span className="opacity-80 text-[11px] font-mono tabular-nums">
+                  {node.status === 'pending'
+                    ? '...'
+                    : node.pingMs !== null
+                      ? `${formatMs(node.pingMs)}ms`
+                      : 'N/A'}
+                </span>
+              </button>
+            );
+          })}
+
+          {closestServer &&
+            closestServer.id !== 'sg-mlab' &&
+            !sgNodeOptions.some((n) => n.id === closestServer.id) && (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => handleSelectServer(closestServer.id)}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedServerId === closestServer.id
+                    ? 'bg-emerald-500 text-[#081428] font-semibold'
+                    : 'bg-[#132B52] text-emerald-200 hover:bg-[#193768]'
+                }`}
+              >
+                <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>
+                  {closestServer.name}
+                  {closestServer.pingMs !== null
+                    ? ` · ${formatMs(closestServer.pingMs)}ms`
+                    : ''}
+                </span>
+              </button>
+            )}
         </div>
       </div>
 

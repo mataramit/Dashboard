@@ -347,11 +347,12 @@ export function DashboardTvWorkspace({
           onBulkLock={async (ids, locked) => {
             await fleetApi.bulkLockPolicy(ids, {
               settingsLocked: locked,
-              blockSystemSettings: locked,
               blockPlayStore: locked,
-              blockWifiChange: locked,
-              blockAppInstall: locked,
-              blockUsbDebug: locked,
+              blockSystemSettings: false,
+              blockWifiChange: false,
+              blockAppInstall: false,
+              blockUsbDebug: false,
+              blockVolumeAndInput: false,
             });
           }}
           onBulkUninstall={async (ids, pkg) => {

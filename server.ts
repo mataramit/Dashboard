@@ -6498,6 +6498,32 @@ async function startServer() {
     }
   });
 
+  app.get(/^\/(download|Download)\/([^/]+\.apk)$/i, (req, res) => {
+    const rawName = decodeURIComponent(String(req.params[1] || ''));
+    if (!rawName || rawName.includes('/') || rawName.includes('\\') || rawName.includes('..')) {
+      res.status(400).type('text/plain').send('Nama file APK tidak valid.');
+      return;
+    }
+    const candidates = ['download', 'Download'].map((dir) =>
+      path.resolve(__dirname, 'public', dir, rawName)
+    );
+    const allowedBases = ['download', 'Download'].map((dir) =>
+      path.resolve(__dirname, 'public', dir) + path.sep
+    );
+    const foundPath = candidates.find(
+      (p, idx) => p.startsWith(allowedBases[idx]) && fs.existsSync(p) && fs.statSync(p).isFile()
+    );
+    if (!foundPath) {
+      res.status(404).type('text/plain').send('File APK tidak ditemukan di folder public/download/ atau public/Download/.');
+      return;
+    }
+    const safeName = rawName.replace(/[^a-zA-Z0-9._ -]/g, '_');
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(foundPath);
+  });
+
   app.get('/api/agent/download/android-project-zip', (req, res) => {
     const projectDir = path.resolve(__dirname, 'android-tv-agent');
     if (!fs.existsSync(projectDir)) {

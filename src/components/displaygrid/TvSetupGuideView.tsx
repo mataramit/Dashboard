@@ -183,15 +183,51 @@ export function TvSetupGuideView({
           </div>
 
           <div className="flex flex-wrap gap-2">
+            <a
+              href="/download/aston-tv-agent.apk"
+              download="aston-tv-agent.apk"
+              onClick={async (e) => {
+                e.preventDefault();
+                setDownloadNotice(null);
+                try {
+                  let res = await fetch('/download/aston-tv-agent.apk', { method: 'HEAD' });
+                  let targetUrl = '/download/aston-tv-agent.apk';
+                  const ct1 = (res.headers.get('content-type') || '').toLowerCase();
+                  if (!res.ok || ct1.includes('text/html')) {
+                    res = await fetch('/Download/aston-tv-agent.apk', { method: 'HEAD' });
+                    targetUrl = '/Download/aston-tv-agent.apk';
+                  }
+                  const ct2 = (res.headers.get('content-type') || '').toLowerCase();
+                  if (!res.ok || ct2.includes('text/html')) {
+                    setDownloadNotice(
+                      'File aston-tv-agent.apk belum ditemukan di folder public/download/. Pastikan file sudah di-upload lalu deploy ulang.'
+                    );
+                    return;
+                  }
+                  const anchor = document.createElement('a');
+                  anchor.href = targetUrl;
+                  anchor.download = 'aston-tv-agent.apk';
+                  document.body.appendChild(anchor);
+                  anchor.click();
+                  anchor.remove();
+                } catch {
+                  setDownloadNotice('Gagal mengunduh aston-tv-agent.apk dari server.');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#081428] bg-[#D4A853] rounded-lg hover:bg-[#E2BA6A] cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Aston TV Agent (.apk)
+            </a>
             <button
               type="button"
               onClick={() =>
                 handleDownload(
                   `/api/agent/download/android-project-zip?server=${encodeURIComponent(cloudflareServerUrl)}`,
-                  'DisplayGridAgent-AndroidProject.zip'
+                  'AstonTvAgent-AndroidProject.zip'
                 )
               }
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#081428] bg-[#D4A853] rounded-lg hover:bg-[#E2BA6A]"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768] cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               Project APK Android TV (.zip)

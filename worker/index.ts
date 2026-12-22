@@ -665,15 +665,23 @@ export default {
       return getHubStub(env).fetch(routedRequest);
     }
 
-    // 5b. Direct APK downloads (/Download/*.apk) with proper MIME & real 404 (no SPA index.html fallback)
+    // 5b. Direct APK downloads (/download/*.apk and /Download/*.apk) with proper MIME & real 404
     if (
-      /^\/Download\/[^/]+\.apk$/i.test(pathname) &&
+      /^\/(?:download|Download)\/[^/]+\.apk$/i.test(pathname) &&
       (method === 'GET' || method === 'HEAD')
     ) {
-      const apkRes = await env.ASSETS.fetch(routedRequest);
-      const contentType = (apkRes.headers.get('content-type') || '').toLowerCase();
+      let apkRes = await env.ASSETS.fetch(routedRequest);
+      let contentType = (apkRes.headers.get('content-type') || '').toLowerCase();
       if (!apkRes.ok || contentType.includes('text/html')) {
-        return new Response('File APK tidak ditemukan di folder public/Download/.', {
+        const altUrl = new URL(url.toString());
+        altUrl.pathname = pathname.startsWith('/download/')
+          ? pathname.replace('/download/', '/Download/')
+          : pathname.replace('/Download/', '/download/');
+        apkRes = await env.ASSETS.fetch(new Request(altUrl.toString(), { method }));
+        contentType = (apkRes.headers.get('content-type') || '').toLowerCase();
+      }
+      if (!apkRes.ok || contentType.includes('text/html')) {
+        return new Response('File APK tidak ditemukan di folder public/download/ atau public/Download/.', {
           status: 404,
           headers: { 'Content-Type': 'text/plain; charset=utf-8' },
         });

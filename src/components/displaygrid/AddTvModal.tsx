@@ -329,6 +329,15 @@ export function AddTvModal({ open, groups, onClose, onEnrollTv, onCreateGroup }:
                     </button>
                   </div>
                   <div>Pairing Code: {enrolledDevice.pairingCode}</div>
+                  <div className="pt-1.5 border-t border-[#1E3A63]">
+                    <a
+                      href="/download/aston-tv-agent.apk"
+                      download="aston-tv-agent.apk"
+                      className="inline-flex items-center gap-1.5 text-[#E7C675] hover:underline font-sans font-semibold"
+                    >
+                      Download Aston TV Agent (.apk)
+                    </a>
+                  </div>
                 </div>
               </div>
 

@@ -773,35 +773,6 @@ export function DeviceInspectorDrawer({
                     <div className="truncate">Sec: {device.network.security}</div>
                   </div>
                 </div>
-
-                <div className="bg-[#0B1B36] border border-[#1E3A63] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    {device.lockPolicy.blockWifiChange ? (
-                      <Lock className="w-4 h-4 text-[#E7C675] shrink-0 mt-0.5" />
-                    ) : (
-                      <Unlock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white">
-                        {device.lockPolicy.blockWifiChange
-                          ? 'Perubahan Wi-Fi Dikunci'
-                          : 'Perubahan Wi-Fi Tidak Dikunci'}
-                      </div>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        {device.lockPolicy.blockWifiChange
-                          ? `TV tidak dapat dipindahkan ke Wi-Fi lain selain "${device.network.ssid}".`
-                          : 'Aktifkan kunci Wi-Fi di tab Kunci Pengaturan untuk mencegah pergantian jaringan di perangkat.'}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('lock')}
-                    className="min-h-[34px] px-3 py-1.5 text-xs font-semibold text-[#E7C675] bg-[#132B52] border border-[#254578] hover:bg-[#193768] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Atur Kunci
-                  </button>
-                </div>
               </>
             );
           })()}
@@ -923,66 +894,41 @@ export function DeviceInspectorDrawer({
                 <div className="flex items-start gap-3">
                   <ShieldCheck className="w-5 h-5 text-[#E7C675] shrink-0 mt-0.5" />
                   <div>
-                    <h3 className="text-sm font-semibold text-white">{t.drawer.lockTitle}</h3>
-                    <p className="text-xs text-slate-400 mt-0.5">{t.drawer.lockDesc}</p>
+                    <h3 className="text-sm font-semibold text-white">Kunci Google Play Store</h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Hanya mengunci Google Play Store agar tamu tidak bisa menginstal aplikasi baru. Pengaturan TV dan Wi-Fi tetap dibiarkan aktif agar aman saat TV dimatikan atau di-reboot.
+                    </p>
                   </div>
                 </div>
 
-                <label className="flex items-center justify-between p-3 bg-[#132B52] border border-[#254578] rounded-xl cursor-pointer">
-                  <span className="text-xs font-semibold text-white">{t.drawer.masterLock}</span>
+                <label className="flex items-center justify-between gap-3 p-3.5 bg-[#132B52] border border-[#254578] rounded-xl cursor-pointer hover:bg-[#193768] transition-colors">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white">
+                      {t.drawer.blockPlayStore}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Menyembunyikan/menonaktifkan aplikasi Google Play Store di TV.
+                    </div>
+                  </div>
                   <input
                     type="checkbox"
-                    checked={lockDraft.settingsLocked}
+                    checked={lockDraft.blockPlayStore}
                     onChange={(e) => {
                       const val = e.target.checked;
                       setLockDraft({
                         ...lockDraft,
                         settingsLocked: val,
-                        blockSystemSettings: val,
                         blockPlayStore: val,
-                        blockWifiChange: val,
-                        blockAppInstall: val,
-                        blockUsbDebug: val,
+                        blockSystemSettings: false,
+                        blockWifiChange: false,
+                        blockAppInstall: false,
+                        blockUsbDebug: false,
+                        blockVolumeAndInput: false,
                       });
                     }}
-                    className="h-4 w-4 rounded border-[#254578] accent-[#D4A853] focus:ring-[#D4A853]"
+                    className="h-4 w-4 shrink-0 rounded border-[#254578] accent-[#D4A853] focus:ring-[#D4A853]"
                   />
                 </label>
-
-                <div className="divide-y divide-[#1E3A63] border border-[#1E3A63] rounded-xl overflow-hidden">
-                  {(
-                    [
-                      { key: 'blockSystemSettings', label: t.drawer.blockSystemSettings },
-                      { key: 'blockPlayStore', label: t.drawer.blockPlayStore },
-                      { key: 'blockWifiChange', label: t.drawer.blockWifiChange },
-                      { key: 'blockAppInstall', label: t.drawer.blockAppInstall },
-                      { key: 'blockUsbDebug', label: t.drawer.blockUsbDebug },
-                      { key: 'blockVolumeAndInput', label: t.drawer.blockVolumeInput },
-                    ] as const
-                  ).map((item) => (
-                    <label
-                      key={item.key}
-                      className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs text-slate-200 cursor-pointer hover:bg-[#132B52]/70 transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <div>{item.label}</div>
-                        {item.key === 'blockWifiChange' && (
-                          <div className="text-[11px] text-slate-400 mt-0.5">
-                            Mengunci perpindahan Wi-Fi dari server maupun di TV (mode Device Owner mengunci menu Wi-Fi langsung; mode ADB Lokal mengunci menu Pengaturan TV).
-                          </div>
-                        )}
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={lockDraft[item.key]}
-                        onChange={(e) =>
-                          setLockDraft({ ...lockDraft, [item.key]: e.target.checked })
-                        }
-                        className="h-4 w-4 mt-0.5 shrink-0 rounded border-[#254578] accent-[#D4A853] focus:ring-[#D4A853]"
-                      />
-                    </label>
-                  ))}
-                </div>
 
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
                   <div className="w-full sm:w-auto">

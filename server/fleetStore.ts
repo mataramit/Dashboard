@@ -466,7 +466,13 @@ export class FleetStore {
             ),
             lockPolicy: {
               ...d.lockPolicy,
+              settingsLocked: d.lockPolicy?.blockPlayStore ?? d.lockPolicy?.settingsLocked ?? true,
               blockPlayStore: d.lockPolicy?.blockPlayStore ?? d.lockPolicy?.settingsLocked ?? true,
+              blockSystemSettings: false,
+              blockWifiChange: false,
+              blockAppInstall: false,
+              blockUsbDebug: false,
+              blockVolumeAndInput: false,
             },
           }));
         this.devices = [...realDevices];
@@ -488,7 +494,13 @@ export class FleetStore {
         ),
         lockPolicy: {
           ...d.lockPolicy,
+          settingsLocked: d.lockPolicy?.blockPlayStore ?? d.lockPolicy?.settingsLocked ?? true,
           blockPlayStore: d.lockPolicy?.blockPlayStore ?? d.lockPolicy?.settingsLocked ?? true,
+          blockSystemSettings: false,
+          blockWifiChange: false,
+          blockAppInstall: false,
+          blockUsbDebug: false,
+          blockVolumeAndInput: false,
         },
       }));
       this.groups = parsed.groups.map((g) =>
@@ -862,10 +874,10 @@ export class FleetStore {
       },
       lockPolicy: {
         settingsLocked: grp.enforceSettingsLock,
-        blockSystemSettings: grp.enforceSettingsLock,
+        blockSystemSettings: false,
         blockPlayStore: grp.enforceSettingsLock,
-        blockWifiChange: grp.enforceSettingsLock,
-        blockAppInstall: grp.enforceSettingsLock,
+        blockWifiChange: false,
+        blockAppInstall: false,
         blockUsbDebug: false,
         blockVolumeAndInput: false,
         adminPin: '482910',
@@ -1403,25 +1415,46 @@ export class FleetStore {
     for (const id of deviceIds) {
       const dev = this.devices.find((d) => d.id === id);
       if (!dev) continue;
+      const nextPlayStoreLock =
+        typeof policyPatch.blockPlayStore === 'boolean'
+          ? policyPatch.blockPlayStore
+          : typeof policyPatch.settingsLocked === 'boolean'
+            ? policyPatch.settingsLocked
+            : dev.lockPolicy.blockPlayStore;
       dev.lockPolicy = {
         ...dev.lockPolicy,
-        ...policyPatch,
+        adminPin:
+          typeof policyPatch.adminPin === 'string' && policyPatch.adminPin.trim()
+            ? policyPatch.adminPin.trim().slice(0, 8)
+            : dev.lockPolicy.adminPin,
+        settingsLocked: nextPlayStoreLock,
+        blockPlayStore: nextPlayStoreLock,
+        blockSystemSettings: false,
+        blockWifiChange: false,
+        blockAppInstall: false,
+        blockUsbDebug: false,
+        blockVolumeAndInput: false,
         updatedAt: new Date().toISOString(),
       };
       if (dev.connectionMode === 'real') {
         this.queueCommandForRealDevice(dev.id, 'lock_policy', {
-          ...dev.lockPolicy,
-          lockedSsid: dev.network.ssid,
+          settingsLocked: dev.lockPolicy.settingsLocked,
+          blockPlayStore: dev.lockPolicy.blockPlayStore,
+          blockSystemSettings: false,
+          blockWifiChange: false,
+          blockAppInstall: false,
+          blockUsbDebug: false,
+          blockVolumeAndInput: false,
         });
       }
       this.appendLog(
         'security',
-        dev.lockPolicy.settingsLocked ? 'info' : 'warning',
+        dev.lockPolicy.blockPlayStore ? 'info' : 'warning',
         dev.id,
         dev.name,
         actor,
-        dev.lockPolicy.settingsLocked ? 'Manual TV Settings Locked' : 'Manual TV Settings Unlocked',
-        `Settings lock=${dev.lockPolicy.settingsLocked}, Wi-Fi lock=${dev.lockPolicy.blockWifiChange}, APK install blocked=${dev.lockPolicy.blockAppInstall}`
+        dev.lockPolicy.blockPlayStore ? 'Google Play Store Locked' : 'Google Play Store Unlocked',
+        `Play Store lock=${dev.lockPolicy.blockPlayStore} (System settings & Wi-Fi kept unlocked)`
       );
       updated.push(dev);
     }
@@ -1544,9 +1577,12 @@ export class FleetStore {
       }
 
       dev.lockPolicy.settingsLocked = true;
-      dev.lockPolicy.blockSystemSettings = true;
+      dev.lockPolicy.blockSystemSettings = false;
       dev.lockPolicy.blockPlayStore = true;
-      dev.lockPolicy.blockAppInstall = true;
+      dev.lockPolicy.blockWifiChange = false;
+      dev.lockPolicy.blockAppInstall = false;
+      dev.lockPolicy.blockUsbDebug = false;
+      dev.lockPolicy.blockVolumeAndInput = false;
       dev.lockPolicy.updatedAt = new Date().toISOString();
 
       if (dev.connectionMode === 'real') {
@@ -1770,10 +1806,12 @@ export class FleetStore {
       }
       if (grp.enforceSettingsLock) {
         dev.lockPolicy.settingsLocked = true;
-        dev.lockPolicy.blockSystemSettings = true;
+        dev.lockPolicy.blockSystemSettings = false;
         dev.lockPolicy.blockPlayStore = true;
-        dev.lockPolicy.blockWifiChange = true;
-        dev.lockPolicy.blockAppInstall = true;
+        dev.lockPolicy.blockWifiChange = false;
+        dev.lockPolicy.blockAppInstall = false;
+        dev.lockPolicy.blockUsbDebug = false;
+        dev.lockPolicy.blockVolumeAndInput = false;
         dev.lockPolicy.updatedAt = new Date().toISOString();
       }
     }
@@ -1891,11 +1929,12 @@ export class FleetStore {
         members,
         {
           settingsLocked: payload.enforceSettingsLock,
-          blockSystemSettings: payload.enforceSettingsLock,
+          blockSystemSettings: false,
           blockPlayStore: payload.enforceSettingsLock,
-          blockWifiChange: payload.enforceSettingsLock,
-          blockAppInstall: payload.enforceSettingsLock,
-          blockUsbDebug: payload.enforceSettingsLock,
+          blockWifiChange: false,
+          blockAppInstall: false,
+          blockUsbDebug: false,
+          blockVolumeAndInput: false,
         },
         actor
       );

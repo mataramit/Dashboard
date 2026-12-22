@@ -550,6 +550,61 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     [sendWs]
   );
 
+  // Keep host browser renderer unthrottled when minimized (prevents Chrome/Edge Efficiency Mode
+  // and background tab freezing from pausing WebRTC DataChannel & local OS agent forwarding).
+  useEffect(() => {
+    const isHostActive = isHosting || role === 'host';
+    if (!isHostActive || typeof window === 'undefined') return;
+
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    let ctx: AudioContext | null = null;
+    let osc: OscillatorNode | null = null;
+    try {
+      ctx = new AudioCtx();
+      osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 20;
+      gain.gain.value = 0.00001; // Effectively silent, keeps Chromium media thread awake
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+    } catch {
+      ctx = null;
+      osc = null;
+    }
+
+    const resumeAudioIfNeeded = () => {
+      if (ctx && ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', resumeAudioIfNeeded, { passive: true });
+    window.addEventListener('keydown', resumeAudioIfNeeded, { passive: true });
+
+    return () => {
+      window.removeEventListener('pointerdown', resumeAudioIfNeeded);
+      window.removeEventListener('keydown', resumeAudioIfNeeded);
+      try {
+        osc?.stop();
+      } catch {
+        // ignore
+      }
+      try {
+        void ctx?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [isHosting, role]);
+
   // Connect silently to Local OS Remote Control Agent (127.0.0.1:47892) only while hosting
   // so idle or viewer tabs never steal the agent's local socket from the active host tab.
   useEffect(() => {
@@ -572,12 +627,26 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
 
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let agentPingTimer: ReturnType<typeof setInterval> | null = null;
 
     const connectLocalAgent = () => {
       if (disposed) return;
       try {
         const ws = new WebSocket(LOCAL_AGENT_WS_URL);
         agentWsRef.current = ws;
+
+        ws.onopen = () => {
+          if (agentPingTimer) clearInterval(agentPingTimer);
+          agentPingTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: 'ping' }));
+              } catch {
+                // ignore
+              }
+            }
+          }, 10000);
+        };
 
         ws.onmessage = (event) => {
           try {
@@ -605,6 +674,10 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
         };
 
         ws.onclose = () => {
+          if (agentPingTimer) {
+            clearInterval(agentPingTimer);
+            agentPingTimer = null;
+          }
           if (agentWsRef.current === ws) {
             agentWsRef.current = null;
           }
@@ -638,6 +711,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
 
     return () => {
       disposed = true;
+      if (agentPingTimer) clearInterval(agentPingTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       try {
         agentWsRef.current?.close();

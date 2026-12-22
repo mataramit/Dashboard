@@ -1,27 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  Gauge,
-  ListFilter,
   MapPin,
   Pause,
   Play,
-  Radio,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
-  Smartphone,
   Wifi,
 } from 'lucide-react';
 import type { SupportedLocale } from '../../types/fleet';
-import { FeatureManualButton } from '../FeatureManualButton';
 
 interface AndroidWifiBridge {
   isAvailable: () => boolean;
-  getBridgeVersion?: () => string;
-  clearCacheAndData?: () => void;
-  saveBase64File?: (base64Data: string, fileName: string, mimeType: string) => boolean;
-  printPage?: (jobName: string) => boolean;
   hasWifiPermissions: () => boolean;
   requestPermissions: () => void;
   openLocationSettings?: () => void;
@@ -46,16 +35,12 @@ interface NativeWifiSnapshot {
   bssid: string;
   rssi: number | null;
   linkSpeedMbps: number | null;
-  txLinkSpeedMbps?: number;
-  rxLinkSpeedMbps?: number;
   frequencyMhz: number | null;
   channel: number | null;
   band: string;
   ipAddress: string;
   gatewayIp?: string;
   wifiStandard?: string;
-  deviceModel?: string;
-  androidVersion?: string;
   timestamp: number;
 }
 
@@ -75,35 +60,25 @@ interface BrowserNetInfo {
   supported: boolean;
   online: boolean;
   type?: string;
-  effectiveType?: string;
   downlinkMbps?: number;
-  rttMs?: number;
 }
 
 interface AutoProbeTelemetry {
-  active: boolean;
   online: boolean;
   rttMs: number | null;
   baselineRttMs: number | null;
-  excessDelayMs: number | null;
   jitterMs: number | null;
   packetLossPct: number;
   stabilityPct: number;
   estimatedDbm: number | null;
-  signalPercent: number | null;
-  clientIp: string | null;
-  edgeColo: string | null;
-  edgeCity: string | null;
-  lastSampledAt: number | null;
 }
-
-type AnalyzerMode = 'meter' | 'channel' | 'graph' | 'list';
 
 interface HistorySample {
   t: number;
   rssi: number;
-  rttMs: number | null;
 }
+
+type NativeSubView = 'summary' | 'channel' | 'list';
 
 const METER_MIN_DBM = -100;
 const METER_MAX_DBM = -10;
@@ -156,34 +131,20 @@ function rssiQualityColor(rssi: number | null): string {
   return 'text-rose-300';
 }
 
-function dbmToSignalPercent(dbm: number): number {
-  if (dbm >= -50) return 100;
-  if (dbm <= -100) return 0;
-  return Math.round(Math.max(0, Math.min(100, 2 * (dbm + 100))));
-}
-
 function readBrowserNetInfo(): BrowserNetInfo {
   if (typeof navigator === 'undefined') {
     return { supported: false, online: true };
   }
   const nav = navigator as Navigator & {
-    connection?: {
-      type?: string;
-      effectiveType?: string;
-      downlink?: number;
-      rtt?: number;
-    };
+    connection?: { type?: string; downlink?: number };
   };
   const conn = nav.connection;
-  const online = navigator.onLine;
-  if (!conn) return { supported: false, online };
+  if (!conn) return { supported: false, online: navigator.onLine };
   return {
     supported: true,
-    online,
+    online: navigator.onLine,
     type: conn.type,
-    effectiveType: conn.effectiveType,
     downlinkMbps: typeof conn.downlink === 'number' ? conn.downlink : undefined,
-    rttMs: typeof conn.rtt === 'number' ? conn.rtt : undefined,
   };
 }
 
@@ -194,28 +155,16 @@ function estimateDbmFromBaselineDelta(params: {
   downlinkMbps?: number;
 }): number {
   const { excessDelayMs, intraJitterMs, packetLossPct, downlinkMbps } = params;
-
   let dbm = -45;
-
-  if (excessDelayMs <= 12) {
-    dbm -= excessDelayMs * 0.35;
-  } else if (excessDelayMs <= 40) {
-    dbm -= 4.2 + (excessDelayMs - 12) * 0.4;
-  } else if (excessDelayMs <= 105) {
-    dbm -= 15.4 + (excessDelayMs - 40) * 0.22;
-  } else {
-    dbm -= 29.7 + Math.min(14, (excessDelayMs - 105) * 0.08);
-  }
-
-  const jitterPenalty = Math.max(0, intraJitterMs - 8) * 0.22;
-  dbm -= Math.min(10, jitterPenalty);
-
+  if (excessDelayMs <= 12) dbm -= excessDelayMs * 0.35;
+  else if (excessDelayMs <= 40) dbm -= 4.2 + (excessDelayMs - 12) * 0.4;
+  else if (excessDelayMs <= 105) dbm -= 15.4 + (excessDelayMs - 40) * 0.22;
+  else dbm -= 29.7 + Math.min(14, (excessDelayMs - 105) * 0.08);
+  dbm -= Math.min(10, Math.max(0, intraJitterMs - 8) * 0.22);
   dbm -= Math.min(22, packetLossPct * 0.45);
-
   if (typeof downlinkMbps === 'number' && downlinkMbps > 0 && downlinkMbps < 2) {
     dbm = Math.min(dbm, -72);
   }
-
   return Math.round(Math.max(-96, Math.min(-40, dbm)));
 }
 
@@ -227,11 +176,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timerId = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
-      method,
-      cache: 'no-store',
-      signal: controller.signal,
-    });
+    return await fetch(url, { method, cache: 'no-store', signal: controller.signal });
   } finally {
     window.clearTimeout(timerId);
   }
@@ -248,7 +193,7 @@ function getNativeBridge(): AndroidWifiBridge | null {
   }
 }
 
-function securityBadgeFromCaps(caps: string): string {
+function securityLabel(caps: string): string {
   if (!caps) return 'Open';
   if (caps.includes('WPA3')) return 'WPA3';
   if (caps.includes('WPA2')) return 'WPA2';
@@ -257,45 +202,30 @@ function securityBadgeFromCaps(caps: string): string {
   return 'Open';
 }
 
-export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
-  locale = 'id',
-}) => {
+export const WifiAnalyzerPanel: React.FC<{
+  locale?: SupportedLocale;
+  embedded?: boolean;
+}> = ({ locale = 'id', embedded = false }) => {
   const isId = locale === 'id';
-  const [mode, setMode] = useState<AnalyzerMode>('meter');
   const [paused, setPaused] = useState<boolean>(false);
-  const [channelBandFilter, setChannelBandFilter] = useState<'2.4 GHz' | '5 GHz'>(
-    '5 GHz'
-  );
+  const [nativeView, setNativeView] = useState<NativeSubView>('summary');
+  const [channelBandFilter, setChannelBandFilter] = useState<'2.4 GHz' | '5 GHz'>('5 GHz');
 
-  // Native Android Hardware Bridge state
-  const [nativeAvailable, setNativeAvailable] = useState<boolean>(() =>
-    Boolean(getNativeBridge())
-  );
-  const [nativeSnapshot, setNativeSnapshot] = useState<NativeWifiSnapshot | null>(
-    null
-  );
+  const [nativeAvailable, setNativeAvailable] = useState<boolean>(() => Boolean(getNativeBridge()));
+  const [nativeSnapshot, setNativeSnapshot] = useState<NativeWifiSnapshot | null>(null);
   const [nearbyAps, setNearbyAps] = useState<NativeNearbyAp[]>([]);
   const [scanningNative, setScanningNative] = useState<boolean>(false);
 
   const [history, setHistory] = useState<HistorySample[]>([]);
-  const [browserNet, setBrowserNet] = useState<BrowserNetInfo>(() =>
-    readBrowserNetInfo()
-  );
+  const [browserNet, setBrowserNet] = useState<BrowserNetInfo>(() => readBrowserNetInfo());
   const [autoTelemetry, setAutoTelemetry] = useState<AutoProbeTelemetry>({
-    active: false,
     online: typeof navigator !== 'undefined' ? navigator.onLine : true,
     rttMs: null,
     baselineRttMs: null,
-    excessDelayMs: null,
     jitterMs: null,
     packetLossPct: 0,
     stabilityPct: 100,
     estimatedDbm: null,
-    signalPercent: null,
-    clientIp: null,
-    edgeColo: null,
-    edgeCity: null,
-    lastSampledAt: null,
   });
 
   const baselineRttRef = useRef<number | null>(null);
@@ -303,8 +233,6 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
   const smoothedDbmRef = useRef<number | null>(null);
   const probeWindowRef = useRef<boolean[]>([]);
   const pollingInFlightRef = useRef<boolean>(false);
-  const warmedUpRef = useRef<boolean>(false);
-  const metaLoadedRef = useRef<boolean>(false);
   const lastBandAutoSetRef = useRef<boolean>(false);
 
   const clearStats = useCallback(() => {
@@ -323,37 +251,27 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
     }
     setNativeAvailable(true);
     try {
-      const rawSnap = bridge.getConnectionSnapshotJson();
-      const snap = JSON.parse(rawSnap) as NativeWifiSnapshot;
+      const snap = JSON.parse(bridge.getConnectionSnapshotJson()) as NativeWifiSnapshot;
       setNativeSnapshot(snap);
 
-      if (!lastBandAutoSetRef.current && snap.band) {
-        if (snap.band === '2.4 GHz' || snap.band === '5 GHz') {
-          setChannelBandFilter(snap.band);
-          lastBandAutoSetRef.current = true;
-        }
+      if (!lastBandAutoSetRef.current && (snap.band === '2.4 GHz' || snap.band === '5 GHz')) {
+        setChannelBandFilter(snap.band);
+        lastBandAutoSetRef.current = true;
       }
 
       if (snap.connected && typeof snap.rssi === 'number') {
-        const rssiVal = snap.rssi;
         setHistory((prev) => {
-          const next = [
-            ...prev,
-            { t: Date.now(), rssi: rssiVal, rttMs: null },
-          ];
-          return next.length > 90 ? next.slice(next.length - 90) : next;
+          const next = [...prev, { t: Date.now(), rssi: snap.rssi as number }];
+          return next.length > 60 ? next.slice(next.length - 60) : next;
         });
       }
 
       if (alsoReadNearby) {
-        const rawList = bridge.getNearbyNetworksJson();
-        const list = JSON.parse(rawList) as NativeNearbyAp[];
-        if (Array.isArray(list)) {
-          setNearbyAps(list);
-        }
+        const list = JSON.parse(bridge.getNearbyNetworksJson()) as NativeNearbyAp[];
+        if (Array.isArray(list)) setNearbyAps(list);
       }
     } catch {
-      // Ignore transient bridge parse errors
+      // Ignore transient bridge parse error
     }
     return true;
   }, []);
@@ -366,63 +284,27 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
       const netNow = readBrowserNetInfo();
       setBrowserNet(netNow);
 
-      let pingMeta: {
-        clientIp?: string | null;
-        colo?: string | null;
-        city?: string | null;
-      } = {};
-
-      if (!warmedUpRef.current || !metaLoadedRef.current) {
-        try {
-          const metaRes = await fetchWithTimeout(
-            `/api/speedtest/ping?t=${Date.now()}`,
-            3500,
-            'GET'
-          );
-          if (metaRes.ok) {
-            warmedUpRef.current = true;
-            metaLoadedRef.current = true;
-            pingMeta = (await metaRes
-              .json()
-              .catch(() => ({}))) as typeof pingMeta;
-          }
-        } catch {
-          // Proceed to burst probes
-        }
-      }
-
       const burstRtts: number[] = [];
       let burstSuccesses = 0;
-
       for (let i = 0; i < 3; i++) {
         const t0 = performance.now();
         try {
-          const res = await fetchWithTimeout(
-            `/api/speedtest/ping?b=${Date.now()}-${i}`,
-            2500,
-            'HEAD'
-          );
-          const elapsed = performance.now() - t0;
+          const res = await fetchWithTimeout(`/api/speedtest/ping?b=${Date.now()}-${i}`, 2500, 'HEAD');
           if (res.ok) {
             burstSuccesses += 1;
-            burstRtts.push(Math.max(1, Math.round(elapsed * 10) / 10));
+            burstRtts.push(Math.max(1, Math.round((performance.now() - t0) * 10) / 10));
           }
         } catch {
-          // Record individual burst failure
+          // Record failure
         }
       }
 
-      const probeOk = burstSuccesses > 0;
       const recentWindow = [...probeWindowRef.current];
-      for (let i = 0; i < 3; i++) {
-        recentWindow.push(i < burstSuccesses);
-      }
+      for (let i = 0; i < 3; i++) recentWindow.push(i < burstSuccesses);
       const trimmedWindow = recentWindow.slice(-30);
       probeWindowRef.current = trimmedWindow;
-
-      const failedCount = trimmedWindow.filter((ok) => !ok).length;
       const packetLossPct = Math.round(
-        (failedCount / Math.max(1, trimmedWindow.length)) * 100
+        (trimmedWindow.filter((ok) => !ok).length / Math.max(1, trimmedWindow.length)) * 100
       );
 
       let measuredRtt: number | null = null;
@@ -438,37 +320,31 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
           baselineRttRef.current = minRtt;
         } else if (minRtt < baselineRttRef.current) {
           baselineRttRef.current =
-            Math.round((baselineRttRef.current * 0.35 + minRtt * 0.65) * 10) /
-            10;
+            Math.round((baselineRttRef.current * 0.35 + minRtt * 0.65) * 10) / 10;
         } else {
           baselineRttRef.current =
-            Math.round((baselineRttRef.current * 0.96 + minRtt * 0.04) * 10) /
-            10;
+            Math.round((baselineRttRef.current * 0.96 + minRtt * 0.04) * 10) / 10;
         }
 
-        const intraSpread =
-          sorted.length >= 2 ? Math.max(0, medianRtt - minRtt) : 0;
+        const intraSpread = sorted.length >= 2 ? Math.max(0, medianRtt - minRtt) : 0;
         burstJitter =
-          Math.round(
-            (smoothedJitterRef.current * 0.6 + intraSpread * 0.4) * 10
-          ) / 10;
+          Math.round((smoothedJitterRef.current * 0.6 + intraSpread * 0.4) * 10) / 10;
         smoothedJitterRef.current = burstJitter;
       }
 
       const baseline = baselineRttRef.current ?? measuredRtt ?? 65;
       const excessDelayMs =
-        measuredRtt !== null
-          ? Math.max(0, Math.round((measuredRtt - baseline) * 10) / 10)
-          : 140;
+        measuredRtt !== null ? Math.max(0, Math.round((measuredRtt - baseline) * 10) / 10) : 140;
 
-      const rawDbm = probeOk
-        ? estimateDbmFromBaselineDelta({
-            excessDelayMs,
-            intraJitterMs: burstJitter,
-            packetLossPct,
-            downlinkMbps: netNow.downlinkMbps,
-          })
-        : -94;
+      const rawDbm =
+        burstSuccesses > 0
+          ? estimateDbmFromBaselineDelta({
+              excessDelayMs,
+              intraJitterMs: burstJitter,
+              packetLossPct,
+              downlinkMbps: netNow.downlinkMbps,
+            })
+          : -94;
 
       const smoothedDbm =
         smoothedDbmRef.current === null
@@ -478,39 +354,22 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
 
       const stabilityPct = Math.max(
         0,
-        Math.min(
-          100,
-          Math.round(100 - packetLossPct - Math.min(35, burstJitter * 0.8))
-        )
+        Math.min(100, Math.round(100 - packetLossPct - Math.min(35, burstJitter * 0.8)))
       );
 
       setAutoTelemetry((prev) => ({
-        active: true,
         online: netNow.online,
         rttMs: measuredRtt ?? prev.rttMs,
         baselineRttMs: baselineRttRef.current ?? prev.baselineRttMs,
-        excessDelayMs: probeOk ? excessDelayMs : prev.excessDelayMs,
         jitterMs: burstJitter,
         packetLossPct,
         stabilityPct,
         estimatedDbm: smoothedDbm,
-        signalPercent: dbmToSignalPercent(smoothedDbm),
-        clientIp: pingMeta.clientIp ?? prev.clientIp,
-        edgeColo: pingMeta.colo ?? prev.edgeColo,
-        edgeCity: pingMeta.city ?? prev.edgeCity,
-        lastSampledAt: Date.now(),
       }));
 
       setHistory((prev) => {
-        const next = [
-          ...prev,
-          {
-            t: Date.now(),
-            rssi: smoothedDbm,
-            rttMs: measuredRtt,
-          },
-        ];
-        return next.length > 60 ? next.slice(next.length - 60) : next;
+        const next = [...prev, { t: Date.now(), rssi: smoothedDbm }];
+        return next.length > 50 ? next.slice(next.length - 50) : next;
       });
     } finally {
       pollingInFlightRef.current = false;
@@ -546,35 +405,30 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
       } catch {
         // Ignore
       }
-
-      const handlePermOrScan = () => {
+      const handleEvent = () => {
         readNativeState(true);
         setScanningNative(false);
       };
-      window.addEventListener('aston-wifi-permissions', handlePermOrScan);
-      window.addEventListener('aston-wifi-scan-ready', handlePermOrScan);
-
+      window.addEventListener('aston-wifi-permissions', handleEvent);
+      window.addEventListener('aston-wifi-scan-ready', handleEvent);
       if (paused) {
         return () => {
-          window.removeEventListener('aston-wifi-permissions', handlePermOrScan);
-          window.removeEventListener('aston-wifi-scan-ready', handlePermOrScan);
+          window.removeEventListener('aston-wifi-permissions', handleEvent);
+          window.removeEventListener('aston-wifi-scan-ready', handleEvent);
         };
       }
-
       let tick = 0;
       const timer = window.setInterval(() => {
         tick += 1;
         readNativeState(tick % 6 === 0);
       }, 500);
-
       return () => {
         window.clearInterval(timer);
-        window.removeEventListener('aston-wifi-permissions', handlePermOrScan);
-        window.removeEventListener('aston-wifi-scan-ready', handlePermOrScan);
+        window.removeEventListener('aston-wifi-permissions', handleEvent);
+        window.removeEventListener('aston-wifi-scan-ready', handleEvent);
       };
     }
 
-    // Browser Fallback Mode
     void pollBrowserOnce();
     if (paused) return undefined;
     const timer = window.setInterval(() => {
@@ -589,57 +443,54 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
       : (autoTelemetry.estimatedDbm ?? null);
 
     if (history.length === 0) {
-      return {
-        current: fallbackVal,
-        max: fallbackVal,
-        min: fallbackVal,
-        avg: fallbackVal,
-        durationSec: 0,
-      };
+      return { current: fallbackVal, max: fallbackVal, min: fallbackVal, avg: fallbackVal };
     }
     const vals = history.map((h) => h.rssi);
-    const sum = vals.reduce((acc, v) => acc + v, 0);
-    const spanSec = Math.max(
-      0.5,
-      (history[history.length - 1].t - history[0].t) / 1000
-    );
     return {
       current: vals[vals.length - 1],
       max: Math.max(...vals),
       min: Math.min(...vals),
-      avg: Math.round((sum / vals.length) * 10) / 10,
-      durationSec: Math.round(spanSec * 10) / 10,
+      avg: Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10,
     };
-  }, [
-    autoTelemetry.estimatedDbm,
-    history,
-    nativeAvailable,
-    nativeSnapshot?.rssi,
-  ]);
+  }, [autoTelemetry.estimatedDbm, history, nativeAvailable, nativeSnapshot?.rssi]);
 
-  // Analog meter geometry
-  const dialW = 300;
-  const dialH = 148;
+  const signalQualityLabel = useMemo(() => {
+    const v = rssiStats.current;
+    if (v === null) return isId ? 'Mengukur' : 'Measuring';
+    if (v >= -55) return isId ? 'Kuat' : 'Strong';
+    if (v >= -67) return isId ? 'Baik' : 'Good';
+    if (v >= -75) return isId ? 'Cukup' : 'Fair';
+    return isId ? 'Lemah' : 'Weak';
+  }, [isId, rssiStats.current]);
+
+  const connectionLabel = useMemo(() => {
+    if (browserNet.type === 'wifi') return 'Wi-Fi';
+    if (browserNet.type === 'ethernet') return 'LAN';
+    if (browserNet.type === 'cellular') return isId ? 'Seluler' : 'Cellular';
+    return browserNet.online ? 'Online' : 'Offline';
+  }, [browserNet.online, browserNet.type, isId]);
+
+  // Compact analog dial
+  const dialW = 260;
+  const dialH = 122;
   const dialCx = dialW / 2;
-  const dialCy = 136;
-  const dialR = 112;
+  const dialCy = 114;
+  const dialR = 94;
   const currentRssi = rssiStats.current;
-  const needleDeg =
-    currentRssi !== null ? rssiToMeterDeg(currentRssi) : METER_START_DEG;
+  const needleDeg = currentRssi !== null ? rssiToMeterDeg(currentRssi) : METER_START_DEG;
   const needleTip = polarToCartesian(dialCx, dialCy, dialR - 8, needleDeg);
-  const needleBase = polarToCartesian(dialCx, dialCy, 14, needleDeg + 180);
+  const needleBase = polarToCartesian(dialCx, dialCy, 12, needleDeg + 180);
 
-  // Time graph coordinates (-100 bottom to -20 top)
+  // Compact time graph
   const graphW = 320;
-  const graphH = 128;
-  const graphLeft = 30;
-  const graphRight = graphW - 8;
-  const graphTop = 10;
-  const graphBottom = graphH - 18;
+  const graphH = 88;
+  const graphLeft = 28;
+  const graphRight = graphW - 6;
+  const graphTop = 6;
+  const graphBottom = graphH - 12;
   const dbmToGraphY = (dbm: number) => {
     const clamped = Math.max(-100, Math.min(-20, dbm));
-    const ratio = (clamped - -100) / (-20 - -100);
-    return graphBottom - ratio * (graphBottom - graphTop);
+    return graphBottom - ((clamped + 100) / 80) * (graphBottom - graphTop);
   };
 
   const mainGraphPath = useMemo(() => {
@@ -647,209 +498,143 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
     const plotW = graphRight - graphLeft;
     return history
       .map((pt, i) => {
-        const x =
-          graphLeft + (i / Math.max(1, history.length - 1)) * plotW;
+        const x = graphLeft + (i / Math.max(1, history.length - 1)) * plotW;
         const y = dbmToGraphY(pt.rssi);
         return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
       })
       .join(' ');
   }, [history, graphLeft, graphRight]);
 
-  const interferenceLevelLabel = useMemo(() => {
-    const jitter = autoTelemetry.jitterMs ?? 0;
-    const loss = autoTelemetry.packetLossPct;
-    const excess = autoTelemetry.excessDelayMs ?? 0;
-    if (!autoTelemetry.online || loss > 10 || jitter >= 25 || excess >= 80) {
-      return {
-        label: isId
-          ? 'Tinggi (Sinyal Lemah / Padat)'
-          : 'High Congestion / Weak Link',
-        color: 'text-rose-300 border-rose-400/35 bg-rose-500/10',
-      };
-    }
-    if (jitter >= 12 || loss > 0 || excess >= 30) {
-      return {
-        label: isId
-          ? 'Sedang (Ada Fluktuasi Ringan)'
-          : 'Moderate Fluctuation',
-        color: 'text-[#E7C675] border-[#D4A853]/35 bg-[#D4A853]/10',
-      };
-    }
-    return {
-      label: isId
-        ? 'Rendah (Koneksi Stabil & Bersih)'
-        : 'Low (Clean & Stable Link)',
-      color: 'text-emerald-300 border-emerald-400/35 bg-emerald-500/10',
-    };
-  }, [
-    autoTelemetry.excessDelayMs,
-    autoTelemetry.jitterMs,
-    autoTelemetry.online,
-    autoTelemetry.packetLossPct,
-    isId,
-  ]);
-
-  const connectionLabel = useMemo(() => {
-    if (browserNet.type === 'wifi') return 'Wi-Fi';
-    if (browserNet.type === 'ethernet') return 'Ethernet / LAN';
-    if (browserNet.type === 'cellular') return isId ? 'Data Seluler' : 'Cellular';
-    return browserNet.online ? 'Wi-Fi / Online' : 'Offline';
-  }, [browserNet.online, browserNet.type, isId]);
-
-  const signalQualityLabel = useMemo(() => {
-    if (currentRssi === null) return isId ? 'Mengukur...' : 'Measuring...';
-    if (currentRssi >= -55) return isId ? 'Sangat Kuat' : 'Excellent';
-    if (currentRssi >= -67) return isId ? 'Baik' : 'Good';
-    if (currentRssi >= -75) return isId ? 'Cukup' : 'Fair';
-    return isId ? 'Lemah' : 'Weak';
-  }, [currentRssi, isId]);
-
-  const filteredChannelAps = useMemo(() => {
-    return nearbyAps
-      .filter((ap) => ap.band === channelBandFilter && ap.channel > 0)
-      .slice(0, 12);
-  }, [channelBandFilter, nearbyAps]);
+  const filteredChannelAps = useMemo(
+    () => nearbyAps.filter((ap) => ap.band === channelBandFilter && ap.channel > 0).slice(0, 12),
+    [channelBandFilter, nearbyAps]
+  );
 
   const nativeNeedsPermission =
     nativeAvailable &&
     nativeSnapshot !== null &&
     (!nativeSnapshot.permissionGranted || !nativeSnapshot.locationEnabled);
 
+  const wrapperClass = embedded
+    ? 'p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0 h-full'
+    : 'bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0';
+
   return (
-    <section
-      aria-label="WiFi Signal Analyzer"
-      className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-3.5 sm:p-5 space-y-3.5 text-slate-100 overflow-hidden min-w-0 max-w-full"
-    >
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <Wifi className="w-4 h-4 sm:w-5 sm:h-5 text-[#E7C675] shrink-0" />
-            <h2 className="font-display text-sm sm:text-base font-bold text-white truncate">
-              WiFi Signal Analyzer
-            </h2>
-            {nativeAvailable ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/35">
-                <Smartphone className="w-3 h-3" />
-                <span>{isId ? 'Chip HP Asli' : 'Phone Hardware'}</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#132B52] text-slate-300 border border-[#254578]">
-                {isId ? 'Mode Browser (Est.)' : 'Browser Mode (Est.)'}
-              </span>
-            )}
-          </div>
-          <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 truncate">
-            {nativeAvailable
-              ? paused
-                ? isId
-                  ? 'Sensor Chip Wi-Fi Android · Dijeda'
-                  : 'Android Wi-Fi Hardware · Paused'
-                : isId
-                  ? 'Live Chip Wi-Fi Android (500ms)'
-                  : 'Live Android Wi-Fi Hardware (500ms)'
-              : paused
-                ? isId
-                  ? 'Kalibrasi Baseline Server · Dijeda'
-                  : 'Server Baseline Calibration · Paused'
-                : isId
-                  ? 'Otomatis Live · Kalibrasi Baseline Server'
-                  : 'Auto Live · Server Baseline Calibrated'}
-          </p>
+    <div aria-label="WiFi Signal" className={wrapperClass}>
+      {/* Compact Header */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-baseline gap-2 min-w-0">
+          <Wifi className="w-4 h-4 text-[#E7C675] shrink-0 self-center" aria-hidden="true" />
+          <h2 className="font-display text-sm sm:text-base font-bold text-white truncate">
+            WiFi Signal
+          </h2>
+          <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+            · {nativeAvailable ? (isId ? 'Chip HP' : 'Hardware') : isId ? 'Estimasi Browser' : 'Browser Est.'}
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setPaused((p) => !p)}
-            aria-label={paused ? 'Lanjutkan scan' : 'Jeda scan'}
-            className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+            aria-label={paused ? (isId ? 'Lanjut' : 'Resume') : isId ? 'Jeda' : 'Pause'}
+            className="min-h-[34px] min-w-[34px] rounded-lg bg-[#132B52] hover:bg-[#193768] text-slate-200 inline-flex items-center justify-center cursor-pointer"
           >
             {paused ? (
               <Play className="w-3.5 h-3.5 text-emerald-300" />
             ) : (
               <Pause className="w-3.5 h-3.5 text-[#E7C675]" />
             )}
-            <span className="hidden sm:inline">
-              {paused ? (isId ? 'Lanjut' : 'Resume') : isId ? 'Jeda' : 'Pause'}
-            </span>
           </button>
 
           <button
             type="button"
             onClick={triggerManualScan}
-            aria-label={isId ? 'Scan sekarang' : 'Scan now'}
-            className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+            aria-label="Scan"
+            className="min-h-[34px] min-w-[34px] rounded-lg bg-[#132B52] hover:bg-[#193768] text-slate-200 inline-flex items-center justify-center cursor-pointer"
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 text-[#E7C675] ${
-                scanningNative ? 'animate-spin' : ''
-              }`}
+              className={`w-3.5 h-3.5 text-[#E7C675] ${scanningNative ? 'animate-spin' : ''}`}
             />
-            <span className="hidden sm:inline">Scan</span>
           </button>
 
-          <FeatureManualButton
-            feature="it-wifi"
-            locale={locale}
-            compactMobile
-            className="!min-h-[36px] !min-w-[36px] !px-2.5"
-          />
+          <button
+            type="button"
+            onClick={clearStats}
+            aria-label="Reset"
+            className="min-h-[34px] min-w-[34px] rounded-lg bg-[#132B52] hover:bg-[#193768] text-slate-200 inline-flex items-center justify-center cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
-      {/* Native Permission / Location Prompt */}
+      {/* Native Android Sub-View Switcher (shown only when running inside Android APK) */}
+      {nativeAvailable && (
+        <div
+          role="tablist"
+          aria-label="Tampilan WiFi"
+          className="flex items-center gap-1 p-1 rounded-lg bg-[#071122] w-fit"
+        >
+          {(
+            [
+              { id: 'summary', label: isId ? 'Sinyal' : 'Signal' },
+              { id: 'channel', label: 'Channel' },
+              { id: 'list', label: `List (${nearbyAps.length})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={nativeView === tab.id}
+              onClick={() => setNativeView(tab.id)}
+              className={`px-3 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                nativeView === tab.id
+                  ? 'bg-[#D4A853] text-[#081428]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Permission Prompt on Native APK */}
       {nativeNeedsPermission && nativeSnapshot && (
-        <div className="rounded-xl border border-amber-400/45 bg-amber-500/15 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-          <div className="space-y-0.5 text-amber-100">
-            <p className="font-bold">
-              {!nativeSnapshot.permissionGranted
-                ? isId
-                  ? 'Izin Lokasi & Wi-Fi Diperlukan'
-                  : 'Location & Wi-Fi Permission Required'
-                : isId
-                  ? 'Aktifkan GPS / Lokasi HP'
-                  : 'Turn On Phone Location'}
-            </p>
-            <p className="text-[11px] text-amber-200/90">
-              {isId
-                ? 'Android mewajibkan izin & layanan Lokasi aktif agar RSSI dBm, SSID, BSSID, dan Channel asli terbaca.'
-                : 'Android requires Location permission and GPS service enabled to read exact RSSI, SSID, and Channel.'}
-            </p>
-          </div>
+        <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
+          <span>
+            {!nativeSnapshot.permissionGranted
+              ? isId
+                ? 'Izinkan akses Lokasi & Wi-Fi untuk dBm asli.'
+                : 'Allow Location & Wi-Fi access for exact dBm.'
+              : isId
+                ? 'Aktifkan GPS / Lokasi HP.'
+                : 'Enable device GPS / Location.'}
+          </span>
           <button
             type="button"
             onClick={() => {
               const bridge = getNativeBridge();
               if (!bridge) return;
-              if (!nativeSnapshot.permissionGranted) {
-                bridge.requestPermissions();
-              } else {
-                bridge.openLocationSettings?.();
-              }
+              if (!nativeSnapshot.permissionGranted) bridge.requestPermissions();
+              else bridge.openLocationSettings?.();
             }}
-            className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] font-bold text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer self-start sm:self-auto"
+            className="px-2.5 py-1 rounded-md bg-[#D4A853] text-[#081428] text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
           >
-            <MapPin className="w-3.5 h-3.5" />
-            <span>
-              {!nativeSnapshot.permissionGranted
-                ? isId
-                  ? 'Izinkan Akses'
-                  : 'Grant Access'
-                : isId
-                  ? 'Buka Pengaturan Lokasi'
-                  : 'Open Location'}
-            </span>
+            <MapPin className="w-3 h-3" />
+            {!nativeSnapshot.permissionGranted ? 'Izinkan' : 'Buka Lokasi'}
           </button>
         </div>
       )}
 
-      {/* Mode: Meter */}
-      {mode === 'meter' && (
-        <div className="space-y-3 min-w-0">
-          {/* Analog Signal dBm Dial */}
-          <div className="rounded-xl border border-[#1E3A63] bg-[#071122] p-3 sm:p-4 flex flex-col items-center">
-            <div className="w-full max-w-[310px]">
+      {/* Main Signal Summary View */}
+      {(!nativeAvailable || nativeView === 'summary') && (
+        <>
+          {/* Compact Analog Dial + Stats */}
+          <div className="flex flex-col items-center">
+            <div className="w-full max-w-[248px]">
               <svg
                 viewBox={`0 0 ${dialW} ${dialH}`}
                 className="w-full h-auto overflow-visible"
@@ -857,83 +642,45 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
                 aria-label={`RSSI ${currentRssi ?? 'mengukur'} dBm`}
               >
                 <path
-                  d={describeArc(
-                    dialCx,
-                    dialCy,
-                    dialR,
-                    METER_START_DEG,
-                    METER_START_DEG + METER_SWEEP_DEG
-                  )}
+                  d={describeArc(dialCx, dialCy, dialR, METER_START_DEG, METER_START_DEG + METER_SWEEP_DEG)}
                   fill="none"
                   stroke="#132B52"
-                  strokeWidth="18"
+                  strokeWidth="14"
                   strokeLinecap="round"
                 />
-
                 <path
-                  d={describeArc(
-                    dialCx,
-                    dialCy,
-                    dialR - 18,
-                    METER_START_DEG,
-                    rssiToMeterDeg(-70)
-                  )}
+                  d={describeArc(dialCx, dialCy, dialR - 14, METER_START_DEG, rssiToMeterDeg(-70))}
                   fill="none"
                   stroke="#F59E0B"
                   strokeOpacity="0.65"
-                  strokeWidth="5"
+                  strokeWidth="4"
                 />
                 <path
-                  d={describeArc(
-                    dialCx,
-                    dialCy,
-                    dialR - 18,
-                    rssiToMeterDeg(-70),
-                    METER_START_DEG + METER_SWEEP_DEG
-                  )}
+                  d={describeArc(dialCx, dialCy, dialR - 14, rssiToMeterDeg(-70), METER_START_DEG + METER_SWEEP_DEG)}
                   fill="none"
                   stroke="#34D399"
                   strokeOpacity="0.75"
-                  strokeWidth="5"
+                  strokeWidth="4"
                 />
 
-                {Array.from({ length: 46 }, (_, idx) => {
-                  const dbm = -100 + idx * 2;
+                {Array.from({ length: 10 }, (_, idx) => {
+                  const dbm = -100 + idx * 10;
                   const deg = rssiToMeterDeg(dbm);
-                  const isMajor = dbm % 10 === 0;
-                  const p1 = polarToCartesian(
-                    dialCx,
-                    dialCy,
-                    isMajor ? dialR - 13 : dialR - 8,
-                    deg
-                  );
+                  const p1 = polarToCartesian(dialCx, dialCy, dialR - 10, deg);
                   const p2 = polarToCartesian(dialCx, dialCy, dialR + 2, deg);
-                  const lblPos = polarToCartesian(
-                    dialCx,
-                    dialCy,
-                    dialR + 14,
-                    deg
-                  );
-
+                  const lbl = polarToCartesian(dialCx, dialCy, dialR + 13, deg);
                   return (
                     <g key={dbm}>
-                      <line
-                        x1={p1.x}
-                        y1={p1.y}
-                        x2={p2.x}
-                        y2={p2.y}
-                        stroke={isMajor ? '#E2E8F0' : '#475569'}
-                        strokeWidth={isMajor ? '1.8' : '1'}
-                      />
-                      {isMajor && dbm >= -90 && (
+                      <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="#94A3B8" strokeWidth="1.4" />
+                      {dbm >= -90 && dbm <= -20 && idx % 2 === 1 && (
                         <text
-                          x={lblPos.x}
-                          y={lblPos.y}
+                          x={lbl.x}
+                          y={lbl.y}
                           textAnchor="middle"
                           dominantBaseline="central"
-                          fill="#CBD5E1"
-                          fontSize="9.5"
-                          fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                          fill="#94A3B8"
+                          fontSize="9"
+                          fontFamily="ui-monospace, monospace"
                         >
                           {dbm}
                         </text>
@@ -942,183 +689,44 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
                   );
                 })}
 
-                <text
-                  x={dialCx}
-                  y={dialCy - 28}
-                  textAnchor="middle"
-                  fill="#94A3B8"
-                  fontSize="11"
-                  fontWeight="600"
-                >
-                  {nativeAvailable ? 'dBm (Hardware)' : 'dBm (Est.)'}
-                </text>
-
                 <line
                   x1={needleBase.x}
                   y1={needleBase.y}
                   x2={needleTip.x}
                   y2={needleTip.y}
                   stroke={currentRssi !== null ? '#EF4444' : '#475569'}
-                  strokeWidth="2.8"
+                  strokeWidth="2.4"
                   strokeLinecap="round"
-                  className="transition-all duration-300"
+                  className="transition-transform duration-300"
                 />
-                <circle
-                  cx={dialCx}
-                  cy={dialCy}
-                  r="5.5"
-                  fill={currentRssi !== null ? '#EF4444' : '#475569'}
-                />
+                <circle cx={dialCx} cy={dialCy} r="4.5" fill={currentRssi !== null ? '#EF4444' : '#475569'} />
               </svg>
             </div>
 
-            {/* Readout Row */}
-            <div className="w-full text-center space-y-1 pt-1">
-              <p
-                className={`font-mono tabular-nums text-2xl sm:text-3xl font-extrabold ${rssiQualityColor(
-                  currentRssi
-                )}`}
-              >
-                {nativeAvailable ? 'RSSI = ' : 'Signal ≈ '}
+            <div className="text-center -mt-1">
+              <p className={`font-mono tabular-nums text-2xl font-extrabold leading-tight ${rssiQualityColor(currentRssi)}`}>
                 {currentRssi !== null ? `${currentRssi} dBm` : '— dBm'}
               </p>
-              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-slate-300 font-mono tabular-nums">
-                <span>
-                  Max = {rssiStats.max !== null ? `${rssiStats.max} dBm` : '—'}
-                </span>
-                <span>
-                  Min = {rssiStats.min !== null ? `${rssiStats.min} dBm` : '—'}
-                </span>
-                <span className="text-[#E7C675] font-sans font-semibold">
-                  {signalQualityLabel}
-                </span>
-              </div>
-              <div className="flex items-center justify-center gap-2.5 text-xs text-slate-300 font-mono tabular-nums pt-0.5">
-                <span>
-                  Av. ={' '}
-                  {rssiStats.avg !== null
-                    ? `${rssiStats.avg.toFixed(1)} dBm (${rssiStats.durationSec.toFixed(1)} s)`
-                    : '—'}
-                </span>
-                <button
-                  type="button"
-                  onClick={clearStats}
-                  className="px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-[11px] font-sans font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Clear</span>
-                </button>
-              </div>
+              <p className="text-[11px] font-mono tabular-nums text-slate-300 mt-0.5">
+                {signalQualityLabel} · Max {rssiStats.max ?? '—'} · Min {rssiStats.min ?? '—'} · Av{' '}
+                {rssiStats.avg !== null ? rssiStats.avg.toFixed(1) : '—'}
+              </p>
             </div>
           </div>
 
-          {/* Connected AP / Telemetry Box */}
-          {nativeAvailable && nativeSnapshot ? (
-            <div className="rounded-xl border border-[#1E3A63] bg-[#071122] px-3.5 py-3 font-mono text-xs space-y-1 min-w-0">
-              <p className="text-white font-semibold truncate">
-                {nativeSnapshot.connected
-                  ? `Connected to "${nativeSnapshot.ssid || 'Wi-Fi'}"`
-                  : isId
-                    ? 'Wi-Fi Tidak Terhubung'
-                    : 'Wi-Fi Not Connected'}
-              </p>
-              <p className="text-slate-300 tabular-nums truncate">
-                MAC = {nativeSnapshot.bssid || '—'}
-              </p>
-              <p className="text-slate-300 tabular-nums">
-                Link Speed ={' '}
-                {nativeSnapshot.linkSpeedMbps
-                  ? `${nativeSnapshot.linkSpeedMbps} Mbps`
-                  : '—'}
-                {nativeSnapshot.wifiStandard
-                  ? ` · ${nativeSnapshot.wifiStandard}`
-                  : ''}
-              </p>
-              <p className="text-slate-300 tabular-nums truncate">
-                IP address = {nativeSnapshot.ipAddress || '—'}
-                {nativeSnapshot.gatewayIp
-                  ? ` · GW ${nativeSnapshot.gatewayIp}`
-                  : ''}
-              </p>
-              <p className="text-[#E7C675] tabular-nums">
-                Frequency ={' '}
-                {nativeSnapshot.frequencyMhz
-                  ? `${nativeSnapshot.frequencyMhz} MHz`
-                  : '—'}{' '}
-                {nativeSnapshot.channel
-                  ? `· Ch ${nativeSnapshot.channel}`
-                  : ''}
-                {nativeSnapshot.band ? ` (${nativeSnapshot.band})` : ''}
-              </p>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-[#1E3A63] bg-[#071122] px-3.5 py-3 font-mono text-xs space-y-1 min-w-0">
-              <p className="text-white font-semibold truncate">
-                Koneksi Aktif = {connectionLabel}
-              </p>
-              <p className="text-slate-300 tabular-nums">
-                Ping Server ={' '}
-                {autoTelemetry.rttMs !== null
-                  ? `${autoTelemetry.rttMs.toFixed(1)} ms`
-                  : isId
-                    ? 'mengukur...'
-                    : 'measuring...'}{' '}
-                (Floor{' '}
-                {autoTelemetry.baselineRttMs !== null
-                  ? `${autoTelemetry.baselineRttMs.toFixed(0)} ms`
-                  : '—'}
-                )
-              </p>
-              <p className="text-slate-300 tabular-nums">
-                Delay = +
-                {autoTelemetry.excessDelayMs !== null
-                  ? autoTelemetry.excessDelayMs.toFixed(1)
-                  : '0.0'}{' '}
-                ms · Jitter ={' '}
-                {autoTelemetry.jitterMs !== null
-                  ? `${autoTelemetry.jitterMs.toFixed(1)} ms`
-                  : '0.0 ms'}{' '}
-                · Stabil = {autoTelemetry.stabilityPct}%
-              </p>
-              <p className="text-slate-300 tabular-nums truncate">
-                IP = {autoTelemetry.clientIp || '—'}
-                {autoTelemetry.edgeColo ? ` · POP ${autoTelemetry.edgeColo}` : ''}
-                {autoTelemetry.edgeCity ? ` (${autoTelemetry.edgeCity})` : ''}
-              </p>
-              <div className="text-[11px] font-sans text-amber-200/90 pt-2 border-t border-[#1E3A63]/80 leading-relaxed space-y-2">
-                <p>
-                  {isId
-                    ? 'Browser Chrome memblokir akses langsung ke chip Wi-Fi HP sehingga angka di atas adalah estimasi dari ping server. Buka lewat APK Android Aston Mataram untuk membaca RSSI dBm asli, SSID, dan Channel langsung dari HP.'
-                    : 'Web browsers block direct Wi-Fi chip access, so values above are server-latency estimates. Open inside the Aston Android APK to read native hardware dBm, SSID, and Channel.'}
-                </p>
-                <a
-                  href="/Download/aim-dashboard.apk"
-                  download="aim-dashboard.apk"
-                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold whitespace-nowrap transition-colors"
-                >
-                  <span>{isId ? 'Download APK Android' : 'Download Android APK'}</span>
-                </a>
-              </div>
-            </div>
-          )}
-
-          {/* Mini Time-Series Signal Graph */}
-          <div className="rounded-xl border border-[#1E3A63] bg-[#071122] p-3">
+          {/* Compact History Graph */}
+          <div className="pt-2 border-t border-[#1E3A63]/80">
             <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-              <span>
-                {nativeAvailable
-                  ? 'RSSI Hardware History (dBm)'
-                  : 'Signal & Link Stability (dBm eq.)'}
-              </span>
-              <span className="font-mono">Time →</span>
+              <span>{nativeAvailable ? 'RSSI Live (dBm)' : isId ? 'Stabilitas Live (dBm est.)' : 'Live Stability (dBm est.)'}</span>
+              <span className="font-mono tabular-nums">{history.length} smp</span>
             </div>
             <svg
               viewBox={`0 0 ${graphW} ${graphH}`}
-              className="w-full h-28 sm:h-32 overflow-visible"
+              className="w-full h-[84px] overflow-visible"
               role="img"
-              aria-label="Grafik riwayat sinyal"
+              aria-label="Grafik sinyal live"
             >
-              {[-20, -40, -60, -80, -100].map((lvl) => {
+              {[-30, -60, -90].map((lvl) => {
                 const y = dbmToGraphY(lvl);
                 return (
                   <g key={lvl}>
@@ -1137,7 +745,7 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
                       textAnchor="end"
                       dominantBaseline="central"
                       fill="#64748B"
-                      fontSize="9"
+                      fontSize="8.5"
                       fontFamily="ui-monospace, monospace"
                     >
                       {lvl}
@@ -1145,7 +753,6 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
                   </g>
                 );
               })}
-
               {mainGraphPath ? (
                 <path
                   d={mainGraphPath}
@@ -1161,508 +768,196 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
                   y={(graphTop + graphBottom) / 2}
                   textAnchor="middle"
                   fill="#475569"
-                  fontSize="10"
+                  fontSize="9.5"
                 >
-                  {isId ? 'Mengumpulkan sampel...' : 'Collecting samples...'}
+                  {isId ? 'Mengumpulkan data…' : 'Collecting…'}
                 </text>
               )}
             </svg>
           </div>
-        </div>
-      )}
 
-      {/* Mode: Channel Spectrum (Native APK) OR Link Quality (Browser) */}
-      {mode === 'channel' && (
-        <div className="space-y-3 min-w-0">
-          {nativeAvailable ? (
-            <div className="rounded-xl border border-[#1E3A63] bg-[#071122] p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                  <Radio className="w-4 h-4 text-[#E7C675]" />
-                  <span>
-                    {isId ? 'Spektrum Channel Wi-Fi' : 'Wi-Fi Channel Spectrum'}
-                  </span>
-                </div>
-                <div className="inline-flex rounded-lg border border-[#1E3A63] bg-[#0E2242] p-0.5 text-[11px]">
-                  {(['2.4 GHz', '5 GHz'] as const).map((b) => (
-                    <button
-                      key={b}
-                      type="button"
-                      onClick={() => setChannelBandFilter(b)}
-                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                        channelBandFilter === b
-                          ? 'bg-[#D4A853] text-[#081428]'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {b}
-                    </button>
-                  ))}
-                </div>
+          {/* Flat Unboxed Key Metrics */}
+          {nativeAvailable && nativeSnapshot ? (
+            <div className="pt-3 border-t border-[#1E3A63]/80 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] min-w-0">
+              <div className="min-w-0">
+                <p className="text-slate-400">SSID</p>
+                <p className="text-white font-semibold truncate mt-0.5">
+                  {nativeSnapshot.connected ? nativeSnapshot.ssid || 'Wi-Fi' : '—'}
+                </p>
               </div>
-
-              {filteredChannelAps.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">
-                  {isId
-                    ? `Belum ada AP ${channelBandFilter} terdeteksi. Ketuk Scan untuk memindai.`
-                    : `No ${channelBandFilter} APs detected yet. Tap Scan.`}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <svg
-                    viewBox="0 0 340 160"
-                    className="w-full h-44 sm:h-52 overflow-visible"
-                    role="img"
-                    aria-label={`Grafik channel ${channelBandFilter}`}
-                  >
-                    {[-30, -50, -70, -90].map((lvl) => {
-                      const y =
-                        135 -
-                        ((lvl - -100) / (-20 - -100)) * (135 - 15);
-                      return (
-                        <g key={lvl}>
-                          <line
-                            x1="28"
-                            y1={y}
-                            x2="332"
-                            y2={y}
-                            stroke="#1E3A63"
-                            strokeDasharray="2 3"
-                            strokeWidth="1"
-                          />
-                          <text
-                            x="24"
-                            y={y}
-                            textAnchor="end"
-                            dominantBaseline="central"
-                            fill="#64748B"
-                            fontSize="8.5"
-                            fontFamily="ui-monospace, monospace"
-                          >
-                            {lvl}
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                    <line
-                      x1="28"
-                      y1="135"
-                      x2="332"
-                      y2="135"
-                      stroke="#334155"
-                      strokeWidth="1"
-                    />
-
-                    {(channelBandFilter === '2.4 GHz'
-                      ? [1, 3, 6, 9, 11, 13]
-                      : [36, 48, 60, 100, 132, 149, 161]
-                    ).map((ch) => {
-                      const minCh = channelBandFilter === '2.4 GHz' ? 0 : 32;
-                      const maxCh = channelBandFilter === '2.4 GHz' ? 14 : 170;
-                      const x = 34 + ((ch - minCh) / (maxCh - minCh)) * 292;
-                      return (
-                        <text
-                          key={ch}
-                          x={x}
-                          y="148"
-                          textAnchor="middle"
-                          fill="#94A3B8"
-                          fontSize="8.5"
-                          fontFamily="ui-monospace, monospace"
-                        >
-                          {ch}
-                        </text>
-                      );
-                    })}
-
-                    {filteredChannelAps.map((ap, idx) => {
-                      const minCh = channelBandFilter === '2.4 GHz' ? 0 : 32;
-                      const maxCh = channelBandFilter === '2.4 GHz' ? 14 : 170;
-                      const cx =
-                        34 +
-                        (Math.max(minCh, Math.min(maxCh, ap.channel)) - minCh) /
-                          (maxCh - minCh) *
-                          292;
-                      const halfW =
-                        channelBandFilter === '2.4 GHz'
-                          ? ap.channelWidthMhz >= 40
-                            ? 44
-                            : 24
-                          : ap.channelWidthMhz >= 80
-                            ? 22
-                            : 12;
-                      const peakY =
-                        135 -
-                        ((Math.max(-100, Math.min(-20, ap.rssi)) - -100) /
-                          (-20 - -100)) *
-                          (135 - 15);
-                      const color = ap.isConnected
-                        ? '#22D3EE'
-                        : AP_COLORS[(idx + 1) % AP_COLORS.length];
-                      const d = `M ${(cx - halfW).toFixed(1)} 135 Q ${cx.toFixed(
-                        1
-                      )} ${(peakY - (135 - peakY) * 0.25).toFixed(1)} ${(
-                        cx + halfW
-                      ).toFixed(1)} 135`;
-
-                      return (
-                        <g key={`${ap.bssid}-${idx}`}>
-                          <path
-                            d={d}
-                            fill={color}
-                            fillOpacity={ap.isConnected ? '0.24' : '0.1'}
-                            stroke={color}
-                            strokeWidth={ap.isConnected ? '2.2' : '1.4'}
-                          />
-                          {idx < 5 && (
-                            <text
-                              x={cx}
-                              y={Math.max(12, peakY - 4)}
-                              textAnchor="middle"
-                              fill={color}
-                              fontSize="8"
-                              fontWeight={ap.isConnected ? 'bold' : 'normal'}
-                            >
-                              {ap.ssid.slice(0, 12)} ({ap.channel})
-                            </text>
-                          )}
-                        </g>
-                      );
-                    })}
-                  </svg>
-
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {filteredChannelAps.slice(0, 6).map((ap, idx) => {
-                      const color = ap.isConnected
-                        ? '#22D3EE'
-                        : AP_COLORS[(idx + 1) % AP_COLORS.length];
-                      return (
-                        <span
-                          key={`${ap.bssid}-chip-${idx}`}
-                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-[#1E3A63] bg-[#0E2242] text-[10px] font-mono"
-                        >
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: color }}
-                          />
-                          <span className="text-white truncate max-w-[110px]">
-                            {ap.ssid}
-                          </span>
-                          <span className="text-slate-400">
-                            Ch {ap.channel} · {ap.rssi} dBm
-                          </span>
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              <div className="min-w-0">
+                <p className="text-slate-400">Channel</p>
+                <p className="font-mono tabular-nums text-[#E7C675] truncate mt-0.5">
+                  {nativeSnapshot.channel ? `Ch ${nativeSnapshot.channel}` : '—'}{' '}
+                  {nativeSnapshot.band ? `(${nativeSnapshot.band})` : ''}
+                </p>
+              </div>
+              <div className="min-w-0">
+                <p className="text-slate-400">Link Speed</p>
+                <p className="font-mono tabular-nums text-white truncate mt-0.5">
+                  {nativeSnapshot.linkSpeedMbps ? `${nativeSnapshot.linkSpeedMbps} Mbps` : '—'}
+                </p>
+              </div>
+              <div className="min-w-0">
+                <p className="text-slate-400">IP</p>
+                <p className="font-mono tabular-nums text-slate-200 truncate mt-0.5">
+                  {nativeSnapshot.ipAddress || '—'}
+                </p>
+              </div>
             </div>
           ) : (
-            <div className="rounded-xl border border-[#1E3A63] bg-[#071122] p-3.5 sm:p-4 space-y-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-white">
+            <div className="pt-3 border-t border-[#1E3A63]/80 space-y-2.5 text-[11px] min-w-0">
+              <div className="grid grid-cols-4 gap-2 min-w-0">
+                <div className="min-w-0">
+                  <p className="text-slate-400">{isId ? 'Tipe' : 'Type'}</p>
+                  <p className="text-white font-semibold truncate mt-0.5">{connectionLabel}</p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-slate-400">Ping</p>
+                  <p className="font-mono tabular-nums text-white truncate mt-0.5">
+                    {autoTelemetry.rttMs !== null ? `${Math.round(autoTelemetry.rttMs)} ms` : '—'}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-slate-400">Jitter</p>
+                  <p className="font-mono tabular-nums text-white truncate mt-0.5">
+                    {autoTelemetry.jitterMs !== null ? `${autoTelemetry.jitterMs.toFixed(1)} ms` : '—'}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-slate-400">{isId ? 'Stabil' : 'Stable'}</p>
+                  <p className="font-mono tabular-nums text-emerald-300 truncate mt-0.5">
+                    {autoTelemetry.stabilityPct}%
+                  </p>
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                <span>
                   {isId
-                    ? 'Analisis Kualitas & Kepadatan Link'
-                    : 'Link Quality & Congestion Check'}
+                    ? 'Untuk dBm & channel asli, buka via APK Android.'
+                    : 'Use Android APK for native dBm & channel scan.'}
                 </span>
-                <span className="font-mono tabular-nums text-[#E7C675] font-bold">
-                  {autoTelemetry.stabilityPct}% {isId ? 'Stabil' : 'Stable'}
-                </span>
-              </div>
-
-              <div
-                className={`rounded-xl border px-3 py-2.5 text-xs font-semibold ${interferenceLevelLabel.color}`}
-              >
-                {interferenceLevelLabel.label}
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 font-mono text-center">
-                <div className="rounded-lg border border-[#1E3A63] bg-[#0E2242] p-2.5">
-                  <p className="text-[10px] text-slate-400">Delay</p>
-                  <p className="text-xs sm:text-sm font-bold text-white tabular-nums mt-0.5">
-                    +
-                    {autoTelemetry.excessDelayMs !== null
-                      ? `${autoTelemetry.excessDelayMs.toFixed(1)} ms`
-                      : '—'}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-[#1E3A63] bg-[#0E2242] p-2.5">
-                  <p className="text-[10px] text-slate-400">Jitter</p>
-                  <p className="text-xs sm:text-sm font-bold text-cyan-300 tabular-nums mt-0.5">
-                    {autoTelemetry.jitterMs !== null
-                      ? `${autoTelemetry.jitterMs.toFixed(1)} ms`
-                      : '—'}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-[#1E3A63] bg-[#0E2242] p-2.5">
-                  <p className="text-[10px] text-slate-400">Packet Drop</p>
-                  <p className="text-xs sm:text-sm font-bold text-emerald-300 tabular-nums mt-0.5">
-                    {autoTelemetry.packetLossPct}%
-                  </p>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-[#1E3A63] bg-[#0E2242] p-3 space-y-1.5 text-[11px] text-slate-300">
-                <p className="font-semibold text-white">
-                  {isId ? 'Panduan Cepat Membaca Sinyal' : 'Quick Signal Guide'}
-                </p>
-                <p>
-                  <span className="text-emerald-300 font-mono">-30 s/d -60 dBm</span> :{' '}
-                  {isId
-                    ? 'Sinyal sangat bagus untuk video call, IPTV & PMS.'
-                    : 'Strong signal for video calls, IPTV & PMS.'}
-                </p>
-                <p>
-                  <span className="text-[#E7C675] font-mono">-61 s/d -72 dBm</span> :{' '}
-                  {isId
-                    ? 'Sinyal cukup baik untuk browsing & operasional.'
-                    : 'Good coverage for browsing and operations.'}
-                </p>
-                <p>
-                  <span className="text-rose-300 font-mono">&lt; -72 dBm</span> :{' '}
-                  {isId
-                    ? 'Sinyal lemah — cek jarak ke Access Point terdekat.'
-                    : 'Weak link — check distance to nearest AP.'}
-                </p>
-              </div>
+                <a
+                  href="/Download/aim-dashboard.apk"
+                  download="aim-dashboard.apk"
+                  className="text-[#E7C675] font-semibold hover:underline whitespace-nowrap shrink-0"
+                >
+                  {isId ? 'Unduh APK' : 'Download APK'}
+                </a>
+              </p>
             </div>
           )}
-        </div>
+        </>
       )}
 
-      {/* Time-Series Graph Mode */}
-      {mode === 'graph' && (
-        <div className="space-y-3 min-w-0">
-          <div className="rounded-xl border border-[#1E3A63] bg-[#071122] p-3">
-            <div className="flex items-center justify-between text-xs text-slate-300 mb-2">
-              <span className="font-semibold">
-                {nativeAvailable
-                  ? isId
-                    ? 'Grafik RSSI Hardware Real-Time'
-                    : 'Real-Time Hardware RSSI Graph'
-                  : isId
-                    ? 'Grafik Stabilitas Sinyal Real-Time'
-                    : 'Real-Time Link Stability Graph'}
-              </span>
-              <button
-                type="button"
-                onClick={clearStats}
-                className="text-[11px] text-[#E7C675] hover:underline cursor-pointer"
-              >
-                {isId ? 'Reset Grafik' : 'Reset Graph'}
-              </button>
+      {/* Native APK: Channel Spectrum */}
+      {nativeAvailable && nativeView === 'channel' && (
+        <div className="space-y-3 flex-1 flex flex-col justify-center min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-white">
+              {isId ? 'Spektrum Channel' : 'Channel Spectrum'}
+            </span>
+            <div className="inline-flex rounded-lg bg-[#071122] p-0.5 text-[11px]">
+              {(['2.4 GHz', '5 GHz'] as const).map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => setChannelBandFilter(b)}
+                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                    channelBandFilter === b
+                      ? 'bg-[#D4A853] text-[#081428]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {b}
+                </button>
+              ))}
             </div>
-            <svg
-              viewBox={`0 0 ${graphW} ${graphH + 22}`}
-              className="w-full h-44 sm:h-52 overflow-visible"
-              role="img"
-              aria-label="Grafik sinyal real-time"
-            >
-              {[-20, -40, -60, -80, -100].map((lvl) => {
-                const y = dbmToGraphY(lvl);
+          </div>
+
+          {filteredChannelAps.length === 0 ? (
+            <p className="py-10 text-center text-xs text-slate-400">
+              {isId
+                ? `Belum ada AP ${channelBandFilter}. Ketuk Scan.`
+                : `No ${channelBandFilter} APs found. Tap Scan.`}
+            </p>
+          ) : (
+            <svg viewBox="0 0 340 160" className="w-full h-48 overflow-visible" role="img" aria-label={`Channel ${channelBandFilter}`}>
+              {[-30, -50, -70, -90].map((lvl) => {
+                const y = 135 - ((lvl + 100) / 80) * 120;
                 return (
                   <g key={lvl}>
-                    <line
-                      x1={graphLeft}
-                      y1={y}
-                      x2={graphRight}
-                      y2={y}
-                      stroke="#1E3A63"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x={graphLeft - 4}
-                      y={y}
-                      textAnchor="end"
-                      dominantBaseline="central"
-                      fill="#64748B"
-                      fontSize="9"
-                      fontFamily="ui-monospace, monospace"
-                    >
+                    <line x1="28" y1={y} x2="332" y2={y} stroke="#1E3A63" strokeDasharray="2 3" strokeWidth="1" />
+                    <text x="24" y={y} textAnchor="end" dominantBaseline="central" fill="#64748B" fontSize="8.5" fontFamily="ui-monospace, monospace">
                       {lvl}
                     </text>
                   </g>
                 );
               })}
-
-              {mainGraphPath ? (
-                <path
-                  d={mainGraphPath}
-                  fill="none"
-                  stroke="#22D3EE"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              ) : (
-                <text
-                  x={(graphLeft + graphRight) / 2}
-                  y={(graphTop + graphBottom) / 2}
-                  textAnchor="middle"
-                  fill="#475569"
-                  fontSize="10"
-                >
-                  {isId ? 'Mengumpulkan sampel...' : 'Collecting samples...'}
-                </text>
-              )}
+              <line x1="28" y1="135" x2="332" y2="135" stroke="#334155" strokeWidth="1" />
+              {(channelBandFilter === '2.4 GHz' ? [1, 6, 11, 13] : [36, 48, 60, 100, 132, 149, 161]).map((ch) => {
+                const minCh = channelBandFilter === '2.4 GHz' ? 0 : 32;
+                const maxCh = channelBandFilter === '2.4 GHz' ? 14 : 170;
+                const x = 34 + ((ch - minCh) / (maxCh - minCh)) * 292;
+                return (
+                  <text key={ch} x={x} y="148" textAnchor="middle" fill="#94A3B8" fontSize="8.5" fontFamily="ui-monospace, monospace">
+                    {ch}
+                  </text>
+                );
+              })}
+              {filteredChannelAps.map((ap, idx) => {
+                const minCh = channelBandFilter === '2.4 GHz' ? 0 : 32;
+                const maxCh = channelBandFilter === '2.4 GHz' ? 14 : 170;
+                const cx = 34 + ((Math.max(minCh, Math.min(maxCh, ap.channel)) - minCh) / (maxCh - minCh)) * 292;
+                const halfW = channelBandFilter === '2.4 GHz' ? (ap.channelWidthMhz >= 40 ? 44 : 24) : ap.channelWidthMhz >= 80 ? 22 : 12;
+                const peakY = 135 - ((Math.max(-100, Math.min(-20, ap.rssi)) + 100) / 80) * 120;
+                const color = ap.isConnected ? '#22D3EE' : AP_COLORS[(idx + 1) % AP_COLORS.length];
+                const d = `M ${(cx - halfW).toFixed(1)} 135 Q ${cx.toFixed(1)} ${(peakY - (135 - peakY) * 0.25).toFixed(1)} ${(cx + halfW).toFixed(1)} 135`;
+                return (
+                  <g key={`${ap.bssid}-${idx}`}>
+                    <path d={d} fill={color} fillOpacity={ap.isConnected ? '0.24' : '0.1'} stroke={color} strokeWidth={ap.isConnected ? '2.2' : '1.4'} />
+                    {idx < 5 && (
+                      <text x={cx} y={Math.max(12, peakY - 4)} textAnchor="middle" fill={color} fontSize="8">
+                        {ap.ssid.slice(0, 12)} ({ap.channel})
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
             </svg>
-          </div>
-
-          <div className="rounded-lg border border-[#1E3A63] bg-[#071122] px-3 py-2 flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-white truncate">
-              <span className="inline-block w-2 h-2 rounded-full mr-1.5 bg-cyan-400" />
-              {nativeAvailable && nativeSnapshot?.ssid
-                ? `${nativeSnapshot.ssid} (Ch ${nativeSnapshot.channel ?? '—'})`
-                : connectionLabel}
-            </span>
-            <span className="font-mono tabular-nums text-slate-300 shrink-0">
-              {currentRssi !== null ? `${currentRssi} dBm` : '—'}
-              {nativeAvailable && nativeSnapshot?.linkSpeedMbps
-                ? ` · ${nativeSnapshot.linkSpeedMbps} Mbps`
-                : autoTelemetry.rttMs !== null
-                  ? ` · ${autoTelemetry.rttMs.toFixed(1)} ms`
-                  : ''}
-            </span>
-          </div>
+          )}
         </div>
       )}
 
-      {/* Nearby AP List (Native APK) OR Telemetry Detail (Browser) */}
-      {mode === 'list' && (
-        <div className="space-y-2.5 min-w-0">
-          {nativeAvailable ? (
-            <div className="rounded-xl border border-[#1E3A63] bg-[#071122] overflow-hidden">
-              <div className="px-3.5 py-2.5 border-b border-[#1E3A63] flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-white">
-                  {isId
-                    ? `Daftar Wi-Fi Sekitar (${nearbyAps.length})`
-                    : `Nearby Networks (${nearbyAps.length})`}
-                </span>
-                <button
-                  type="button"
-                  onClick={triggerManualScan}
-                  className="text-[11px] font-semibold text-[#E7C675] hover:underline cursor-pointer"
-                >
-                  {scanningNative
-                    ? isId
-                      ? 'Memindai...'
-                      : 'Scanning...'
-                    : isId
-                      ? 'Scan Ulang'
-                      : 'Rescan'}
-                </button>
-              </div>
-              {nearbyAps.length === 0 ? (
-                <div className="p-5 text-center text-xs text-slate-400">
-                  {isId
-                    ? 'Belum ada daftar Wi-Fi sekitar. Pastikan izin Lokasi aktif lalu ketuk Scan Ulang.'
-                    : 'No nearby networks yet. Ensure Location is enabled and tap Rescan.'}
-                </div>
-              ) : (
-                <div className="divide-y divide-[#1E3A63] max-h-80 overflow-y-auto">
-                  {nearbyAps.map((ap, idx) => (
-                    <div
-                      key={`${ap.bssid}-${idx}`}
-                      className={`px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs ${
-                        ap.isConnected ? 'bg-cyan-500/10' : ''
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-bold text-white truncate">
-                            {ap.ssid}
-                          </span>
-                          {ap.isConnected && (
-                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-400/35 text-[10px] font-bold shrink-0">
-                              Aktif
-                            </span>
-                          )}
-                        </div>
-                        <p className="font-mono text-[11px] text-slate-400 truncate">
-                          {ap.bssid} · {ap.band} Ch {ap.channel} (
-                          {ap.channelWidthMhz}MHz) ·{' '}
-                          {securityBadgeFromCaps(ap.capabilities)}
-                        </p>
-                      </div>
-                      <span
-                        className={`font-mono tabular-nums font-bold shrink-0 ${rssiQualityColor(
-                          ap.rssi
-                        )}`}
-                      >
-                        {ap.rssi} dBm
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+      {/* Native APK: Nearby AP List */}
+      {nativeAvailable && nativeView === 'list' && (
+        <div className="flex-1 min-w-0">
+          {nearbyAps.length === 0 ? (
+            <p className="py-10 text-center text-xs text-slate-400">
+              {isId ? 'Belum ada jaringan terdeteksi. Ketuk Scan.' : 'No nearby networks. Tap Scan.'}
+            </p>
           ) : (
-            <div className="rounded-xl border border-[#1E3A63] bg-[#071122] divide-y divide-[#1E3A63] text-xs overflow-hidden">
-              {[
-                {
-                  label: isId ? 'Jenis Koneksi' : 'Connection Type',
-                  value: connectionLabel,
-                },
-                {
-                  label: isId ? 'Estimasi Sinyal' : 'Estimated Signal',
-                  value:
-                    currentRssi !== null
-                      ? `${currentRssi} dBm (${autoTelemetry.signalPercent ?? 0}%) · ${signalQualityLabel}`
-                      : '—',
-                },
-                {
-                  label: isId ? 'Ping Server / Baseline' : 'Server Ping / Baseline',
-                  value: `${
-                    autoTelemetry.rttMs !== null
-                      ? `${autoTelemetry.rttMs.toFixed(1)} ms`
-                      : '—'
-                  } / ${
-                    autoTelemetry.baselineRttMs !== null
-                      ? `${autoTelemetry.baselineRttMs.toFixed(1)} ms`
-                      : '—'
-                  }`,
-                },
-                {
-                  label: isId ? 'Delay & Jitter' : 'Excess Delay & Jitter',
-                  value: `+${
-                    autoTelemetry.excessDelayMs !== null
-                      ? `${autoTelemetry.excessDelayMs.toFixed(1)} ms`
-                      : '0.0 ms'
-                  } · Jitter ${
-                    autoTelemetry.jitterMs !== null
-                      ? `${autoTelemetry.jitterMs.toFixed(1)} ms`
-                      : '0.0 ms'
-                  }`,
-                },
-                {
-                  label: 'Downlink Browser',
-                  value:
-                    browserNet.downlinkMbps !== undefined
-                      ? `~${browserNet.downlinkMbps} Mbps${
-                          browserNet.effectiveType
-                            ? ` (${browserNet.effectiveType.toUpperCase()})`
-                            : ''
-                        }`
-                      : isId
-                        ? 'Tidak dilaporkan browser'
-                        : 'Not exposed by browser',
-                },
-                {
-                  label: 'IP & Edge Server',
-                  value: `${autoTelemetry.clientIp || '—'}${
-                    autoTelemetry.edgeColo ? ` · ${autoTelemetry.edgeColo}` : ''
-                  }${autoTelemetry.edgeCity ? ` (${autoTelemetry.edgeCity})` : ''}`,
-                },
-              ].map((row) => (
+            <div className="divide-y divide-[#1E3A63] max-h-72 overflow-y-auto">
+              {nearbyAps.map((ap, idx) => (
                 <div
-                  key={row.label}
-                  className="px-3.5 py-2.5 flex items-center justify-between gap-3 min-w-0"
+                  key={`${ap.bssid}-${idx}`}
+                  className={`py-2 flex items-center justify-between gap-3 text-xs ${
+                    ap.isConnected ? 'text-cyan-200' : ''
+                  }`}
                 >
-                  <span className="text-slate-400 shrink-0">{row.label}</span>
-                  <span className="font-mono tabular-nums text-white text-right truncate">
-                    {row.value}
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-white truncate">
+                      {ap.ssid}
+                      {ap.isConnected ? (
+                        <span className="text-cyan-300 font-normal"> · Aktif</span>
+                      ) : null}
+                    </p>
+                    <p className="font-mono text-[11px] text-slate-400 truncate">
+                      {ap.band} Ch {ap.channel} · {securityLabel(ap.capabilities)}
+                    </p>
+                  </div>
+                  <span className={`font-mono tabular-nums font-bold shrink-0 ${rssiQualityColor(ap.rssi)}`}>
+                    {ap.rssi} dBm
                   </span>
                 </div>
               ))}
@@ -1670,54 +965,6 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
           )}
         </div>
       )}
-
-      {/* Bottom Mode Switcher */}
-      <div
-        role="tablist"
-        aria-label="Mode WiFi Analyzer"
-        className="grid grid-cols-4 gap-1.5 rounded-xl border border-[#1E3A63] bg-[#071122] p-1"
-      >
-        {(
-          [
-            { id: 'meter', label: 'Meter', icon: Gauge },
-            {
-              id: 'channel',
-              label: nativeAvailable
-                ? 'Channel'
-                : isId
-                  ? 'Kualitas'
-                  : 'Quality',
-              icon: nativeAvailable ? Radio : ShieldCheck,
-            },
-            { id: 'graph', label: isId ? 'Grafik' : 'Graph', icon: Activity },
-            {
-              id: 'list',
-              label: nativeAvailable ? 'List' : 'Detail',
-              icon: ListFilter,
-            },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = mode === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setMode(tab.id)}
-              className={`min-h-[40px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 transition-colors cursor-pointer ${
-                active
-                  ? 'bg-[#D4A853] text-[#081428]'
-                  : 'text-slate-300 hover:text-white hover:bg-[#132B52]'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
-    </section>
+    </div>
   );
 };

@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Gauge,
   Monitor,
   ScreenShare,
   ShieldCheck,
@@ -81,17 +80,10 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
         icon: Monitor,
       });
     }
-    if (canItSpeedtest) {
-      list.push({
-        id: 'it-speedtest',
-        label: 'Speedtest',
-        icon: Gauge,
-      });
-    }
-    if (canItWifi) {
+    if (canItWifi || canItSpeedtest) {
       list.push({
         id: 'it-wifi',
-        label: 'WiFi Signal',
+        label: 'Wifi',
         icon: Wifi,
       });
     }
@@ -124,8 +116,7 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
   const [subTab, setSubTab] = useState<ItSubTab>(() => {
     if (canSignage) return 'signage';
     if (canDashboardTv) return 'dashboard-tv';
-    if (canItSpeedtest) return 'it-speedtest';
-    if (canItWifi) return 'it-wifi';
+    if (canItWifi || canItSpeedtest) return 'it-wifi';
     if (canRemote) return 'remote';
     return 'users';
   });
@@ -140,11 +131,11 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
   }, [subTab, visibleSubTabs]);
 
   useEffect(() => {
-    if (
-      requestedSubTab &&
-      visibleSubTabs.some((t) => t.id === requestedSubTab.tab)
-    ) {
-      setSubTab(requestedSubTab.tab);
+    if (!requestedSubTab) return;
+    const mappedTab: ItSubTab =
+      requestedSubTab.tab === 'it-speedtest' ? 'it-wifi' : requestedSubTab.tab;
+    if (visibleSubTabs.some((t) => t.id === mappedTab)) {
+      setSubTab(mappedTab);
     }
   }, [requestedSubTab, visibleSubTabs]);
 
@@ -248,12 +239,14 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
         />
       )}
 
-      {subTab === 'it-speedtest' && canItSpeedtest && (
-        <SpeedtestPanel locale={locale} />
-      )}
-
-      {subTab === 'it-wifi' && canItWifi && (
-        <WifiAnalyzerPanel locale={locale} />
+      {subTab === 'it-wifi' && (canItWifi || canItSpeedtest) && (
+        <section
+          aria-label="Wifi"
+          className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[#1E3A63] items-stretch min-w-0 max-w-full"
+        >
+          <SpeedtestPanel locale={locale} embedded />
+          <WifiAnalyzerPanel locale={locale} embedded />
+        </section>
       )}
 
       {subTab === 'remote' && canRemote && (

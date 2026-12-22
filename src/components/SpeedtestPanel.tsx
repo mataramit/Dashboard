@@ -4,21 +4,16 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
-  ChevronRight,
-  Globe,
   Loader2,
   MapPin,
   Play,
   RefreshCw,
   Search,
   Server,
-  Sparkles,
   Square,
-  Wifi,
   X,
 } from 'lucide-react';
 import type { SupportedLocale } from '../types/fleet';
-import { FeatureManualButton } from './FeatureManualButton';
 import {
   executeSpeedtest,
   fetchClientNetworkInfo,
@@ -32,9 +27,10 @@ import {
 
 interface SpeedtestPanelProps {
   locale?: SupportedLocale;
+  embedded?: boolean;
 }
 
-const GAUGE_STOPS = [0, 5, 10, 25, 50, 100, 250, 500, 1000];
+const GAUGE_STOPS = [0, 10, 50, 100, 250, 500, 1000];
 const GAUGE_START_DEG = 135;
 const GAUGE_SWEEP_DEG = 270;
 
@@ -47,8 +43,7 @@ function mbpsToGaugeRatio(mbps: number): number {
     const low = GAUGE_STOPS[i];
     const high = GAUGE_STOPS[i + 1];
     if (mbps <= high) {
-      const segFraction = (mbps - low) / (high - low);
-      return (i + segFraction) / (GAUGE_STOPS.length - 1);
+      return (i + (mbps - low) / (high - low)) / (GAUGE_STOPS.length - 1);
     }
   }
   return 1;
@@ -78,8 +73,7 @@ function describeArc(
 
 function formatMbps(val: number | null): string {
   if (val === null || !Number.isFinite(val)) return '—';
-  if (val >= 100) return val.toFixed(1);
-  return val.toFixed(2);
+  return val >= 100 ? val.toFixed(1) : val.toFixed(2);
 }
 
 function formatMs(val: number | null): string {
@@ -90,8 +84,7 @@ function formatMs(val: number | null): string {
 function formatBytesSummary(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 MB';
   const mb = bytes / (1024 * 1024);
-  if (mb >= 10) return `${mb.toFixed(1)} MB`;
-  return `${mb.toFixed(2)} MB`;
+  return mb >= 10 ? `${mb.toFixed(1)} MB` : `${mb.toFixed(2)} MB`;
 }
 
 function buildSparklinePath(samples: number[], width: number, height: number): string {
@@ -107,7 +100,10 @@ function buildSparklinePath(samples: number[], width: number, height: number): s
     .join(' ');
 }
 
-export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' }) => {
+export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({
+  locale = 'id',
+  embedded = false,
+}) => {
   const isId = locale === 'id';
   const gradientId = useId();
 
@@ -136,7 +132,6 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
   const [downloadSamples, setDownloadSamples] = useState<number[]>([]);
   const [uploadSamples, setUploadSamples] = useState<number[]>([]);
   const [activeServerLabel, setActiveServerLabel] = useState<string>('');
-  const [activeLocationLabel, setActiveLocationLabel] = useState<string>('');
   const [lastResult, setLastResult] = useState<SpeedtestFinalResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [noticeMessage, setNoticeMessage] = useState<string>('');
@@ -145,7 +140,7 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
   const probeAbortRef = useRef<AbortController | null>(null);
   const testAbortRef = useRef<AbortController | null>(null);
 
-  const runServerProbe = useCallback(async (forceAutoSelect = false) => {
+  const runServerProbe = useCallback(async (forceMain = false) => {
     probeAbortRef.current?.abort();
     const controller = new AbortController();
     probeAbortRef.current = controller;
@@ -164,7 +159,7 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
       setClosestServerId(probeResult.closestId);
       setClientInfo(netInfo);
 
-      if (forceAutoSelect || !userManuallyPickedRef.current) {
+      if (forceMain || !userManuallyPickedRef.current) {
         setSelectedServerId(probeResult.defaultServerId);
       }
     } catch {
@@ -197,6 +192,11 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
     [servers, closestServerId]
   );
 
+  const sgServer = useMemo(
+    () => servers.find((s) => s.id === 'sg-mlab'),
+    [servers]
+  );
+
   const isRunning = phase === 'ping' || phase === 'download' || phase === 'upload';
 
   const handleStopTest = useCallback(() => {
@@ -225,40 +225,23 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
     setLiveMbps(0);
     setPhaseProgress(0);
     setActiveServerLabel(selectedServer.name);
-    setActiveLocationLabel(
-      selectedServer.resolvedLocation ||
-        [selectedServer.city, selectedServer.country].filter(Boolean).join(', ')
-    );
     setPhase('ping');
 
     try {
-      const result = await executeSpeedtest(
-        selectedServer,
-        controller.signal,
-        (update) => {
-          if (controller.signal.aborted) return;
-          setPhase(update.phase);
-          setLiveMbps(update.currentMbps);
-          setPhaseProgress(update.progressRatio);
-          if (update.pingMs !== null) setPingMs(update.pingMs);
-          if (update.jitterMs !== null) setJitterMs(update.jitterMs);
-          if (update.downloadMbps !== null) setDownloadMbps(update.downloadMbps);
-          if (update.uploadMbps !== null) setUploadMbps(update.uploadMbps);
-          if (update.downloadSamples.length > 0) {
-            setDownloadSamples(update.downloadSamples);
-          }
-          if (update.uploadSamples.length > 0) {
-            setUploadSamples(update.uploadSamples);
-          }
-          if (update.activeServerName) setActiveServerLabel(update.activeServerName);
-          if (update.activeServerLocation) {
-            setActiveLocationLabel(update.activeServerLocation);
-          }
-          if (update.fallbackNotice) {
-            setNoticeMessage(update.fallbackNotice);
-          }
-        }
-      );
+      const result = await executeSpeedtest(selectedServer, controller.signal, (update) => {
+        if (controller.signal.aborted) return;
+        setPhase(update.phase);
+        setLiveMbps(update.currentMbps);
+        setPhaseProgress(update.progressRatio);
+        if (update.pingMs !== null) setPingMs(update.pingMs);
+        if (update.jitterMs !== null) setJitterMs(update.jitterMs);
+        if (update.downloadMbps !== null) setDownloadMbps(update.downloadMbps);
+        if (update.uploadMbps !== null) setUploadMbps(update.uploadMbps);
+        if (update.downloadSamples.length > 0) setDownloadSamples(update.downloadSamples);
+        if (update.uploadSamples.length > 0) setUploadSamples(update.uploadSamples);
+        if (update.activeServerName) setActiveServerLabel(update.activeServerName);
+        if (update.fallbackNotice) setNoticeMessage(update.fallbackNotice);
+      });
 
       if (!controller.signal.aborted) {
         setLastResult(result);
@@ -275,8 +258,8 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
         err instanceof Error && err.message
           ? err.message
           : isId
-            ? 'Gagal menjalankan speedtest. Periksa koneksi internet Anda.'
-            : 'Failed to run speedtest. Check your internet connection.'
+            ? 'Gagal menjalankan tes kecepatan.'
+            : 'Failed to run speed test.'
       );
     } finally {
       if (testAbortRef.current === controller) {
@@ -292,17 +275,7 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
     setServerQuery('');
   };
 
-  const handleSelectClosest = () => {
-    if (!closestServer) return;
-    userManuallyPickedRef.current = true;
-    setSelectedServerId(closestServer.id);
-  };
-
-  const handleSelectSingapore = () => {
-    userManuallyPickedRef.current = true;
-    setSelectedServerId('sg-mlab');
-  };
-
+  // Sort order: Singapore (Main) -> Recommended (Closest) -> remaining by lowest ping
   const filteredServers = useMemo(() => {
     const q = serverQuery.trim().toLowerCase();
     const list = q
@@ -316,23 +289,21 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
       : servers;
 
     return [...list].sort((a, b) => {
-      if (a.id === selectedServerId && b.id !== selectedServerId) return -1;
-      if (b.id === selectedServerId && a.id !== selectedServerId) return 1;
-      if (a.recommended && !b.recommended) return -1;
-      if (b.recommended && !a.recommended) return 1;
+      if (a.isMain && !b.isMain) return -1;
+      if (b.isMain && !a.isMain) return 1;
       if (a.isClosest && !b.isClosest) return -1;
       if (b.isClosest && !a.isClosest) return 1;
       const pa = a.pingMs ?? Number.POSITIVE_INFINITY;
       const pb = b.pingMs ?? Number.POSITIVE_INFINITY;
       return pa - pb;
     });
-  }, [servers, serverQuery, selectedServerId]);
+  }, [servers, serverQuery]);
 
-  // Gauge geometry
-  const gaugeSize = 260;
+  // Compact gauge geometry
+  const gaugeSize = 200;
   const cx = gaugeSize / 2;
   const cy = gaugeSize / 2;
-  const radius = 98;
+  const radius = 76;
   const displayedMbps =
     phase === 'download' || phase === 'upload'
       ? liveMbps
@@ -342,8 +313,8 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
   const gaugeRatio = mbpsToGaugeRatio(displayedMbps);
   const activeSweep = Math.max(0, Math.min(GAUGE_SWEEP_DEG, gaugeRatio * GAUGE_SWEEP_DEG));
   const needleAngle = GAUGE_START_DEG + activeSweep;
-  const needleTip = polarToCartesian(cx, cy, radius - 14, needleAngle);
-  const needleBase = polarToCartesian(cx, cy, 18, needleAngle + 180);
+  const needleTip = polarToCartesian(cx, cy, radius - 12, needleAngle);
+  const needleBase = polarToCartesian(cx, cy, 14, needleAngle + 180);
 
   const gaugeStrokeColor =
     phase === 'upload'
@@ -355,117 +326,92 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
           : '#38BDF8';
 
   const phaseText = (() => {
-    if (phase === 'ping') return isId ? 'MENGUKUR PING' : 'TESTING PING';
-    if (phase === 'download') return isId ? 'UJI DOWNLOAD' : 'DOWNLOAD TEST';
-    if (phase === 'upload') return isId ? 'UJI UPLOAD' : 'UPLOAD TEST';
-    if (phase === 'done') return isId ? 'SELESAI (DOWNLOAD)' : 'COMPLETE (DOWNLOAD)';
-    if (phase === 'cancelled') return isId ? 'DIBATALKAN' : 'CANCELLED';
-    if (phase === 'error') return isId ? 'TERGANGGU' : 'ERROR';
-    return isId ? 'SIAP DIUJI' : 'READY TO TEST';
+    if (phase === 'ping') return isId ? 'Ping' : 'Ping';
+    if (phase === 'download') return 'Download';
+    if (phase === 'upload') return 'Upload';
+    if (phase === 'done') return isId ? 'Selesai' : 'Done';
+    if (phase === 'cancelled') return isId ? 'Batal' : 'Cancelled';
+    if (phase === 'error') return isId ? 'Gangguan' : 'Error';
+    return isId ? 'Siap' : 'Ready';
   })();
 
-  const dlSpark = useMemo(
-    () => buildSparklinePath(downloadSamples, 110, 26),
-    [downloadSamples]
-  );
-  const ulSpark = useMemo(
-    () => buildSparklinePath(uploadSamples, 110, 26),
-    [uploadSamples]
-  );
+  const dlSpark = useMemo(() => buildSparklinePath(downloadSamples, 72, 18), [downloadSamples]);
+  const ulSpark = useMemo(() => buildSparklinePath(uploadSamples, 72, 18), [uploadSamples]);
+
+  const wrapperClass = embedded
+    ? 'p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0 h-full'
+    : 'bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0';
 
   return (
-    <section
-      aria-label={isId ? 'Speedtest Internet' : 'Internet Speedtest'}
-      className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-3.5 sm:p-5 space-y-4 text-slate-100 overflow-hidden min-w-0 max-w-full"
-    >
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-2.5">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4 sm:w-5 sm:h-5 text-[#E7C675] shrink-0" />
-            <h2 className="font-display text-sm sm:text-base font-bold text-white">
-              {isId ? 'Speedtest Internet' : 'Internet Speedtest'}
-            </h2>
-          </div>
-          <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
-            {isId
-              ? 'Ukur Ping, Download, dan Upload langsung ke server pilihan — hasil tidak disimpan.'
-              : 'Measure live Ping, Download, and Upload to your chosen server — no results saved.'}
-          </p>
+    <div aria-label="Speed Test" className={wrapperClass}>
+      {/* Compact Header */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Activity className="w-4 h-4 text-[#E7C675] shrink-0" aria-hidden="true" />
+          <h2 className="font-display text-sm sm:text-base font-bold text-white truncate">
+            Speed Test
+          </h2>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setServerModalOpen(true)}
-            disabled={isRunning}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => void runServerProbe(false)}
+            disabled={probingServers || isRunning}
+            aria-label={isId ? 'Scan ping server' : 'Scan server ping'}
+            className="min-h-[34px] min-w-[34px] px-2 rounded-lg bg-[#132B52] hover:bg-[#193768] disabled:opacity-50 text-slate-200 inline-flex items-center justify-center transition-colors cursor-pointer"
           >
-            <Server className="w-3.5 h-3.5 text-[#E7C675] shrink-0" />
-            <span>{isId ? 'Pilih Server' : 'Change Server'}</span>
-            <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            {probingServers ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E7C675]" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5 text-[#E7C675]" />
+            )}
           </button>
 
-          <FeatureManualButton
-            feature="it-speedtest"
-            locale={locale}
-            compactMobile
-            className="!min-h-[38px] !min-w-[38px] !px-2.5"
-          />
+          <button
+            type="button"
+            onClick={() => setServerModalOpen(true)}
+            disabled={isRunning}
+            className="min-h-[34px] px-2.5 rounded-lg bg-[#132B52] hover:bg-[#193768] disabled:opacity-50 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Server className="w-3.5 h-3.5 text-[#E7C675] shrink-0" />
+            <span>{isId ? 'Server' : 'Server'}</span>
+          </button>
         </div>
       </div>
 
-      {/* Top 4-Metric Telemetry Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5 min-w-0">
-        <div className="rounded-xl border border-[#1E3A63] bg-[#071122] px-3 py-2.5 min-w-0">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-slate-400">
-            <span>PING</span>
-            <Wifi className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-          </div>
-          <div className="mt-1 flex items-baseline gap-1">
-            <span className="font-mono tabular-nums text-lg sm:text-xl font-bold text-white">
-              {formatMs(pingMs)}
-            </span>
-            <span className="text-[11px] text-slate-400">ms</span>
-          </div>
+      {/* 4-Metric Flat Strip */}
+      <div className="grid grid-cols-4 gap-2 pb-3 border-b border-[#1E3A63]/80 min-w-0">
+        <div className="min-w-0">
+          <p className="text-[11px] text-slate-400">Ping</p>
+          <p className="font-mono tabular-nums text-sm sm:text-base font-bold text-white mt-0.5 truncate">
+            {formatMs(pingMs)}
+            <span className="text-[10px] font-normal text-slate-400 ml-0.5">ms</span>
+          </p>
         </div>
-
-        <div className="rounded-xl border border-[#1E3A63] bg-[#071122] px-3 py-2.5 min-w-0">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-slate-400">
-            <span>JITTER</span>
-            <Activity className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          </div>
-          <div className="mt-1 flex items-baseline gap-1">
-            <span className="font-mono tabular-nums text-lg sm:text-xl font-bold text-white">
-              {formatMs(jitterMs)}
-            </span>
-            <span className="text-[11px] text-slate-400">ms</span>
-          </div>
+        <div className="min-w-0">
+          <p className="text-[11px] text-slate-400">Jitter</p>
+          <p className="font-mono tabular-nums text-sm sm:text-base font-bold text-white mt-0.5 truncate">
+            {formatMs(jitterMs)}
+            <span className="text-[10px] font-normal text-slate-400 ml-0.5">ms</span>
+          </p>
         </div>
-
-        <div className="rounded-xl border border-[#1E3A63] bg-[#071122] px-3 py-2.5 min-w-0">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-cyan-300">
-            <span>DOWNLOAD</span>
-            <ArrowDown className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-1">
-            <div className="flex items-baseline gap-1 min-w-0">
-              <span className="font-mono tabular-nums text-lg sm:text-xl font-bold text-white">
-                {formatMbps(downloadMbps)}
-              </span>
-              <span className="text-[11px] text-slate-400">Mbps</span>
-            </div>
+        <div className="min-w-0">
+          <p className="text-[11px] text-cyan-300 inline-flex items-center gap-0.5">
+            <ArrowDown className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>Down</span>
+          </p>
+          <div className="flex items-end justify-between gap-1 mt-0.5">
+            <p className="font-mono tabular-nums text-sm sm:text-base font-bold text-white truncate">
+              {formatMbps(downloadMbps)}
+            </p>
             {dlSpark && (
-              <svg
-                viewBox="0 0 110 26"
-                className="w-14 h-5 shrink-0 hidden xs:block sm:block"
-                aria-hidden="true"
-              >
+              <svg viewBox="0 0 72 18" className="w-10 h-4 shrink-0 hidden sm:block" aria-hidden="true">
                 <path
                   d={dlSpark}
                   fill="none"
                   stroke="#22D3EE"
-                  strokeWidth="2"
+                  strokeWidth="1.8"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
@@ -473,30 +419,22 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
             )}
           </div>
         </div>
-
-        <div className="rounded-xl border border-[#1E3A63] bg-[#071122] px-3 py-2.5 min-w-0">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-violet-300">
-            <span>UPLOAD</span>
-            <ArrowUp className="w-3.5 h-3.5 text-violet-300 shrink-0" />
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-1">
-            <div className="flex items-baseline gap-1 min-w-0">
-              <span className="font-mono tabular-nums text-lg sm:text-xl font-bold text-white">
-                {formatMbps(uploadMbps)}
-              </span>
-              <span className="text-[11px] text-slate-400">Mbps</span>
-            </div>
+        <div className="min-w-0">
+          <p className="text-[11px] text-violet-300 inline-flex items-center gap-0.5">
+            <ArrowUp className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>Up</span>
+          </p>
+          <div className="flex items-end justify-between gap-1 mt-0.5">
+            <p className="font-mono tabular-nums text-sm sm:text-base font-bold text-white truncate">
+              {formatMbps(uploadMbps)}
+            </p>
             {ulSpark && (
-              <svg
-                viewBox="0 0 110 26"
-                className="w-14 h-5 shrink-0 hidden xs:block sm:block"
-                aria-hidden="true"
-              >
+              <svg viewBox="0 0 72 18" className="w-10 h-4 shrink-0 hidden sm:block" aria-hidden="true">
                 <path
                   d={ulSpark}
                   fill="none"
                   stroke="#A78BFA"
-                  strokeWidth="2"
+                  strokeWidth="1.8"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
@@ -506,9 +444,9 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
         </div>
       </div>
 
-      {/* Main Gauge + Controls */}
-      <div className="rounded-xl border border-[#1E3A63] bg-[#071122] p-3.5 sm:p-5 flex flex-col items-center">
-        <div className="relative w-full max-w-[270px] sm:max-w-[300px] aspect-square flex items-center justify-center">
+      {/* Compact Gauge + Action */}
+      <div className="flex flex-col items-center justify-center flex-1 py-1">
+        <div className="relative w-[196px] h-[196px] flex items-center justify-center">
           <svg
             viewBox={`0 0 ${gaugeSize} ${gaugeSize}`}
             className="w-full h-full overflow-visible"
@@ -518,38 +456,34 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
             <defs>
               <linearGradient id={gradientId} x1="0%" y1="100%" x2="100%" y2="0%">
                 <stop offset="0%" stopColor="#0EA5E9" />
-                <stop offset="50%" stopColor="#22D3EE" />
+                <stop offset="55%" stopColor="#22D3EE" />
                 <stop offset="100%" stopColor={phase === 'upload' ? '#A78BFA' : '#D4A853'} />
               </linearGradient>
             </defs>
 
-            {/* Background Track Arc */}
             <path
               d={describeArc(cx, cy, radius, GAUGE_START_DEG, GAUGE_START_DEG + GAUGE_SWEEP_DEG)}
               fill="none"
               stroke="#132B52"
-              strokeWidth="16"
+              strokeWidth="12"
               strokeLinecap="round"
             />
-
-            {/* Active Speed Arc */}
             {activeSweep > 0.5 && (
               <path
                 d={describeArc(cx, cy, radius, GAUGE_START_DEG, GAUGE_START_DEG + activeSweep)}
                 fill="none"
                 stroke={`url(#${gradientId})`}
-                strokeWidth="16"
+                strokeWidth="12"
                 strokeLinecap="round"
               />
             )}
 
-            {/* Scale Ticks & Labels */}
             {GAUGE_STOPS.map((stop, idx) => {
               const frac = idx / (GAUGE_STOPS.length - 1);
               const deg = GAUGE_START_DEG + frac * GAUGE_SWEEP_DEG;
-              const inner = polarToCartesian(cx, cy, radius - 12, deg);
-              const outer = polarToCartesian(cx, cy, radius - 4, deg);
-              const labelPos = polarToCartesian(cx, cy, radius + 19, deg);
+              const inner = polarToCartesian(cx, cy, radius - 9, deg);
+              const outer = polarToCartesian(cx, cy, radius - 3, deg);
+              const labelPos = polarToCartesian(cx, cy, radius + 16, deg);
               return (
                 <g key={stop}>
                   <line
@@ -558,7 +492,7 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
                     x2={outer.x}
                     y2={outer.y}
                     stroke="#385B94"
-                    strokeWidth="2"
+                    strokeWidth="1.5"
                     strokeLinecap="round"
                   />
                   <text
@@ -567,7 +501,7 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
                     textAnchor="middle"
                     dominantBaseline="central"
                     fill="#94A3B8"
-                    fontSize="10"
+                    fontSize="8.5"
                     fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                   >
                     {stop}
@@ -576,223 +510,162 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
               );
             })}
 
-            {/* Needle */}
             <line
               x1={needleBase.x}
               y1={needleBase.y}
               x2={needleTip.x}
               y2={needleTip.y}
               stroke={gaugeStrokeColor}
-              strokeWidth="3"
+              strokeWidth="2.5"
               strokeLinecap="round"
             />
-            <circle cx={cx} cy={cy} r="6" fill={gaugeStrokeColor} />
+            <circle cx={cx} cy={cy} r="5" fill={gaugeStrokeColor} />
           </svg>
 
-          {/* Center Readout Overlay */}
           <div className="absolute inset-0 flex flex-col items-center justify-center pt-10 pointer-events-none select-none text-center">
-            <span className="text-[10px] sm:text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-              {phaseText}
-            </span>
-            <span className="font-mono tabular-nums text-3xl sm:text-4xl font-extrabold text-white mt-0.5 leading-none">
+            <span className="text-[11px] font-medium text-slate-400">{phaseText}</span>
+            <span className="font-mono tabular-nums text-3xl font-extrabold text-white leading-none mt-0.5">
               {phase === 'idle' ? '0.00' : formatMbps(displayedMbps)}
             </span>
-            <span className="text-xs font-medium text-slate-400 mt-1">Mbps</span>
+            <span className="text-[11px] text-slate-400 mt-0.5">Mbps</span>
           </div>
         </div>
 
-        {/* Phase progress bar (when running) */}
         {isRunning && (
-          <div className="w-full max-w-xs -mt-2 mb-3">
-            <div className="h-1.5 w-full rounded-full bg-[#132B52] overflow-hidden">
-              <div
-                className={`h-full transition-all duration-150 ${
-                  phase === 'upload'
-                    ? 'bg-violet-400'
-                    : phase === 'download'
-                      ? 'bg-cyan-400'
-                      : 'bg-amber-400'
-                }`}
-                style={{ width: `${Math.max(8, Math.round(phaseProgress * 100))}%` }}
-              />
-            </div>
+          <div className="w-44 h-1 rounded-full bg-[#132B52] overflow-hidden -mt-2 mb-2.5">
+            <div
+              className={`h-full transition-transform duration-150 origin-left ${
+                phase === 'upload'
+                  ? 'bg-violet-400'
+                  : phase === 'download'
+                    ? 'bg-cyan-400'
+                    : 'bg-amber-400'
+              }`}
+              style={{ transform: `scaleX(${Math.max(0.08, Math.min(1, phaseProgress))})` }}
+            />
           </div>
         )}
 
-        {/* Primary GO / STOP Button */}
-        <div className="flex flex-wrap items-center justify-center gap-2.5 w-full max-w-sm">
-          {!isRunning ? (
-            <button
-              type="button"
-              onClick={() => void handleStartTest()}
-              className="flex-1 min-w-[180px] min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <Play className="w-4 h-4 fill-current shrink-0" />
-              <span>
-                {phase === 'done'
-                  ? isId
-                    ? 'Uji Lagi (GO)'
-                    : 'Test Again (GO)'
-                  : isId
-                    ? 'Mulai Speedtest (GO)'
-                    : 'Start Speedtest (GO)'}
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleStopTest}
-              className="flex-1 min-w-[180px] min-h-[46px] px-5 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-400/50 text-red-100 text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <Square className="w-4 h-4 fill-current shrink-0" />
-              <span>{isId ? 'Hentikan Tes' : 'Stop Test'}</span>
-            </button>
-          )}
-        </div>
+        {!isRunning ? (
+          <button
+            type="button"
+            onClick={() => void handleStartTest()}
+            className="min-h-[42px] px-6 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+            <span>
+              {phase === 'done'
+                ? isId
+                  ? 'Uji Lagi'
+                  : 'Test Again'
+                : isId
+                  ? 'Mulai Tes'
+                  : 'Start Test'}
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleStopTest}
+            className="min-h-[42px] px-6 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+            <span>{isId ? 'Hentikan' : 'Stop'}</span>
+          </button>
+        )}
 
-        {/* Completed Transfer Note */}
         {lastResult && phase === 'done' && (
-          <p className="mt-3 text-[11px] text-slate-400 text-center tabular-nums">
-            {isId ? 'Data teruji:' : 'Transferred:'}{' '}
-            <span className="text-slate-200 font-medium">
-              ↓ {formatBytesSummary(lastResult.downloadBytes)}
-            </span>{' '}
-            ·{' '}
-            <span className="text-slate-200 font-medium">
-              ↑ {formatBytesSummary(lastResult.uploadBytes)}
-            </span>{' '}
-            · {lastResult.serverName}
-            {lastResult.serverLocation ? ` (${lastResult.serverLocation})` : ''}
+          <p className="mt-2 text-[11px] text-slate-400 tabular-nums text-center">
+            ↓ {formatBytesSummary(lastResult.downloadBytes)} · ↑{' '}
+            {formatBytesSummary(lastResult.uploadBytes)} · {lastResult.serverName}
           </p>
         )}
       </div>
 
-      {/* Selected Server & Quick Switcher Strip */}
-      <div className="rounded-xl border border-[#1E3A63] bg-[#071122] px-3.5 py-3 space-y-2.5 min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-          <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            <Globe className="w-4 h-4 text-[#E7C675] shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-semibold text-white">
-                <span className="truncate">
-                  {activeServerLabel && isRunning
-                    ? activeServerLabel
-                    : selectedServer?.name}
-                </span>
-                {selectedServer?.recommended && (
-                  <span className="text-[11px] font-semibold text-[#E7C675]">
-                    · {isId ? 'Rekomendasi' : 'Recommended'}
-                  </span>
-                )}
-                {selectedServer?.isClosest && (
-                  <span className="text-[11px] font-semibold text-emerald-300">
-                    · {isId ? 'Terdekat' : 'Closest'}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                {(isRunning && activeLocationLabel) ||
-                  selectedServer?.resolvedLocation ||
-                  selectedServer?.city}{' '}
-                · {selectedServer?.provider}
-                {selectedServer?.pingMs !== null &&
-                  selectedServer?.pingMs !== undefined && (
-                    <span className="font-mono tabular-nums text-slate-300">
-                      {' '}
-                      · {formatMs(selectedServer.pingMs)} ms
-                    </span>
-                  )}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void runServerProbe(false)}
-            disabled={probingServers || isRunning}
-            aria-label={isId ? 'Pindai ulang ping server' : 'Rescan server ping'}
-            className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-50 text-[11px] font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
-          >
-            {probingServers ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E7C675]" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5 text-[#E7C675]" />
+      {/* Clean Server Switcher (Singapore Main -> Nearest Recommended) */}
+      <div className="pt-3 border-t border-[#1E3A63]/80 space-y-2.5 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs min-w-0">
+          <div className="min-w-0 truncate text-slate-300">
+            <span className="font-semibold text-white">
+              {isRunning && activeServerLabel ? activeServerLabel : selectedServer?.name}
+            </span>
+            {selectedServer?.isMain && (
+              <span className="text-[#E7C675]"> · {isId ? 'Utama' : 'Main'}</span>
             )}
-            <span>{isId ? 'Scan Ping' : 'Scan Ping'}</span>
-          </button>
+            {selectedServer?.isClosest && (
+              <span className="text-emerald-300">
+                {' '}
+                · {isId ? 'Rekomendasi Terdekat' : 'Recommended Nearest'}
+              </span>
+            )}
+            {selectedServer?.pingMs !== null && selectedServer?.pingMs !== undefined && (
+              <span className="font-mono tabular-nums text-slate-400">
+                {' '}
+                · {formatMs(selectedServer.pingMs)} ms
+              </span>
+            )}
+          </div>
+          {clientInfo?.ip && (
+            <span className="font-mono tabular-nums text-[11px] text-slate-400 truncate max-w-full">
+              {clientInfo.ip}
+            </span>
+          )}
         </div>
 
-        {/* Quick Server Shortcuts & Client Connection Summary */}
-        <div className="pt-2 border-t border-[#1E3A63] flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {closestServer && closestServer.id !== selectedServerId && (
-              <button
-                type="button"
-                onClick={handleSelectClosest}
-                disabled={isRunning}
-                className="min-h-[32px] px-2.5 py-1 rounded-lg border border-emerald-400/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
-              >
-                <MapPin className="w-3 h-3 shrink-0" />
-                <span>
-                  {isId ? 'Terdekat:' : 'Closest:'} {closestServer.name}
-                </span>
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={isRunning}
+            onClick={() => handleSelectServer('sg-mlab')}
+            className={`min-h-[34px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              selectedServerId === 'sg-mlab'
+                ? 'bg-[#D4A853] text-[#081428] font-semibold'
+                : 'bg-[#132B52] text-slate-200 hover:bg-[#193768]'
+            }`}
+          >
+            <span>Singapore</span>
+            <span className="opacity-80 text-[11px] font-mono tabular-nums">
+              {sgServer?.pingMs !== null && sgServer?.pingMs !== undefined
+                ? `${formatMs(sgServer.pingMs)}ms`
+                : isId
+                  ? 'Utama'
+                  : 'Main'}
+            </span>
+          </button>
 
-            {selectedServerId !== 'sg-mlab' && (
-              <button
-                type="button"
-                onClick={handleSelectSingapore}
-                disabled={isRunning}
-                className="min-h-[32px] px-2.5 py-1 rounded-lg border border-[#D4A853]/45 bg-[#D4A853]/10 hover:bg-[#D4A853]/20 text-[#E7C675] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
-              >
-                <Sparkles className="w-3 h-3 shrink-0" />
-                <span>{isId ? 'Rekomendasi: Singapore' : 'Recommended: Singapore'}</span>
-              </button>
-            )}
-
+          {closestServer && closestServer.id !== 'sg-mlab' && (
             <button
               type="button"
-              onClick={() => setServerModalOpen(true)}
               disabled={isRunning}
-              className="min-h-[32px] px-2.5 py-1 rounded-lg border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-slate-200 font-medium transition-colors cursor-pointer"
+              onClick={() => handleSelectServer(closestServer.id)}
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedServerId === closestServer.id
+                  ? 'bg-emerald-500 text-[#081428] font-semibold'
+                  : 'bg-[#132B52] text-emerald-200 hover:bg-[#193768]'
+              }`}
             >
-              {isId
-                ? `Lihat Semua Server (${servers.length})`
-                : `All Servers (${servers.length})`}
+              <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>
+                {closestServer.name}
+                {closestServer.pingMs !== null
+                  ? ` · ${formatMs(closestServer.pingMs)}ms`
+                  : ''}
+              </span>
             </button>
-          </div>
-
-          {clientInfo && (clientInfo.ip || clientInfo.city || clientInfo.colo) && (
-            <span className="text-slate-400 font-mono tabular-nums truncate max-w-full">
-              {[
-                clientInfo.isp || clientInfo.asn,
-                [clientInfo.city, clientInfo.country].filter(Boolean).join(', '),
-                clientInfo.ip,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </span>
           )}
         </div>
       </div>
 
-      {/* Fallback or Error Notices */}
-      {noticeMessage && (
+      {(noticeMessage || errorMessage) && (
         <div
-          role="status"
-          className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 break-words"
+          role={errorMessage ? 'alert' : 'status'}
+          className={`text-xs px-3 py-2 rounded-lg break-words ${
+            errorMessage
+              ? 'bg-red-500/15 text-red-200 border border-red-400/35'
+              : 'bg-amber-500/10 text-amber-200 border border-amber-400/30'
+          }`}
         >
-          {noticeMessage}
-        </div>
-      )}
-
-      {errorMessage && (
-        <div
-          role="alert"
-          className="rounded-xl border border-red-400/40 bg-red-500/15 px-3.5 py-2.5 text-xs text-red-200 break-words"
-        >
-          {errorMessage}
+          {errorMessage || noticeMessage}
         </div>
       )}
 
@@ -802,25 +675,25 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
-          aria-label={isId ? 'Pilih Server Speedtest' : 'Select Speedtest Server'}
+          aria-label={isId ? 'Pilih Server' : 'Select Server'}
         >
-          <div className="w-full max-w-lg max-h-[85vh] bg-[#0E2242] border border-[#254578] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+          <div className="w-full max-w-md max-h-[82vh] bg-[#0E2242] border border-[#254578] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
             <div className="px-4 py-3 border-b border-[#1E3A63] flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="font-display text-sm sm:text-base font-bold text-white truncate">
-                  {isId ? 'Pilih Server Speedtest' : 'Select Speedtest Server'}
+                <h3 className="font-display text-sm font-bold text-white truncate">
+                  {isId ? 'Pilih Server' : 'Select Server'}
                 </h3>
                 <p className="text-[11px] text-slate-400 truncate">
                   {isId
-                    ? 'Default mencari ping terdekat, dengan Singapore sebagai rekomendasi.'
-                    : 'Auto-detects closest server, with Singapore recommended.'}
+                    ? 'Utama: Singapore · Rekomendasi: ping terdekat'
+                    : 'Main: Singapore · Recommended: lowest ping'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setServerModalOpen(false)}
                 aria-label={isId ? 'Tutup' : 'Close'}
-                className="min-h-[36px] min-w-[36px] rounded-lg border border-[#254578] bg-[#132B52] text-slate-200 hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
+                className="min-h-[34px] min-w-[34px] rounded-lg bg-[#132B52] text-slate-200 hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -828,28 +701,27 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
 
             <div className="px-4 py-2.5 border-b border-[#1E3A63] flex items-center gap-2">
               <div className="relative flex-1 min-w-0">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={serverQuery}
                   onChange={(e) => setServerQuery(e.target.value)}
-                  placeholder={isId ? 'Cari kota atau server...' : 'Search city or server...'}
-                  className="w-full min-w-0 min-h-[38px] pl-9 pr-3 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4A853]"
+                  placeholder={isId ? 'Cari kota...' : 'Search city...'}
+                  className="w-full min-h-[36px] pl-8 pr-3 rounded-lg border border-[#254578] bg-[#071122] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4A853]"
                 />
               </div>
-
               <button
                 type="button"
                 onClick={() => void runServerProbe(false)}
                 disabled={probingServers}
-                className="min-h-[38px] px-3 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-50 text-xs font-medium text-[#E7C675] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className="min-h-[36px] px-3 rounded-lg bg-[#132B52] hover:bg-[#193768] disabled:opacity-50 text-xs font-medium text-[#E7C675] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
               >
                 {probingServers ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5" />
                 )}
-                <span>{isId ? 'Pindai' : 'Scan'}</span>
+                <span>Scan</span>
               </button>
             </div>
 
@@ -870,23 +742,19 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
                     key={srv.id}
                     type="button"
                     onClick={() => handleSelectServer(srv.id)}
-                    className={`w-full px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                    className={`w-full px-4 py-2.5 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                       isSelected ? 'bg-[#132B52]' : 'hover:bg-[#132B52]/60'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <span className="text-xs sm:text-sm font-semibold text-white">
-                          {srv.name}
-                        </span>
-                        {srv.recommended && (
-                          <span className="text-[11px] font-semibold text-[#E7C675]">
-                            · {isId ? 'Rekomendasi' : 'Recommended'}
-                          </span>
+                      <div className="flex flex-wrap items-center gap-x-1.5 text-xs">
+                        <span className="font-semibold text-white">{srv.name}</span>
+                        {srv.isMain && (
+                          <span className="text-[#E7C675]">· {isId ? 'Utama' : 'Main'}</span>
                         )}
                         {srv.isClosest && (
-                          <span className="text-[11px] font-semibold text-emerald-300">
-                            · {isId ? 'Terdekat' : 'Closest'}
+                          <span className="text-emerald-300">
+                            · {isId ? 'Rekomendasi Terdekat' : 'Recommended'}
                           </span>
                         )}
                       </div>
@@ -895,16 +763,13 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
                         {srv.resolvedLocation ? ` · ${srv.resolvedLocation}` : ''}
                       </p>
                     </div>
-
                     <div className="flex items-center gap-2 shrink-0">
                       <span className={`font-mono tabular-nums text-xs font-semibold ${pingTone}`}>
                         {srv.status === 'pending'
                           ? '...'
                           : srv.pingMs !== null
                             ? `${formatMs(srv.pingMs)} ms`
-                            : isId
-                              ? 'N/A'
-                              : 'N/A'}
+                            : 'N/A'}
                       </span>
                       {isSelected && <Check className="w-4 h-4 text-[#E7C675]" />}
                     </div>
@@ -915,6 +780,6 @@ export const SpeedtestPanel: React.FC<SpeedtestPanelProps> = ({ locale = 'id' })
           </div>
         </div>
       )}
-    </section>
+    </div>
   );
 };

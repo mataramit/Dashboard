@@ -7,6 +7,7 @@ export interface SpeedtestServerPreset {
   country: string;
   provider: string;
   kind: SpeedtestProviderKind;
+  isMain?: boolean;
   recommended?: boolean;
   coords?: { lat: number; lon: number };
 }
@@ -85,7 +86,7 @@ export const SPEEDTEST_SERVER_PRESETS: SpeedtestServerPreset[] = [
     country: 'SG',
     provider: 'M-Lab NDT7',
     kind: 'mlab',
-    recommended: true,
+    isMain: true,
     coords: { lat: 1.3521, lon: 103.8198 },
   },
   {
@@ -506,27 +507,18 @@ export async function probeAllSpeedtestServers(
   }
 
   const sgServer = results.find((s) => s.id === 'sg-mlab');
-  const recommendedId = 'sg-mlab';
   const closestId = closest?.id || 'cf-edge';
+  const recommendedId = closestId;
 
-  // Default to nearest; if Singapore (recommended) is within 6ms of closest, favor Singapore
-  let defaultServerId = closestId;
-  if (
-    sgServer &&
-    sgServer.status === 'ready' &&
-    sgServer.pingMs !== null &&
-    closest &&
-    closest.pingMs !== null &&
-    sgServer.pingMs - closest.pingMs <= 6
-  ) {
-    defaultServerId = sgServer.id;
-  } else if (closest?.status !== 'ready' && sgServer?.status === 'ready') {
-    defaultServerId = sgServer.id;
-  }
+  // Main server is always Singapore when reachable; fall back to closest only if Singapore fails
+  const defaultServerId =
+    sgServer && sgServer.status === 'ready' ? sgServer.id : closestId;
 
   const finalized = results.map((s) => ({
     ...s,
+    isMain: s.id === 'sg-mlab',
     isClosest: s.id === closestId && s.status === 'ready',
+    recommended: s.id === closestId && s.status === 'ready',
   }));
 
   return {

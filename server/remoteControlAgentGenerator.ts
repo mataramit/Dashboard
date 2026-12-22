@@ -354,6 +354,7 @@ Write-Host ""
 try {
   while ($true) {
     $client = $listener.AcceptTcpClient()
+    $client.NoDelay = $true
     $stream = $client.GetStream()
     try {
       $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::ASCII, $false, 4096, $true)
@@ -419,64 +420,68 @@ try {
           continue
         }
 
-        if ($t -eq 'move') {
-          $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
-          [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
-        } elseif ($t -eq 'screen-hint') {
-          Update-TargetScreenBounds ([int]$msg.width) ([int]$msg.height)
-        } elseif ($t -eq 'mousedown') {
-          $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
-          [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
-          $btn = if ($null -ne $msg.button) { [int]$msg.button } else { 0 }
-          [AimNativeInput]::mouse_event((Invoke-MouseDownFlag $btn), 0, 0, 0, [UIntPtr]::Zero)
-        } elseif ($t -eq 'mouseup') {
-          $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
-          [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
-          $btn = if ($null -ne $msg.button) { [int]$msg.button } else { 0 }
-          [AimNativeInput]::mouse_event((Invoke-MouseUpFlag $btn), 0, 0, 0, [UIntPtr]::Zero)
-        } elseif ($t -eq 'click') {
-          $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
-          [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
-          $btn = if ($null -ne $msg.button) { [int]$msg.button } else { 0 }
-          [AimNativeInput]::mouse_event((Invoke-MouseDownFlag $btn), 0, 0, 0, [UIntPtr]::Zero)
-          Start-Sleep -Milliseconds 10
-          [AimNativeInput]::mouse_event((Invoke-MouseUpFlag $btn), 0, 0, 0, [UIntPtr]::Zero)
-        } elseif ($t -eq 'dblclick') {
-          $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
-          [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
-          for ($k = 0; $k -lt 2; $k++) {
-            [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+        try {
+          if ($t -eq 'move') {
+            $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
+            [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
+          } elseif ($t -eq 'screen-hint') {
+            Update-TargetScreenBounds ([int]$msg.width) ([int]$msg.height)
+          } elseif ($t -eq 'mousedown') {
+            $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
+            [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
+            $btn = if ($null -ne $msg.button) { [int]$msg.button } else { 0 }
+            [AimNativeInput]::mouse_event((Invoke-MouseDownFlag $btn), 0, 0, 0, [UIntPtr]::Zero)
+          } elseif ($t -eq 'mouseup') {
+            $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
+            [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
+            $btn = if ($null -ne $msg.button) { [int]$msg.button } else { 0 }
+            [AimNativeInput]::mouse_event((Invoke-MouseUpFlag $btn), 0, 0, 0, [UIntPtr]::Zero)
+          } elseif ($t -eq 'click') {
+            $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
+            [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
+            $btn = if ($null -ne $msg.button) { [int]$msg.button } else { 0 }
+            [AimNativeInput]::mouse_event((Invoke-MouseDownFlag $btn), 0, 0, 0, [UIntPtr]::Zero)
             Start-Sleep -Milliseconds 10
-            [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
-            Start-Sleep -Milliseconds 35
+            [AimNativeInput]::mouse_event((Invoke-MouseUpFlag $btn), 0, 0, 0, [UIntPtr]::Zero)
+          } elseif ($t -eq 'dblclick') {
+            $pt = Get-VirtualScreenPoint ([double]$msg.xRatio) ([double]$msg.yRatio)
+            [void][AimNativeInput]::SetCursorPos($pt.x, $pt.y)
+            for ($k = 0; $k -lt 2; $k++) {
+              [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+              Start-Sleep -Milliseconds 10
+              [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+              Start-Sleep -Milliseconds 35
+            }
+          } elseif ($t -eq 'scroll') {
+            if ($null -ne $msg.deltaY -and [double]$msg.deltaY -ne 0) {
+              $dy = [double]$msg.deltaY
+              $scaled = [int][Math]::Round(-$dy * 2.0)
+              if ($scaled -eq 0) { $scaled = [int](-[Math]::Sign($dy) * 40) }
+              $wheel = [Math]::Max(-360, [Math]::Min(360, $scaled))
+              [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_WHEEL, 0, 0, $wheel, [UIntPtr]::Zero)
+            }
+            if ($null -ne $msg.deltaX -and [double]$msg.deltaX -ne 0) {
+              $dx = [double]$msg.deltaX
+              $scaledX = [int][Math]::Round($dx * 2.0)
+              if ($scaledX -eq 0) { $scaledX = [int]([Math]::Sign($dx) * 40) }
+              $hwheel = [Math]::Max(-360, [Math]::Min(360, $scaledX))
+              [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_HWHEEL, 0, 0, $hwheel, [UIntPtr]::Zero)
+            }
+          } elseif ($t -eq 'text') {
+            Send-TextString ([string]$msg.text)
+          } elseif ($t -eq 'keydown') {
+            Send-KeyCombo $msg
+          } elseif ($t -eq 'shortcut') {
+            if ($null -ne $msg.keys) {
+              Send-ShortcutKeys ([string[]]$msg.keys)
+            }
+          } elseif ($t -eq 'clipboard' -and -not [string]::IsNullOrEmpty([string]$msg.text)) {
+            try {
+              [System.Windows.Forms.Clipboard]::SetText([string]$msg.text)
+            } catch {}
           }
-        } elseif ($t -eq 'scroll') {
-          if ($null -ne $msg.deltaY -and [double]$msg.deltaY -ne 0) {
-            $dy = [double]$msg.deltaY
-            $scaled = [int][Math]::Round(-$dy * 2.0)
-            if ($scaled -eq 0) { $scaled = [int](-[Math]::Sign($dy) * 40) }
-            $wheel = [Math]::Max(-360, [Math]::Min(360, $scaled))
-            [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_WHEEL, 0, 0, $wheel, [UIntPtr]::Zero)
-          }
-          if ($null -ne $msg.deltaX -and [double]$msg.deltaX -ne 0) {
-            $dx = [double]$msg.deltaX
-            $scaledX = [int][Math]::Round($dx * 2.0)
-            if ($scaledX -eq 0) { $scaledX = [int]([Math]::Sign($dx) * 40) }
-            $hwheel = [Math]::Max(-360, [Math]::Min(360, $scaledX))
-            [AimNativeInput]::mouse_event([AimNativeInput]::MOUSEEVENTF_HWHEEL, 0, 0, $hwheel, [UIntPtr]::Zero)
-          }
-        } elseif ($t -eq 'text') {
-          Send-TextString ([string]$msg.text)
-        } elseif ($t -eq 'keydown') {
-          Send-KeyCombo $msg
-        } elseif ($t -eq 'shortcut') {
-          if ($null -ne $msg.keys) {
-            Send-ShortcutKeys ([string[]]$msg.keys)
-          }
-        } elseif ($t -eq 'clipboard' -and -not [string]::IsNullOrEmpty([string]$msg.text)) {
-          try {
-            [System.Windows.Forms.Clipboard]::SetText([string]$msg.text)
-          } catch {}
+        } catch {
+          # Ignore single malformed input event without disconnecting host socket
         }
       }
     } catch {

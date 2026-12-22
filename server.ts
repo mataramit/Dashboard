@@ -1492,6 +1492,8 @@ async function startServer() {
       authUser.isOwner ||
       authUser.permissions.includes('hk-pa') ||
       authUser.permissions.includes('hk-leader') ||
+      authUser.permissions.includes('hk-room') ||
+      authUser.permissions.includes('hk-room-leader') ||
       authUser.permissions.includes('hk-settings');
     const canSalesAdmin =
       authUser.isOwner || authUser.permissions.includes('sales-admin');
@@ -3996,11 +3998,52 @@ async function startServer() {
   const hkAnyGuard = requireAnyMenuPermission([
     'hk-pa',
     'hk-leader',
+    'hk-room',
+    'hk-room-leader',
+    'hk-settings',
+  ]);
+
+  const hkPaGuard = requireAnyMenuPermission([
+    'hk-pa',
+    'hk-leader',
+    'hk-settings',
+  ]);
+
+  const hkRoomGuard = requireAnyMenuPermission([
+    'hk-room',
+    'hk-room-leader',
     'hk-settings',
   ]);
 
   const canManageHkSettings = (user: ResolvedSessionUser): boolean =>
     Boolean(user.isOwner || user.permissions.includes('hk-settings'));
+
+  const canAccessHkPa = (user: ResolvedSessionUser): boolean =>
+    Boolean(
+      user.isOwner ||
+        user.permissions.includes('hk-pa') ||
+        user.permissions.includes('hk-leader') ||
+        user.permissions.includes('hk-settings')
+    );
+
+  const canAccessHkRoom = (user: ResolvedSessionUser): boolean =>
+    Boolean(
+      user.isOwner ||
+        user.permissions.includes('hk-room') ||
+        user.permissions.includes('hk-room-leader') ||
+        user.permissions.includes('hk-settings')
+    );
+
+  const getScopedHkSnapshot = (
+    user: ResolvedSessionUser,
+    dateParam?: string,
+    rangeOpts?: { startDate?: string; endDate?: string }
+  ) =>
+    hkStore.getSnapshot(dateParam, canManageHkSettings(user), {
+      ...rangeOpts,
+      includePa: canAccessHkPa(user),
+      includeRoom: canAccessHkRoom(user),
+    });
 
   app.get('/api/hk/state', hkAnyGuard, (req, res) => {
     const authUser = (
@@ -4013,7 +4056,7 @@ async function startServer() {
     const endDateParam =
       typeof req.query?.endDate === 'string' ? req.query.endDate : undefined;
     res.json(
-      hkStore.getSnapshot(dateParam, canManageHkSettings(authUser), {
+      getScopedHkSnapshot(authUser, dateParam, {
         startDate: startDateParam,
         endDate: endDateParam,
       })
@@ -4022,7 +4065,7 @@ async function startServer() {
 
   app.post(
     '/api/hk/pa/areas/:areaId/submit',
-    hkAnyGuard,
+    hkPaGuard,
     (req, res) => {
       const authUser = (
         req as express.Request & { authUser: ResolvedSessionUser }
@@ -4063,10 +4106,7 @@ async function startServer() {
           ok: true,
           submission: result.submission,
           shiftSummary: result.shiftSummary,
-          state: hkStore.getSnapshot(
-            result.submission.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, result.submission.reportDate),
         });
       } catch (err) {
         res.status(400).json({
@@ -4079,7 +4119,7 @@ async function startServer() {
     }
   );
 
-  app.delete('/api/hk/pa/submissions/:id', hkAnyGuard, (req, res) => {
+  app.delete('/api/hk/pa/submissions/:id', hkPaGuard, (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;
@@ -4104,10 +4144,7 @@ async function startServer() {
         .then(() => hkStore.autoSyncToGoogleSheetsIfEnabled());
       res.json({
         ok: true,
-        state: hkStore.getSnapshot(
-          dateParam || removed.reportDate,
-          canManageHkSettings(authUser)
-        ),
+        state: getScopedHkSnapshot(authUser, dateParam || removed.reportDate),
       });
     } catch (err) {
       res.status(400).json({
@@ -4159,10 +4196,7 @@ async function startServer() {
           ok: true,
           approval: result.approval,
           shiftSummary: result.shiftSummary,
-          state: hkStore.getSnapshot(
-            result.approval.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, result.approval.reportDate),
         });
       } catch (err) {
         res.status(400).json({
@@ -4193,10 +4227,7 @@ async function startServer() {
         res.json({
           ok: true,
           shiftSummary: result.shiftSummary,
-          state: hkStore.getSnapshot(
-            result.shiftSummary.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, result.shiftSummary.reportDate),
         });
       } catch (err) {
         res.status(400).json({
@@ -4230,7 +4261,7 @@ async function startServer() {
   // --------------------------------------------------------------------------
   // HK Room Inspection Routes
   // --------------------------------------------------------------------------
-  app.post('/api/hk/room/submit', hkAnyGuard, (req, res) => {
+  app.post('/api/hk/room/submit', hkRoomGuard, (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;
@@ -4238,13 +4269,13 @@ async function startServer() {
     try {
       const result = hkStore.submitRoomInspection(req.body ?? {}, actor);
       void dispatchPushToUsers(
-        (u) => u.isOwner || u.permissions.includes('hk-leader'),
+        (u) => u.isOwner || u.permissions.includes('hk-room-leader'),
         {
           id: `hk-ri:${result.inspection.id}:${result.inspection.submittedAt}`,
           category: 'hk_pa',
           severity: result.inspection.noCount > 0 ? 'urgent' : 'info',
           title: `Room Inspection · Kamar ${result.inspection.roomNumber}`,
-          body: `${result.inspection.checkedByName} submit inspeksi kamar ${result.inspection.roomNumber} (✓ ${result.inspection.yesCount} · No ${result.inspection.noCount} · ${result.inspection.submittedTimeWita}). Menunggu approval HK Leader.`,
+          body: `${result.inspection.checkedByName} submit inspeksi kamar ${result.inspection.roomNumber} (✓ ${result.inspection.yesCount} · No ${result.inspection.noCount} · ${result.inspection.submittedTimeWita}). Menunggu approval HK Room Leader.`,
           tag: `hk-ri-${result.inspection.id}`,
           targetTab: 'hk',
           targetSubTab: 'room',
@@ -4256,10 +4287,7 @@ async function startServer() {
       res.status(201).json({
         ok: true,
         inspection: result.inspection,
-        state: hkStore.getSnapshot(
-          result.inspection.reportDate,
-          canManageHkSettings(authUser)
-        ),
+        state: getScopedHkSnapshot(authUser, result.inspection.reportDate),
       });
     } catch (err) {
       res.status(400).json({
@@ -4273,7 +4301,7 @@ async function startServer() {
 
   app.post(
     '/api/hk/room/:id/approve',
-    requireMenuPermission('hk-leader'),
+    requireMenuPermission('hk-room-leader'),
     (req, res) => {
       const authUser = (
         req as express.Request & { authUser: ResolvedSessionUser }
@@ -4288,14 +4316,25 @@ async function startServer() {
             ? req.body.leaderNote
             : undefined
         );
+        void dispatchPushToUsers(
+          (u) => u.permissions.includes('hk-room'),
+          {
+            id: `hk-ri-app:${inspection.id}:${inspection.approvedAt || ''}`,
+            category: 'hk_pa',
+            severity: 'info',
+            title: `Room Inspection Kamar ${inspection.roomNumber} Approved`,
+            body: `Inspeksi kamar ${inspection.roomNumber} telah di-Approve oleh ${inspection.approvedByName || actor.displayName} pukul ${inspection.approvedTimeWita || ''}.`,
+            tag: `hk-ri-app-${inspection.id}`,
+            targetTab: 'hk',
+            targetSubTab: 'room',
+          },
+          actor.userKey
+        );
         void hkStore.autoSyncToGoogleSheetsIfEnabled();
         res.json({
           ok: true,
           inspection,
-          state: hkStore.getSnapshot(
-            inspection.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, inspection.reportDate),
         });
       } catch (err) {
         res.status(400).json({
@@ -4310,7 +4349,7 @@ async function startServer() {
 
   app.post(
     '/api/hk/room/:id/reopen',
-    requireMenuPermission('hk-leader'),
+    requireMenuPermission('hk-room-leader'),
     (req, res) => {
       const authUser = (
         req as express.Request & { authUser: ResolvedSessionUser }
@@ -4327,10 +4366,7 @@ async function startServer() {
         res.json({
           ok: true,
           inspection,
-          state: hkStore.getSnapshot(
-            inspection.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, inspection.reportDate),
         });
       } catch (err) {
         res.status(400).json({
@@ -4343,14 +4379,14 @@ async function startServer() {
     }
   );
 
-  app.delete('/api/hk/room/:id', hkAnyGuard, (req, res) => {
+  app.delete('/api/hk/room/:id', hkRoomGuard, (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;
     const actor = toHkActor(authUser);
     const canOverride =
       authUser.isOwner ||
-      authUser.permissions.includes('hk-leader') ||
+      authUser.permissions.includes('hk-room-leader') ||
       authUser.permissions.includes('hk-settings');
     try {
       const id = decodeURIComponent(String(req.params.id || '').trim());
@@ -4366,10 +4402,7 @@ async function startServer() {
         .then(() => hkStore.autoSyncToGoogleSheetsIfEnabled());
       res.json({
         ok: true,
-        state: hkStore.getSnapshot(
-          removed.reportDate,
-          canManageHkSettings(authUser)
-        ),
+        state: getScopedHkSnapshot(authUser, removed.reportDate),
       });
     } catch (err) {
       res.status(400).json({

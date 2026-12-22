@@ -18,7 +18,8 @@ run_worker_first = [
   "/ris/ws",
   "/ris/ws/*",
   "/ris/uploads/*",
-  "/ris/auth/*"
+  "/ris/auth/*",
+  "/Download/*"
 ]
 
 [[durable_objects.bindings]]

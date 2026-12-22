@@ -3,17 +3,21 @@ export type SpeedtestProviderKind = 'mlab' | 'cloudflare' | 'app';
 export interface SpeedtestServerPreset {
   id: string;
   name: string;
+  shortName?: string;
   city: string;
   country: string;
   provider: string;
   kind: SpeedtestProviderKind;
   isMain?: boolean;
+  isSingaporeOption?: boolean;
   recommended?: boolean;
+  preferredHostname?: string;
   coords?: { lat: number; lon: number };
 }
 
 export interface ResolvedMlabTarget {
   machine: string;
+  hostname: string;
   city: string;
   country: string;
   downloadUrl: string;
@@ -81,12 +85,14 @@ export interface SpeedtestFinalResult {
 export const SPEEDTEST_SERVER_PRESETS: SpeedtestServerPreset[] = [
   {
     id: 'sg-mlab',
-    name: 'Singapore',
+    name: 'Singapore (Utama)',
+    shortName: 'Singapore',
     city: 'Singapore',
     country: 'SG',
-    provider: 'M-Lab NDT7',
+    provider: 'M-Lab NDT7 · Auto SG',
     kind: 'mlab',
     isMain: true,
+    isSingaporeOption: true,
     coords: { lat: 1.3521, lon: 103.8198 },
   },
   {
@@ -172,12 +178,88 @@ export const SPEEDTEST_SERVER_PRESETS: SpeedtestServerPreset[] = [
 interface MlabLocateApiResponse {
   results?: Array<{
     machine?: string;
+    hostname?: string;
     location?: {
       city?: string;
       country?: string;
     };
     urls?: Record<string, string>;
   }>;
+}
+
+const KNOWN_PROVIDER_LABELS: ReadonlyArray<[RegExp, string]> = [
+  [/googleoim|google/i, 'Google'],
+  [/equinix/i, 'Equinix'],
+  [/mlab-oti/i, 'M-Lab OTI'],
+  [/digitalocean/i, 'DigitalOcean'],
+  [/vultr/i, 'Vultr'],
+  [/linode|akamai/i, 'Akamai / Linode'],
+  [/ovh/i, 'OVH'],
+  [/oracle/i, 'Oracle Cloud'],
+  [/aws|amazon/i, 'AWS'],
+  [/azure/i, 'Azure'],
+  [/singtel/i, 'Singtel'],
+  [/starhub/i, 'StarHub'],
+  [/\bm1\b|m1net/i, 'M1'],
+  [/cloudflare/i, 'Cloudflare'],
+  [/fastly/i, 'Fastly'],
+  [/hetzner/i, 'Hetzner'],
+  [/telstra/i, 'Telstra'],
+  [/pccw/i, 'PCCW'],
+  [/ntt/i, 'NTT'],
+  [/gsl/i, 'GSL Networks'],
+  [/xcore|datacamp/i, 'Datacamp'],
+];
+
+function formatMlabNodeInfo(target: ResolvedMlabTarget): {
+  providerLabel: string;
+  nodeCode: string;
+  displayName: string;
+  shortName: string;
+} {
+  const host = target.hostname || target.machine;
+  const sinMatch = host.match(/(sin\d+)/i);
+  const nodeCode = sinMatch ? sinMatch[1].toUpperCase() : '';
+
+  let providerLabel = '';
+  for (const [pattern, label] of KNOWN_PROVIDER_LABELS) {
+    if (pattern.test(host)) {
+      providerLabel = label;
+      break;
+    }
+  }
+
+  if (!providerLabel) {
+    // Parse autojoin token like ndt-sin1234-abc.providername.autojoin.measurement-lab.org
+    const parts = host.split('.');
+    const autoIdx = parts.indexOf('autojoin');
+    if (autoIdx > 0) {
+      const raw = parts[autoIdx - 1];
+      providerLabel = raw
+        .replace(/[-_]+/g, ' ')
+        .replace(/\b\w/g, (ch) => ch.toUpperCase());
+    } else if (parts[0]) {
+      providerLabel = parts[0].replace(/^ndt-/i, '').toUpperCase();
+    } else {
+      providerLabel = 'M-Lab';
+    }
+  }
+
+  const cityPrefix =
+    target.country.toUpperCase() === 'SG'
+      ? 'Singapore'
+      : target.city || target.country || 'M-Lab';
+
+  const suffix = nodeCode && !providerLabel.toUpperCase().includes(nodeCode)
+    ? `${providerLabel} (${nodeCode})`
+    : providerLabel;
+
+  return {
+    providerLabel,
+    nodeCode,
+    displayName: `${cityPrefix} · ${suffix}`,
+    shortName: `SG · ${providerLabel}`,
+  };
 }
 
 const MLAB_PROTOCOL = 'net.measurementlab.ndt.v7';
@@ -323,8 +405,19 @@ async function locateMlabTargets(
     const dl = entry.urls?.['wss:///ndt/v7/download'];
     const ul = entry.urls?.['wss:///ndt/v7/upload'];
     if (!machine || !dl || !ul) continue;
+
+    let urlHost = '';
+    try {
+      urlHost = new URL(dl).hostname;
+    } catch {
+      urlHost = '';
+    }
+    // Critical: M-Lab's `entry.machine` does NOT serve HTTPS; `entry.hostname` (matching the WSS URL host) does.
+    const hostname = entry.hostname?.trim() || urlHost || machine;
+
     targets.push({
       machine,
+      hostname,
       city: entry.location?.city?.trim() || '',
       country: entry.location?.country?.trim() || '',
       downloadUrl: dl,
@@ -428,29 +521,40 @@ export async function probeServerPreset(
     // M-Lab NDT7 target
     const targets = await locateMlabTargets(preset.coords, signal);
     const preferred =
-      preset.country !== 'AUTO'
+      (preset.preferredHostname
+        ? targets.find(
+            (t) =>
+              t.hostname.toLowerCase() === preset.preferredHostname!.toLowerCase()
+          )
+        : undefined) ||
+      (preset.country !== 'AUTO'
         ? targets.find(
             (t) => t.country.toUpperCase() === preset.country.toUpperCase()
-          ) || targets[0]
-        : targets[0];
+          )
+        : undefined) ||
+      targets[0];
 
     if (!preferred) {
       throw new Error('Tidak ada node M-Lab tersedia.');
     }
 
     const { pingMs } = await measureHttpsRttSamples(
-      `https://${preferred.machine}/`,
+      `https://${preferred.hostname}/`,
       { count: 3, mode: 'no-cors' },
       signal
     );
 
     const locText = [preferred.city, preferred.country].filter(Boolean).join(', ');
+    const nodeInfo = formatMlabNodeInfo(preferred);
     return {
       ...preset,
       pingMs,
       status: 'ready',
-      resolvedHost: preferred.machine,
-      resolvedLocation: locText || preset.city,
+      resolvedHost: preferred.hostname,
+      resolvedLocation:
+        preset.id === 'sg-mlab'
+          ? `${nodeInfo.providerLabel}${nodeInfo.nodeCode ? ` (${nodeInfo.nodeCode})` : ''} · ${locText || 'Singapore, SG'}`
+          : locText || preset.city,
       mlabTarget: preferred,
     };
   } catch {
@@ -478,23 +582,164 @@ export async function probeAllSpeedtestServers(
   }));
   onPartialUpdate?.(initial);
 
-  const results = [...initial];
-  await Promise.all(
-    SPEEDTEST_SERVER_PRESETS.map(async (preset, idx) => {
-      const probed = await probeServerPreset(preset, signal);
-      results[idx] = probed;
-      if (!signal.aborted) {
-        onPartialUpdate?.([...results]);
+  const baseResults = [...initial];
+  let sgNodeResults: ProbedServer[] = [];
+
+  const emitCombined = () => {
+    if (signal.aborted) return;
+    const sgMainIdx = baseResults.findIndex((s) => s.id === 'sg-mlab');
+    if (sgMainIdx >= 0 && sgNodeResults.length > 0) {
+      const merged = [
+        ...baseResults.slice(0, sgMainIdx + 1),
+        ...sgNodeResults,
+        ...baseResults.slice(sgMainIdx + 1),
+      ];
+      onPartialUpdate?.(merged);
+    } else {
+      onPartialUpdate?.([...baseResults]);
+    }
+  };
+
+  // Discover and probe ALL live Singapore M-Lab nodes so users get named Singapore options
+  const probeSingaporeNodes = async () => {
+    try {
+      const sgCoords = { lat: 1.3521, lon: 103.8198 };
+      const allTargets = await locateMlabTargets(sgCoords, signal);
+      const uniqueSgTargets: ResolvedMlabTarget[] = [];
+      const seenHosts = new Set<string>();
+      for (const t of allTargets) {
+        if (t.country.toUpperCase() !== 'SG') continue;
+        const key = t.hostname.toLowerCase();
+        if (seenHosts.has(key)) continue;
+        seenHosts.add(key);
+        uniqueSgTargets.push(t);
       }
-    })
-  );
+
+      if (uniqueSgTargets.length === 0) {
+        const sgIdx = baseResults.findIndex((s) => s.id === 'sg-mlab');
+        if (sgIdx >= 0) {
+          baseResults[sgIdx] = {
+            ...baseResults[sgIdx],
+            pingMs: null,
+            status: 'unreachable',
+          };
+          emitCombined();
+        }
+        return;
+      }
+
+      sgNodeResults = uniqueSgTargets.map((target) => {
+        const info = formatMlabNodeInfo(target);
+        return {
+          id: `sg-node-${target.hostname.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+          name: info.displayName,
+          shortName: info.shortName,
+          city: target.city || 'Singapore',
+          country: 'SG',
+          provider: `M-Lab NDT7 · ${info.providerLabel}`,
+          kind: 'mlab' as const,
+          isSingaporeOption: true,
+          preferredHostname: target.hostname,
+          coords: sgCoords,
+          pingMs: null,
+          status: 'pending' as const,
+          resolvedHost: target.hostname,
+          resolvedLocation: [target.city || 'Singapore', 'SG'].filter(Boolean).join(', '),
+          mlabTarget: target,
+        };
+      });
+      emitCombined();
+
+      await Promise.all(
+        uniqueSgTargets.map(async (target, i) => {
+          try {
+            const { pingMs } = await measureHttpsRttSamples(
+              `https://${target.hostname}/`,
+              { count: 3, mode: 'no-cors' },
+              signal
+            );
+            sgNodeResults[i] = {
+              ...sgNodeResults[i],
+              pingMs,
+              status: 'ready',
+            };
+          } catch {
+            sgNodeResults[i] = {
+              ...sgNodeResults[i],
+              pingMs: null,
+              status: 'unreachable',
+            };
+          }
+          emitCombined();
+        })
+      );
+
+      // Update main Singapore preset ('sg-mlab') to point to the fastest reachable SG node
+      const readySg = sgNodeResults
+        .filter((n) => n.status === 'ready' && n.pingMs !== null && n.mlabTarget)
+        .sort((a, b) => (a.pingMs ?? Infinity) - (b.pingMs ?? Infinity));
+      const sgMainIdx = baseResults.findIndex((s) => s.id === 'sg-mlab');
+      if (sgMainIdx >= 0) {
+        if (readySg.length > 0 && readySg[0].mlabTarget) {
+          const best = readySg[0];
+          const info = formatMlabNodeInfo(best.mlabTarget!);
+          baseResults[sgMainIdx] = {
+            ...baseResults[sgMainIdx],
+            pingMs: best.pingMs,
+            status: 'ready',
+            resolvedHost: best.resolvedHost,
+            resolvedLocation: `${info.providerLabel}${info.nodeCode ? ` (${info.nodeCode})` : ''} · ${best.city}, SG`,
+            preferredHostname: best.mlabTarget!.hostname,
+            mlabTarget: best.mlabTarget,
+          };
+        } else {
+          baseResults[sgMainIdx] = {
+            ...baseResults[sgMainIdx],
+            pingMs: null,
+            status: 'unreachable',
+          };
+        }
+        emitCombined();
+      }
+    } catch {
+      const sgMainIdx = baseResults.findIndex((s) => s.id === 'sg-mlab');
+      if (sgMainIdx >= 0) {
+        baseResults[sgMainIdx] = {
+          ...baseResults[sgMainIdx],
+          pingMs: null,
+          status: 'unreachable',
+        };
+        emitCombined();
+      }
+    }
+  };
+
+  await Promise.all([
+    probeSingaporeNodes(),
+    ...SPEEDTEST_SERVER_PRESETS.map(async (preset, idx) => {
+      if (preset.id === 'sg-mlab') return;
+      const probed = await probeServerPreset(preset, signal);
+      baseResults[idx] = probed;
+      emitCombined();
+    }),
+  ]);
+
+  const sgMainIdx = baseResults.findIndex((s) => s.id === 'sg-mlab');
+  const combined: ProbedServer[] =
+    sgMainIdx >= 0 && sgNodeResults.length > 0
+      ? [
+          ...baseResults.slice(0, sgMainIdx + 1),
+          ...sgNodeResults,
+          ...baseResults.slice(sgMainIdx + 1),
+        ]
+      : [...baseResults];
 
   // Pick lowest-latency external internet server for "Terdekat"
-  // (exclude 'app-edge' localhost/origin unless no internet server responded)
-  const readyInternet = results.filter(
-    (s) => s.status === 'ready' && s.pingMs !== null && s.kind !== 'app'
+  // (exclude 'app-edge' localhost/origin and 'sg-mlab' alias so a concrete server is highlighted)
+  const readyInternet = combined.filter(
+    (s) => s.status === 'ready' && s.pingMs !== null && s.kind !== 'app' && s.id !== 'sg-mlab'
   );
-  const readyAny = results.filter(
+  const readyAny = combined.filter(
     (s) => s.status === 'ready' && s.pingMs !== null
   );
   const pool = readyInternet.length > 0 ? readyInternet : readyAny;
@@ -506,7 +751,7 @@ export async function probeAllSpeedtestServers(
     }
   }
 
-  const sgServer = results.find((s) => s.id === 'sg-mlab');
+  const sgServer = combined.find((s) => s.id === 'sg-mlab');
   const closestId = closest?.id || 'cf-edge';
   const recommendedId = closestId;
 
@@ -514,7 +759,7 @@ export async function probeAllSpeedtestServers(
   const defaultServerId =
     sgServer && sgServer.status === 'ready' ? sgServer.id : closestId;
 
-  const finalized = results.map((s) => ({
+  const finalized = combined.map((s) => ({
     ...s,
     isMain: s.id === 'sg-mlab',
     isClosest: s.id === closestId && s.status === 'ready',
@@ -1161,35 +1406,70 @@ export async function executeSpeedtest(
   if (effectiveKind === 'mlab') {
     try {
       const freshTargets = await locateMlabTargets(server.coords, signal);
-      mlabTarget =
-        (server.country !== 'AUTO'
-          ? freshTargets.find(
-              (t) => t.country.toUpperCase() === server.country.toUpperCase()
-            )
-          : undefined) ||
-        freshTargets[0] ||
-        null;
+      const orderedCandidates: ResolvedMlabTarget[] = [];
+      const seen = new Set<string>();
+      const pushCandidate = (t?: ResolvedMlabTarget) => {
+        if (!t) return;
+        const k = t.hostname.toLowerCase();
+        if (seen.has(k)) return;
+        seen.add(k);
+        orderedCandidates.push(t);
+      };
 
-      if (!mlabTarget) {
+      if (server.preferredHostname) {
+        pushCandidate(
+          freshTargets.find(
+            (t) =>
+              t.hostname.toLowerCase() === server.preferredHostname!.toLowerCase()
+          )
+        );
+      }
+      if (server.country !== 'AUTO') {
+        freshTargets
+          .filter((t) => t.country.toUpperCase() === server.country.toUpperCase())
+          .forEach(pushCandidate);
+      }
+      freshTargets.forEach(pushCandidate);
+
+      if (orderedCandidates.length === 0) {
         throw new Error('Node M-Lab tidak tersedia.');
       }
 
-      const loc = [mlabTarget.city, mlabTarget.country].filter(Boolean).join(', ');
-      if (loc) activeLocation = loc;
+      let lastPingError: unknown = null;
+      for (const candidate of orderedCandidates.slice(0, 3)) {
+        try {
+          const pingRes = await measureHttpsRttSamples(
+            `https://${candidate.hostname}/`,
+            { count: 5, mode: 'no-cors' },
+            signal
+          );
+          mlabTarget = candidate;
+          pingMs = pingRes.pingMs;
+          jitterMs = pingRes.jitterMs;
 
-      const pingRes = await measureHttpsRttSamples(
-        `https://${mlabTarget.machine}/`,
-        { count: 6, mode: 'no-cors' },
-        signal
-      );
-      pingMs = pingRes.pingMs;
-      jitterMs = pingRes.jitterMs;
+          const nodeInfo = formatMlabNodeInfo(candidate);
+          const loc = [candidate.city, candidate.country].filter(Boolean).join(', ');
+          if (server.id === 'sg-mlab') {
+            activeName = nodeInfo.displayName;
+          }
+          if (loc) activeLocation = `${nodeInfo.providerLabel} · ${loc}`;
+          lastPingError = null;
+          break;
+        } catch (candidateErr) {
+          if (signal.aborted) throw candidateErr;
+          lastPingError = candidateErr;
+        }
+      }
+
+      if (!mlabTarget) {
+        throw lastPingError || new Error('Semua node M-Lab gagal merespons.');
+      }
     } catch (err) {
       if (signal.aborted) throw err;
       effectiveKind = 'cloudflare';
       activeName = 'Cloudflare Edge';
       activeLocation = 'Anycast Edge (Fallback)';
-      fallbackNotice = `Server ${server.name} tidak merespons WebSocket, beralih ke Cloudflare Edge.`;
+      fallbackNotice = `Server ${server.name} tidak merespons, beralih ke Cloudflare Edge.`;
     }
   }
 

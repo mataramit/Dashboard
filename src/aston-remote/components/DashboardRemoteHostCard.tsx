@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   Check,
   Copy,
+  Cpu,
+  Download,
   Eye,
   EyeOff,
   Lock,
@@ -173,6 +175,36 @@ export const DashboardRemoteHostCard: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Local OS Agent Status (shown while sharing screen so host knows if remote control works) */}
+      {desk.isHosting && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-3.5 py-2 text-xs border ${
+            desk.localAgentConnected
+              ? 'bg-emerald-950/35 border-emerald-500/35 text-emerald-200'
+              : 'bg-amber-950/35 border-amber-400/35 text-amber-100'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Cpu className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {desk.localAgentConnected
+                ? 'Agent Kendali OS aktif — mouse & keyboard PC ini bisa dikendalikan.'
+                : 'Agent Kendali OS belum berjalan (mode hanya lihat). Jalankan file agent di PC ini agar bisa dikendalikan.'}
+            </span>
+          </div>
+          {!desk.localAgentConnected && (
+            <a
+              href="/api/remote-agent/windows"
+              download="Aston-Remote-Control-Agent.bat"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] text-[#081428] font-bold hover:bg-[#E2BA6A] whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              Unduh Agent Windows
+            </a>
+          )}
+        </div>
+      )}
 
       {/* Active Remote Viewer Indicator */}
       {isConnectedAsHost && (

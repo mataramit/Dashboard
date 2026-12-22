@@ -6,11 +6,14 @@ import {
   Eye,
   EyeOff,
   FolderLock,
+  KeyRound,
   Laptop,
   Monitor,
   PhoneOff,
   Radio,
   ScreenShare,
+  ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import { FeatureManualButton } from '../components/FeatureManualButton';
@@ -41,6 +44,10 @@ export const AstonRemoteDesk: React.FC<AstonRemoteDeskProps> = ({
   const [targetIdInput, setTargetIdInput] = useState('');
   const [targetPasscodeInput, setTargetPasscodeInput] = useState('');
   const [showTargetPasscode, setShowTargetPasscode] = useState(false);
+
+  const [adminFixInput, setAdminFixInput] = useState('');
+  const [showAdminFixInput, setShowAdminFixInput] = useState(false);
+  const [confirmClearAdminFix, setConfirmClearAdminFix] = useState(false);
 
   const hasLiveSessionOrHosting =
     desk.phase === 'connected' || desk.phase === 'handshaking' || desk.isHosting;
@@ -363,6 +370,136 @@ export const AstonRemoteDesk: React.FC<AstonRemoteDeskProps> = ({
               </div>
             </div>
           </section>
+
+          {desk.isRemoteAdmin && (
+            <section className="mt-4 bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <KeyRound
+                    className="w-4 h-4 text-[#E7C675] shrink-0 mt-1"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <h3 className="font-display text-sm sm:text-base font-bold text-white">
+                      Fix Password Admin
+                    </h3>
+                    <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                      Satu sandi master (4–32 karakter) untuk admin agar bisa masuk ke PC kantor
+                      mana pun yang sedang online tanpa perlu meminta password acak PC.
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                    desk.adminFixConfigured
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  {desk.adminFixConfigured ? 'Aktif' : 'Belum Diatur'}
+                </span>
+              </div>
+
+              {desk.adminFixConfigured && desk.adminFixUpdatedAt && (
+                <p className="text-[11px] text-slate-400">
+                  Terakhir diperbarui:{' '}
+                  {new Date(desk.adminFixUpdatedAt).toLocaleString('id-ID', {
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                  })}
+                </p>
+              )}
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const ok = await desk.saveAdminFixPassword(adminFixInput);
+                  if (ok) {
+                    setAdminFixInput('');
+                    setConfirmClearAdminFix(false);
+                  }
+                }}
+                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+              >
+                <div className="flex-1 flex items-center bg-[#132B52] border border-[#254578] rounded-xl px-3.5 min-h-[44px] gap-2 focus-within:border-[#D4A853]">
+                  <input
+                    id="admin-fix-password-input"
+                    type={showAdminFixInput ? 'text' : 'password'}
+                    value={adminFixInput}
+                    onChange={(e) => setAdminFixInput(e.target.value)}
+                    minLength={4}
+                    maxLength={32}
+                    placeholder={
+                      desk.adminFixConfigured
+                        ? 'Ketik Fix Password baru (4–32 karakter)'
+                        : 'Buat Fix Password Admin (4–32 karakter)'
+                    }
+                    className="font-mono text-sm text-white bg-transparent w-full focus:outline-none placeholder:font-sans placeholder:text-slate-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminFixInput((v) => !v)}
+                    className="text-slate-300 hover:text-white p-1 cursor-pointer"
+                    aria-label="Tampilkan Fix Password"
+                  >
+                    {showAdminFixInput ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={desk.adminFixSaving || adminFixInput.trim().length < 4}
+                  className="px-4 min-h-[44px] rounded-xl text-xs font-bold bg-[#D4A853] text-[#081428] hover:bg-[#E2BA6A] disabled:bg-[#132B52] disabled:text-slate-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {desk.adminFixSaving
+                    ? 'Menyimpan…'
+                    : desk.adminFixConfigured
+                      ? 'Perbarui'
+                      : 'Simpan'}
+                </button>
+
+                {desk.adminFixConfigured &&
+                  (confirmClearAdminFix ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={desk.adminFixSaving}
+                        onClick={async () => {
+                          const ok = await desk.clearAdminFixPassword();
+                          if (ok) setConfirmClearAdminFix(false);
+                        }}
+                        className="px-3 min-h-[44px] rounded-xl text-xs font-semibold bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        Ya, Hapus
+                      </button>
+                      <button
+                        type="button"
+                        disabled={desk.adminFixSaving}
+                        onClick={() => setConfirmClearAdminFix(false)}
+                        className="px-3 min-h-[44px] rounded-xl text-xs font-medium bg-[#132B52] border border-[#254578] text-slate-200 hover:bg-[#193768] whitespace-nowrap cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={desk.adminFixSaving}
+                      onClick={() => setConfirmClearAdminFix(true)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[44px] rounded-xl text-xs font-medium border border-red-500/40 bg-red-950/30 text-red-200 hover:bg-red-950/60 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Hapus
+                    </button>
+                  ))}
+              </form>
+            </section>
+          )}
         </div>
       )}
 

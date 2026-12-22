@@ -550,9 +550,26 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     [sendWs]
   );
 
-  // Connect silently to Local OS Remote Control Agent (127.0.0.1:47892)
+  // Connect silently to Local OS Remote Control Agent (127.0.0.1:47892) only while hosting
+  // so idle or viewer tabs never steal the agent's local socket from the active host tab.
   useEffect(() => {
-    if (typeof window === 'undefined' || !('WebSocket' in window)) return;
+    const shouldConnectAgent = isHosting || role === 'host';
+    if (!shouldConnectAgent || typeof window === 'undefined' || !('WebSocket' in window)) {
+      if (agentWsRef.current) {
+        try {
+          agentWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        agentWsRef.current = null;
+      }
+      localAgentConnectedRef.current = false;
+      localAgentPlatformRef.current = null;
+      setLocalAgentConnected(false);
+      setLocalAgentPlatform(null);
+      return;
+    }
+
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -568,7 +585,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
               type?: string;
               platform?: string;
             };
-              if (msg.type === 'agent-ready') {
+            if (msg.type === 'agent-ready') {
               localAgentConnectedRef.current = true;
               localAgentPlatformRef.current = msg.platform ?? 'desktop';
               setLocalAgentConnected(true);
@@ -603,7 +620,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
                 connected: false,
               });
             }
-            reconnectTimer = setTimeout(connectLocalAgent, 5000);
+            reconnectTimer = setTimeout(connectLocalAgent, 3000);
           }
         };
 
@@ -612,7 +629,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
         };
       } catch {
         if (!disposed) {
-          reconnectTimer = setTimeout(connectLocalAgent, 5000);
+          reconnectTimer = setTimeout(connectLocalAgent, 3000);
         }
       }
     };
@@ -629,7 +646,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
       }
       agentWsRef.current = null;
     };
-  }, [sendEncryptedEnvelope, syncHostScreenHintToAgent]);
+  }, [isHosting, role, sendEncryptedEnvelope, syncHostScreenHintToAgent]);
 
   const handleEncryptedEnvelope = useCallback(
     async (envelope: EncryptedEnvelope) => {

@@ -1092,8 +1092,8 @@ export const WifiAnalyzerPanel: React.FC<{ locale?: SupportedLocale }> = ({
                     : 'Web browsers block direct Wi-Fi chip access, so values above are server-latency estimates. Open inside the Aston Android APK to read native hardware dBm, SSID, and Channel.'}
                 </p>
                 <a
-                  href="/Download/Aston%20Inn%20Mataram%20-%20Dashboard.apk"
-                  download="Aston Inn Mataram - Dashboard.apk"
+                  href="/Download/aim-dashboard.apk"
+                  download="aim-dashboard.apk"
                   className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold whitespace-nowrap transition-colors"
                 >
                   <span>{isId ? 'Download APK Android' : 'Download Android APK'}</span>

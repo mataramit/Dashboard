@@ -5,9 +5,8 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { appTranslations, type AppTranslation } from '../i18n/appTranslations';
 
-export const ANDROID_APK_DOWNLOAD_URL =
-  '/Download/Aston%20Inn%20Mataram%20-%20Dashboard.apk';
-export const ANDROID_APK_FILENAME = 'Aston Inn Mataram - Dashboard.apk';
+export const ANDROID_APK_DOWNLOAD_URL = '/Download/aim-dashboard.apk';
+export const ANDROID_APK_FILENAME = 'aim-dashboard.apk';
 
 function isRunningInsideNativeApk(): boolean {
   if (typeof window === 'undefined') return false;
@@ -99,7 +98,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     <a
                       href={ANDROID_APK_DOWNLOAD_URL}
                       download={ANDROID_APK_FILENAME}
-                      onClick={() => setShowGuide(false)}
+                      onClick={() => {
+                        window.setTimeout(() => setShowGuide(false), 600);
+                      }}
                       className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                     >
                       <Download className="w-4 h-4 shrink-0" />

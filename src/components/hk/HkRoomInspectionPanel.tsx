@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { RowInput } from 'jspdf-autotable';
 import {
   AlertTriangle,
@@ -58,8 +58,8 @@ type RoomMode = 'form' | 'approval' | 'report' | 'settings';
 interface HkRoomInspectionPanelProps {
   user: AuthUserSession | null;
   snapshot: HkSnapshot;
-  canPa: boolean;
-  canLeader: boolean;
+  canRoom: boolean;
+  canRoomLeader: boolean;
   canSettings: boolean;
   currentActorKey: string;
   onSnapshotUpdate: (next: HkSnapshot) => void;
@@ -122,8 +122,8 @@ function groupAnswersBySection(
 export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   user,
   snapshot,
-  canPa,
-  canLeader,
+  canRoom,
+  canRoomLeader,
   canSettings,
   currentActorKey,
   onSnapshotUpdate,
@@ -144,7 +144,19 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
     [inspections]
   );
 
-  const [mode, setMode] = useState<RoomMode>(() => (canPa ? 'form' : 'report'));
+  const [mode, setMode] = useState<RoomMode>(() =>
+    canRoomLeader && pendingInspections.length > 0
+      ? 'approval'
+      : canRoom
+        ? 'form'
+        : 'report'
+  );
+
+  useEffect(() => {
+    if (mode === 'form' && !canRoom) setMode('report');
+    else if (mode === 'approval' && !canRoomLeader) setMode(canRoom ? 'form' : 'report');
+    else if (mode === 'settings' && !canSettings) setMode(canRoom ? 'form' : 'report');
+  }, [canRoom, canRoomLeader, canSettings, mode]);
 
   // Form State
   const [roomNumber, setRoomNumber] = useState('');
@@ -994,7 +1006,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {canPa && (
+            {canRoom && (
               <button
                 type="button"
                 onClick={() => setMode('form')}
@@ -1008,7 +1020,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                 <span>Form Inspeksi</span>
               </button>
             )}
-            {canLeader && (
+            {canRoomLeader && (
               <button
                 type="button"
                 onClick={() => setMode('approval')}
@@ -1066,7 +1078,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
       {/* ==================================================================== */}
       {/* MODE 1: FORM INSPEKSI                                                */}
       {/* ==================================================================== */}
-      {mode === 'form' && canPa && (
+      {mode === 'form' && canRoom && (
         <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
           {submittedNotice && (
             <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2.5 text-xs text-emerald-100 flex items-center justify-between gap-2">
@@ -1367,7 +1379,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
       {/* ==================================================================== */}
       {/* MODE 2: APPROVAL HK LEADER                                           */}
       {/* ==================================================================== */}
-      {mode === 'approval' && canLeader && (
+      {mode === 'approval' && canRoomLeader && (
         <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1566,7 +1578,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
               {filteredInspections.map((item) => {
                 const expanded = reportExpandedId === item.id;
                 const canDelete =
-                  canLeader ||
+                  canRoomLeader ||
                   canSettings ||
                   (item.status !== 'approved' &&
                     item.checkedByKey.toLowerCase() ===
@@ -1625,7 +1637,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                         {renderChecklistDetailCard(
                           item,
                           <div className="flex items-center gap-2">
-                            {canLeader && item.status === 'pending_approval' && (
+                            {canRoomLeader && item.status === 'pending_approval' && (
                               <button
                                 type="button"
                                 disabled={approvalBusyId === item.id}
@@ -1636,7 +1648,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                                 <span>Approve</span>
                               </button>
                             )}
-                            {canLeader && item.status === 'approved' && (
+                            {canRoomLeader && item.status === 'approved' && (
                               <button
                                 type="button"
                                 disabled={approvalBusyId === item.id}

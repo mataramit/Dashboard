@@ -266,6 +266,8 @@ function AdminApp() {
   const canHk =
     hasMenuAccess('hk-pa') ||
     hasMenuAccess('hk-leader') ||
+    hasMenuAccess('hk-room') ||
+    hasMenuAccess('hk-room-leader') ||
     hasMenuAccess('hk-settings');
   const canSales =
     hasMenuAccess('sales-call') || hasMenuAccess('sales-admin');

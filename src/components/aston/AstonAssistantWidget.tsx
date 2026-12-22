@@ -185,6 +185,7 @@ function getUserAccessibleSummary(user: AuthUserSession | null): string[] {
   const out: string[] = ['Dashboard & PMS'];
   if (has('mod') || has('mod-settings')) out.push('Laporan MOD');
   if (has('hk-pa') || has('hk-leader') || has('hk-settings')) out.push('HK Public Area');
+  if (has('hk-room') || has('hk-room-leader') || has('hk-settings')) out.push('HK Room Inspection');
   if (has('fo') || has('fo-fuel')) out.push('BBM Kendaraan');
   if (has('fo') || has('fo-car-log')) out.push('Car Log');
   if (has('fo') || has('fo-car-checklist')) out.push('Car Checklist');

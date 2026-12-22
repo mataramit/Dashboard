@@ -169,17 +169,27 @@ const MENU_OPTIONS: Array<{
   {
     key: 'hk-pa',
     label: 'HK · PA',
-    desc: 'Isi checklist HK Public Area (Pagi/Sore/Malam), upload foto & laporan',
+    desc: 'Isi checklist HK Public Area (Pagi/Sore/Malam), upload foto & laporan PA',
   },
   {
     key: 'hk-leader',
-    label: 'HK · Leader Approver',
-    desc: 'Notifikasi submit tim PA, review laporan kerja & melakukan Approve',
+    label: 'HK · PA Leader',
+    desc: 'Notifikasi submit tim PA, review laporan kerja PA & melakukan Approve PA',
+  },
+  {
+    key: 'hk-room',
+    label: 'HK · Room',
+    desc: 'Isi form Room Inspection kamar, upload foto & laporan Room Inspection',
+  },
+  {
+    key: 'hk-room-leader',
+    label: 'HK · Room Leader',
+    desc: 'Notifikasi submit Room Inspection, review laporan & melakukan Approve kamar',
   },
   {
     key: 'hk-settings',
     label: 'HK · Pengaturan',
-    desc: 'Tambah, ubah & hapus pertanyaan/area PA',
+    desc: 'Tambah, ubah & hapus pertanyaan PA & Room Inspection serta sync Google Sheets',
   },
   {
     key: 'sales-call',

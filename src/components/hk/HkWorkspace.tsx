@@ -103,16 +103,24 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
   const perms = useMemo(() => new Set(user?.permissions ?? []), [user?.permissions]);
   const canPa = isOwner || perms.has('hk-pa') || perms.has('hk-leader') || perms.has('hk-settings');
   const canLeader = isOwner || perms.has('hk-leader');
+  const canRoom =
+    isOwner ||
+    perms.has('hk-room') ||
+    perms.has('hk-room-leader') ||
+    perms.has('hk-settings');
+  const canRoomLeader = isOwner || perms.has('hk-room-leader');
   const canSettings = isOwner || perms.has('hk-settings');
 
   const availableTabs = useMemo(() => {
     const list: Array<{ id: HkSubTab; label: string; badge?: number }> = [];
     if (canPa) {
       list.push({ id: 'pa', label: 'PA · Public Area' });
+    }
+    if (canRoom) {
       list.push({ id: 'room', label: 'Room Inspection' });
     }
     if (canLeader) {
-      list.push({ id: 'leader', label: 'Approval Leader' });
+      list.push({ id: 'leader', label: 'Approval PA' });
     }
     if (canPa) {
       list.push({ id: 'report', label: 'Laporan PA' });
@@ -121,9 +129,11 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       list.push({ id: 'settings', label: 'Pengaturan' });
     }
     return list;
-  }, [canLeader, canPa, canSettings]);
+  }, [canLeader, canPa, canRoom, canSettings]);
 
-  const [activeSubTab, setActiveSubTab] = useState<HkSubTab>('pa');
+  const [activeSubTab, setActiveSubTab] = useState<HkSubTab>(() =>
+    canPa ? 'pa' : canRoom ? 'room' : 'settings'
+  );
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [activeShift, setActiveShift] = useState<HkShiftKey>(() =>
     detectDefaultShiftByWita()
@@ -918,7 +928,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
             const badgeCount =
               tab.id === 'leader'
                 ? pendingLeaderCount
-                : tab.id === 'room' && canLeader
+                : tab.id === 'room' && canRoomLeader
                   ? snapshot?.pendingRoomApprovalsCount ?? 0
                   : undefined;
             return (
@@ -990,12 +1000,12 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       {/* ==================================================================== */}
       {/* SUB-MENU: ROOM INSPECTION CHECK LIST                                 */}
       {/* ==================================================================== */}
-      {activeSubTab === 'room' && snapshot && (
+      {activeSubTab === 'room' && canRoom && snapshot && (
         <HkRoomInspectionPanel
           user={user}
           snapshot={snapshot}
-          canPa={canPa}
-          canLeader={canLeader}
+          canRoom={canRoom}
+          canRoomLeader={canRoomLeader}
           canSettings={canSettings}
           currentActorKey={currentActorKey}
           onSnapshotUpdate={(next) => {

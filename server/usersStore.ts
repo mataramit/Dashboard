@@ -38,6 +38,8 @@ export type MenuPermissionKey =
   | 'mod-settings'
   | 'hk-pa'
   | 'hk-leader'
+  | 'hk-room'
+  | 'hk-room-leader'
   | 'hk-settings'
   | 'sales-call'
   | 'sales-admin'
@@ -63,6 +65,8 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'mod-settings',
   'hk-pa',
   'hk-leader',
+  'hk-room',
+  'hk-room-leader',
   'hk-settings',
   'sales-call',
   'sales-admin',

@@ -306,6 +306,8 @@ export function getUserAccessFlags(user: AstonUserContext) {
     canModSettings: has('mod-settings'),
     canHk: has('hk-pa') || has('hk-leader') || has('hk-settings'),
     canHkLeader: has('hk-leader') || has('hk-settings'),
+    canHkRoom: has('hk-room') || has('hk-room-leader') || has('hk-settings'),
+    canHkRoomLeader: has('hk-room-leader') || has('hk-settings'),
     canFoFuel: has('fo') || has('fo-fuel'),
     canFoCarLog: has('fo') || has('fo-car-log'),
     canFoChecklist: has('fo') || has('fo-car-checklist'),

@@ -816,8 +816,15 @@ export class HkStore {
   getSnapshot(
     selectedDateParam?: string,
     canManageSettings = false,
-    rangeOpts?: { startDate?: string; endDate?: string }
+    rangeOpts?: {
+      startDate?: string;
+      endDate?: string;
+      includePa?: boolean;
+      includeRoom?: boolean;
+    }
   ): HkSnapshot {
+    const includePa = rangeOpts?.includePa !== false;
+    const includeRoom = rangeOpts?.includeRoom !== false;
     const now = getHkWitaDateAndTime();
     const todayDate = now.hkDate;
     const selectedDate = sanitizeDateString(selectedDateParam, todayDate);
@@ -899,37 +906,65 @@ export class HkStore {
           })
         : this.state.approvals.slice(0, 400);
 
-    const roomSections = this.ensureRoomSections().map((sec) => ({
-      ...sec,
-      questions: sec.questions.map((q) => ({ ...q })),
-    }));
-    const allRooms = this.ensureRoomInspections();
-    const roomInspections =
-      rangeStart || rangeEnd
+    const emptyShiftSummary = (shift: HkShiftKey): HkShiftSummary => {
+      const meta = getHkShiftMeta(shift);
+      return {
+        reportDate: selectedDate,
+        shift,
+        shiftLabel: meta.label,
+        shiftShortLabel: meta.shortLabel,
+        totalAreas: 0,
+        submittedCount: 0,
+        yesCount: 0,
+        noCount: 0,
+        status: 'not_started',
+        contributors: [],
+        approval: null,
+      };
+    };
+
+    const roomSections = includeRoom
+      ? this.ensureRoomSections().map((sec) => ({
+          ...sec,
+          questions: sec.questions.map((q) => ({ ...q })),
+        }))
+      : [];
+    const allRooms = includeRoom ? this.ensureRoomInspections() : [];
+    const roomInspections = includeRoom
+      ? rangeStart || rangeEnd
         ? allRooms.filter((r) => {
             if (rangeStart && r.reportDate < rangeStart) return false;
             if (rangeEnd && r.reportDate > rangeEnd) return false;
             return true;
           })
-        : allRooms.slice(0, 600);
-    const pendingRoomApprovalsCount = allRooms.filter(
-      (r) => r.status === 'pending_approval'
-    ).length;
+        : allRooms.slice(0, 600)
+      : [];
+    const pendingRoomApprovalsCount = includeRoom
+      ? allRooms.filter((r) => r.status === 'pending_approval').length
+      : 0;
 
     return {
       todayDate,
       selectedDate,
       currentTimeWita: now.hkTimeFull,
-      areas: this.state.areas.map((a) => ({
-        ...a,
-        questions: a.questions.map((q) => ({ ...q })),
-      })),
-      submissions,
-      approvals,
-      shiftSummaries,
-      recentPendingShifts: recentPendingShifts.slice(0, 30),
-      reportSubmissions,
-      reportApprovals,
+      areas: includePa
+        ? this.state.areas.map((a) => ({
+            ...a,
+            questions: a.questions.map((q) => ({ ...q })),
+          }))
+        : [],
+      submissions: includePa ? submissions : [],
+      approvals: includePa ? approvals : [],
+      shiftSummaries: includePa
+        ? shiftSummaries
+        : {
+            pagi: emptyShiftSummary('pagi'),
+            sore: emptyShiftSummary('sore'),
+            malam: emptyShiftSummary('malam'),
+          },
+      recentPendingShifts: includePa ? recentPendingShifts.slice(0, 30) : [],
+      reportSubmissions: includePa ? reportSubmissions : [],
+      reportApprovals: includePa ? reportApprovals : [],
       roomSections,
       roomInspections,
       pendingRoomApprovalsCount,

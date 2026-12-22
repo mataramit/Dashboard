@@ -112,6 +112,8 @@ export function buildUserNotifications(params: {
   const canModSettings = Boolean(actor.isOwner || perms.has('mod-settings'));
   const canHkPa = Boolean(perms.has('hk-pa') || perms.has('hk-settings'));
   const canHkLeader = Boolean(actor.isOwner || perms.has('hk-leader'));
+  const canHkRoom = Boolean(perms.has('hk-room') || perms.has('hk-settings'));
+  const canHkRoomLeader = Boolean(actor.isOwner || perms.has('hk-room-leader'));
   const canSalesAdmin = Boolean(actor.isOwner || perms.has('sales-admin'));
   const canDashboardTv = Boolean(actor.isOwner || perms.has('dashboard-tv'));
 
@@ -354,6 +356,52 @@ export function buildUserNotifications(params: {
           timestamp: appItem.approvedAt,
           targetTab: 'hk',
           targetSubTab: 'report',
+        });
+      }
+    }
+
+    // 5c. HK Room Inspection -> HK Room Leader (pending approvals) + HK Room staff (approved)
+    const roomList = Array.isArray(hkSnapshot.roomInspections)
+      ? hkSnapshot.roomInspections
+      : [];
+    if (canHkRoomLeader) {
+      const pendingRooms = roomList
+        .filter(
+          (r) =>
+            r.status === 'pending_approval' &&
+            r.checkedByKey.toLowerCase() !== actor.actorKey.toLowerCase()
+        )
+        .slice(0, 8);
+      for (const room of pendingRooms) {
+        items.push({
+          id: `hk-ri-pending:${room.id}:${room.submittedAt}`,
+          category: 'hk_pa',
+          severity: room.noCount > 0 ? 'urgent' : 'info',
+          title: `Menunggu Approval Room · Kamar ${room.roomNumber}`,
+          message: `${room.checkedByName} submit inspeksi kamar ${room.roomNumber} (✓ ${room.yesCount} · No ${room.noCount} · ${room.submittedTimeWita}).`,
+          timestamp: room.submittedAt,
+          targetTab: 'hk',
+          targetSubTab: 'room',
+        });
+      }
+    } else if (canHkRoom) {
+      const recentRoomApprovals = roomList
+        .filter((r) => {
+          if (r.status !== 'approved' || !r.approvedAt) return false;
+          const ts = Date.parse(r.approvedAt);
+          return Number.isFinite(ts) && Date.now() - ts <= 48 * 60 * 60 * 1000;
+        })
+        .slice(0, 5);
+      for (const room of recentRoomApprovals) {
+        items.push({
+          id: `hk-ri-app:${room.id}:${room.approvedAt}`,
+          category: 'hk_pa',
+          severity: 'info',
+          title: `Room Inspection Kamar ${room.roomNumber} Approved`,
+          message: `Disetujui oleh ${room.approvedByName || 'HK Room Leader'} pukul ${room.approvedTimeWita || ''} (${room.reportDate}).`,
+          timestamp: room.approvedAt || room.submittedAt,
+          targetTab: 'hk',
+          targetSubTab: 'room',
         });
       }
     }

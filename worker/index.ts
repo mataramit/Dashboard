@@ -665,6 +665,31 @@ export default {
       return getHubStub(env).fetch(routedRequest);
     }
 
+    // 5b. Direct APK downloads (/Download/*.apk) with proper MIME & real 404 (no SPA index.html fallback)
+    if (
+      /^\/Download\/[^/]+\.apk$/i.test(pathname) &&
+      (method === 'GET' || method === 'HEAD')
+    ) {
+      const apkRes = await env.ASSETS.fetch(routedRequest);
+      const contentType = (apkRes.headers.get('content-type') || '').toLowerCase();
+      if (!apkRes.ok || contentType.includes('text/html')) {
+        return new Response('File APK tidak ditemukan di folder public/Download/.', {
+          status: 404,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
+      }
+      const rawName = decodeURIComponent(pathname.split('/').pop() || 'app.apk');
+      const safeName = rawName.replace(/[^a-zA-Z0-9._ -]/g, '_');
+      const headers = new Headers(apkRes.headers);
+      headers.set('Content-Type', 'application/vnd.android.package-archive');
+      headers.set('Content-Disposition', `attachment; filename="${safeName}"`);
+      headers.set('Cache-Control', 'no-cache');
+      return new Response(method === 'HEAD' ? null : apkRes.body, {
+        status: apkRes.status,
+        headers,
+      });
+    }
+
     // 6. Frontend Static Assets & SPA Routing Fallback
     return env.ASSETS.fetch(routedRequest);
   },

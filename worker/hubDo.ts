@@ -143,6 +143,8 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'mod-settings',
   'hk-pa',
   'hk-leader',
+  'hk-room',
+  'hk-room-leader',
   'hk-settings',
   'sales-call',
   'sales-admin',
@@ -2321,6 +2323,8 @@ export class AstonHubDO implements DurableObject {
       authUser.isOwner ||
       authUser.permissions.includes('hk-pa') ||
       authUser.permissions.includes('hk-leader') ||
+      authUser.permissions.includes('hk-room') ||
+      authUser.permissions.includes('hk-room-leader') ||
       authUser.permissions.includes('hk-settings');
     const canSalesAdmin =
       authUser.isOwner || authUser.permissions.includes('sales-admin');
@@ -6936,6 +6940,33 @@ export class AstonHubDO implements DurableObject {
     const canManageHkSettings = (u: ResolvedSessionUser): boolean =>
       Boolean(u.isOwner || u.permissions.includes('hk-settings'));
 
+    const canAccessHkPa = (u: ResolvedSessionUser): boolean =>
+      Boolean(
+        u.isOwner ||
+          u.permissions.includes('hk-pa') ||
+          u.permissions.includes('hk-leader') ||
+          u.permissions.includes('hk-settings')
+      );
+
+    const canAccessHkRoom = (u: ResolvedSessionUser): boolean =>
+      Boolean(
+        u.isOwner ||
+          u.permissions.includes('hk-room') ||
+          u.permissions.includes('hk-room-leader') ||
+          u.permissions.includes('hk-settings')
+      );
+
+    const getScopedHkSnapshot = (
+      u: ResolvedSessionUser,
+      dateParam?: string,
+      rangeOpts?: { startDate?: string; endDate?: string }
+    ) =>
+      this.hkStore.getSnapshot(dateParam, canManageHkSettings(u), {
+        ...rangeOpts,
+        includePa: canAccessHkPa(u),
+        includeRoom: canAccessHkRoom(u),
+      });
+
     const doHkPhotoLoader = async (photoId: string): Promise<string | null> => {
       const stored = await this.ctx.storage.get<string>(`hkPhoto:${photoId}`);
       return typeof stored === 'string' && stored ? stored : null;
@@ -6946,6 +6977,8 @@ export class AstonHubDO implements DurableObject {
         await this.requireAnyMenuPermission(request, [
           'hk-pa',
           'hk-leader',
+          'hk-room',
+          'hk-room-leader',
           'hk-settings',
         ]);
       if (errorResponse || !authUser) return errorResponse!;
@@ -6953,7 +6986,7 @@ export class AstonHubDO implements DurableObject {
       const startDateParam = url.searchParams.get('startDate') || undefined;
       const endDateParam = url.searchParams.get('endDate') || undefined;
       return jsonResponse(
-        this.hkStore.getSnapshot(dateParam, canManageHkSettings(authUser), {
+        getScopedHkSnapshot(authUser, dateParam, {
           startDate: startDateParam,
           endDate: endDateParam,
         })
@@ -7018,10 +7051,7 @@ export class AstonHubDO implements DurableObject {
             ok: true,
             submission: result.submission,
             shiftSummary: result.shiftSummary,
-            state: this.hkStore.getSnapshot(
-              result.submission.reportDate,
-              canManageHkSettings(authUser)
-            ),
+            state: getScopedHkSnapshot(authUser, result.submission.reportDate),
           },
           201
         );
@@ -7078,10 +7108,7 @@ export class AstonHubDO implements DurableObject {
         );
         return jsonResponse({
           ok: true,
-          state: this.hkStore.getSnapshot(
-            dateParam || removed.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, dateParam || removed.reportDate),
         });
       } catch (err) {
         return jsonResponse(
@@ -7136,10 +7163,7 @@ export class AstonHubDO implements DurableObject {
           ok: true,
           approval: result.approval,
           shiftSummary: result.shiftSummary,
-          state: this.hkStore.getSnapshot(
-            result.approval.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, result.approval.reportDate),
         });
       } catch (err) {
         return jsonResponse(
@@ -7177,10 +7201,7 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({
           ok: true,
           shiftSummary: result.shiftSummary,
-          state: this.hkStore.getSnapshot(
-            result.shiftSummary.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, result.shiftSummary.reportDate),
         });
       } catch (err) {
         return jsonResponse(
@@ -7199,6 +7220,8 @@ export class AstonHubDO implements DurableObject {
       const { errorResponse } = await this.requireAnyMenuPermission(request, [
         'hk-pa',
         'hk-leader',
+        'hk-room',
+        'hk-room-leader',
         'hk-settings',
       ]);
       if (errorResponse) return errorResponse;
@@ -7236,8 +7259,8 @@ export class AstonHubDO implements DurableObject {
     if (pathname === '/api/hk/room/submit' && method === 'POST') {
       const { user: authUser, errorResponse } =
         await this.requireAnyMenuPermission(request, [
-          'hk-pa',
-          'hk-leader',
+          'hk-room',
+          'hk-room-leader',
           'hk-settings',
         ]);
       if (errorResponse || !authUser) return errorResponse!;
@@ -7252,13 +7275,13 @@ export class AstonHubDO implements DurableObject {
         }
         this.ctx.waitUntil(
           this.dispatchPushToUsers(
-            (u) => u.isOwner || u.permissions.includes('hk-leader'),
+            (u) => u.isOwner || u.permissions.includes('hk-room-leader'),
             {
               id: `hk-ri:${result.inspection.id}:${result.inspection.submittedAt}`,
               category: 'hk_pa',
               severity: result.inspection.noCount > 0 ? 'urgent' : 'info',
               title: `Room Inspection · Kamar ${result.inspection.roomNumber}`,
-              body: `${result.inspection.checkedByName} submit inspeksi kamar ${result.inspection.roomNumber} (✓ ${result.inspection.yesCount} · No ${result.inspection.noCount} · ${result.inspection.submittedTimeWita}). Menunggu approval HK Leader.`,
+              body: `${result.inspection.checkedByName} submit inspeksi kamar ${result.inspection.roomNumber} (✓ ${result.inspection.yesCount} · No ${result.inspection.noCount} · ${result.inspection.submittedTimeWita}). Menunggu approval HK Room Leader.`,
               tag: `hk-ri-${result.inspection.id}`,
               targetTab: 'hk',
               targetSubTab: 'room',
@@ -7274,10 +7297,7 @@ export class AstonHubDO implements DurableObject {
           {
             ok: true,
             inspection: result.inspection,
-            state: this.hkStore.getSnapshot(
-              result.inspection.reportDate,
-              canManageHkSettings(authUser)
-            ),
+            state: getScopedHkSnapshot(authUser, result.inspection.reportDate),
           },
           201
         );
@@ -7300,7 +7320,7 @@ export class AstonHubDO implements DurableObject {
       method === 'POST'
     ) {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'hk-leader');
+        await this.requireMenuPermission(request, 'hk-room-leader');
       if (errorResponse || !authUser) return errorResponse!;
       const actor = toHkActor(authUser);
       try {
@@ -7316,15 +7336,28 @@ export class AstonHubDO implements DurableObject {
           typeof body?.leaderNote === 'string' ? body.leaderNote : undefined
         );
         this.ctx.waitUntil(
+          this.dispatchPushToUsers(
+            (u) => u.permissions.includes('hk-room'),
+            {
+              id: `hk-ri-app:${inspection.id}:${inspection.approvedAt || ''}`,
+              category: 'hk_pa',
+              severity: 'info',
+              title: `Room Inspection Kamar ${inspection.roomNumber} Approved`,
+              body: `Inspeksi kamar ${inspection.roomNumber} telah di-Approve oleh ${inspection.approvedByName || actor.displayName} pukul ${inspection.approvedTimeWita || ''}.`,
+              tag: `hk-ri-app-${inspection.id}`,
+              targetTab: 'hk',
+              targetSubTab: 'room',
+            },
+            actor.userKey
+          )
+        );
+        this.ctx.waitUntil(
           this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
         );
         return jsonResponse({
           ok: true,
           inspection,
-          state: this.hkStore.getSnapshot(
-            inspection.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, inspection.reportDate),
         });
       } catch (err) {
         return jsonResponse(
@@ -7345,7 +7378,7 @@ export class AstonHubDO implements DurableObject {
       method === 'POST'
     ) {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'hk-leader');
+        await this.requireMenuPermission(request, 'hk-room-leader');
       if (errorResponse || !authUser) return errorResponse!;
       const actor = toHkActor(authUser);
       try {
@@ -7366,10 +7399,7 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({
           ok: true,
           inspection,
-          state: this.hkStore.getSnapshot(
-            inspection.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, inspection.reportDate),
         });
       } catch (err) {
         return jsonResponse(
@@ -7387,15 +7417,15 @@ export class AstonHubDO implements DurableObject {
     if (pathname.startsWith('/api/hk/room/') && method === 'DELETE') {
       const { user: authUser, errorResponse } =
         await this.requireAnyMenuPermission(request, [
-          'hk-pa',
-          'hk-leader',
+          'hk-room',
+          'hk-room-leader',
           'hk-settings',
         ]);
       if (errorResponse || !authUser) return errorResponse!;
       const actor = toHkActor(authUser);
       const canOverride =
         authUser.isOwner ||
-        authUser.permissions.includes('hk-leader') ||
+        authUser.permissions.includes('hk-room-leader') ||
         authUser.permissions.includes('hk-settings');
       try {
         const id = decodeURIComponent(
@@ -7420,10 +7450,7 @@ export class AstonHubDO implements DurableObject {
         );
         return jsonResponse({
           ok: true,
-          state: this.hkStore.getSnapshot(
-            removed.reportDate,
-            canManageHkSettings(authUser)
-          ),
+          state: getScopedHkSnapshot(authUser, removed.reportDate),
         });
       } catch (err) {
         return jsonResponse(

@@ -136,6 +136,7 @@ function AdminApp() {
   const [locale, setLocale] = useState<SupportedLocale>(() => loadSavedLocale());
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [logoMenuOpen, setLogoMenuOpen] = useState(false);
+  const [authMenuOpen, setAuthMenuOpen] = useState(false);
   const [astonOpen, setAstonOpen] = useState(false);
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
@@ -175,6 +176,7 @@ function AdminApp() {
   >({});
   const langMenuRef = useRef<HTMLDivElement | null>(null);
   const logoMenuRef = useRef<HTMLDivElement | null>(null);
+  const authMenuRef = useRef<HTMLDivElement | null>(null);
   const tabHistoryRef = useRef<TabKey[]>([activeTab]);
   const activeTabRef = useRef<TabKey>(activeTab);
   activeTabRef.current = activeTab;
@@ -182,6 +184,8 @@ function AdminApp() {
   loginModalOpenRef.current = loginModalOpen;
   const logoMenuOpenRef = useRef<boolean>(logoMenuOpen);
   logoMenuOpenRef.current = logoMenuOpen;
+  const authMenuOpenRef = useRef<boolean>(authMenuOpen);
+  authMenuOpenRef.current = authMenuOpen;
   const astonOpenRef = useRef<boolean>(astonOpen);
   astonOpenRef.current = astonOpen;
   const langMenuOpenRef = useRef<boolean>(langMenuOpen);
@@ -304,6 +308,7 @@ function AdminApp() {
       return;
     }
     const userKey = (signedInUser.username || signedInUser.email || 'active').toLowerCase();
+    setAuthMenuOpen(false);
     try {
       if (sessionStorage.getItem(ASTON_AUTO_OPEN_SESSION_KEY) !== userKey) {
         sessionStorage.setItem(ASTON_AUTO_OPEN_SESSION_KEY, userKey);
@@ -482,6 +487,10 @@ function AdminApp() {
       setLogoMenuOpen(false);
       return { handled: true, targetForGuard: activeTabRef.current };
     }
+    if (authMenuOpenRef.current) {
+      setAuthMenuOpen(false);
+      return { handled: true, targetForGuard: activeTabRef.current };
+    }
     if (astonOpenRef.current) {
       setAstonOpen(false);
       return { handled: true, targetForGuard: activeTabRef.current };
@@ -597,6 +606,7 @@ function AdminApp() {
 
   const closeAllMenus = useCallback(() => {
     setLogoMenuOpen(false);
+    setAuthMenuOpen(false);
     setLangMenuOpen(false);
     setAstonOpen(false);
   }, []);
@@ -809,6 +819,31 @@ function AdminApp() {
     };
   }, [logoMenuOpen]);
 
+  useEffect(() => {
+    if (!authMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (
+        authMenuRef.current &&
+        !authMenuRef.current.contains(e.target as Node)
+      ) {
+        setAuthMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAuthMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [authMenuOpen]);
+
   if (previewSlug && canSignage) {
     return (
       <TvSignagePlayer
@@ -852,6 +887,7 @@ function AdminApp() {
                   setLogoMenuOpen((prev) => {
                     const next = !prev;
                     if (next) {
+                      setAuthMenuOpen(false);
                       setLangMenuOpen(false);
                       setAstonOpen(false);
                     }
@@ -1077,6 +1113,7 @@ function AdminApp() {
                   const next = !prev;
                   if (next) {
                     setLogoMenuOpen(false);
+                    setAuthMenuOpen(false);
                     setLangMenuOpen(false);
                   }
                   return next;
@@ -1120,8 +1157,8 @@ function AdminApp() {
               />
             )}
 
-            {/* Signed-In Profile Button */}
-            {signedInUser && (
+            {/* Signed-In Profile Button or Signed-Out Login Menu */}
+            {signedInUser ? (
               <button
                 type="button"
                 onClick={() => {
@@ -1129,7 +1166,7 @@ function AdminApp() {
                   setLoginModalOpen(true);
                 }}
                 aria-label={signedInUser.name || signedInUser.username || 'Akun'}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[34px] min-w-[34px] sm:min-h-[40px] px-1.5 sm:px-3 py-1 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-semibold text-white hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[34px] min-w-[34px] sm:min-h-[40px] px-1.5 sm:px-3 py-1 sm:py-2 rounded-lg border border-[#254578] bg-[#132B52] text-xs font-semibold text-white hover:bg-[#193768] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {signedInUser.picture ? (
                   <img
@@ -1145,6 +1182,78 @@ function AdminApp() {
                   {(signedInUser.name || signedInUser.username || 'User').split(' ')[0]}
                 </span>
               </button>
+            ) : (
+              authInitialized && (
+                <div className="relative shrink-0" ref={authMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMenuOpen((prev) => {
+                        const next = !prev;
+                        if (next) {
+                          setLogoMenuOpen(false);
+                          setLangMenuOpen(false);
+                          setAstonOpen(false);
+                        }
+                        return next;
+                      });
+                    }}
+                    aria-expanded={authMenuOpen}
+                    aria-haspopup="menu"
+                    aria-label={appT.nav.login}
+                    className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1 sm:py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      authMenuOpen
+                        ? 'bg-[#D4A853] border-[#E7C675] text-[#081428]'
+                        : 'bg-[#132B52] border-[#D4A853]/60 text-[#E7C675] hover:bg-[#193768] hover:border-[#D4A853]'
+                    }`}
+                  >
+                    <LogIn className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+                    <span>{appT.nav.login}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform shrink-0 ${
+                        authMenuOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {authMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label={appT.nav.login}
+                      className="absolute right-0 top-full mt-2 w-52 max-w-[calc(100vw-1rem)] bg-[#0E2242] border border-[#254578] rounded-xl shadow-2xl shadow-black/60 p-1.5 z-50 space-y-1"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          closeAllMenus();
+                          setLoginModalOpen(true);
+                        }}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-lg flex items-center gap-2.5 text-left text-xs font-bold bg-[#D4A853]/15 border border-[#D4A853]/50 text-[#E7C675] hover:bg-[#D4A853]/25 transition-colors cursor-pointer"
+                      >
+                        <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>{appT.nav.login}</span>
+                      </button>
+
+                      {canRequestAccess && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            closeAllMenus();
+                            navigateToTab('request-access');
+                          }}
+                          className="w-full min-h-[40px] px-3 py-2 rounded-lg flex items-center gap-2.5 text-left text-xs font-semibold border border-transparent text-slate-200 hover:bg-[#132B52] hover:text-white transition-colors cursor-pointer"
+                        >
+                          <UserPlus className="w-4 h-4 text-[#E7C675] shrink-0" aria-hidden="true" />
+                          <span>{appT.nav.requestAccess}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
             )}
           </div>
         </div>

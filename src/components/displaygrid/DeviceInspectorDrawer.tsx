@@ -10,6 +10,7 @@ import {
   Lock,
   LogOut,
   Pencil,
+  Plus,
   Power,
   RefreshCw,
   ShieldCheck,
@@ -39,15 +40,6 @@ interface DeviceInspectorDrawerProps {
       ipAddress?: string;
     }
   ) => Promise<void>;
-  onSwitchWifi: (
-    deviceId: string,
-    payload: {
-      ssid: string;
-      security: TVDevice['network']['security'];
-      band: '5 GHz' | '2.4 GHz';
-      passphrase?: string;
-    }
-  ) => Promise<void>;
   onUpdateLockPolicy: (deviceId: string, policy: Partial<KioskLockPolicy>) => Promise<void>;
   onUninstallApp: (deviceId: string, packageName: string) => Promise<void>;
   onClearAppData: (deviceId: string, packageName: string) => Promise<void>;
@@ -57,9 +49,9 @@ interface DeviceInspectorDrawerProps {
     action: 'reboot' | 'clear_cache' | 'refresh_dashboard' | 'simulate_fault' | 'restore_online'
   ) => Promise<void>;
   onAssignGroup: (deviceId: string, groupId: string) => Promise<void>;
+  onDeleteDevice: (deviceId: string) => Promise<void>;
+  onCreateGroup: (payload: Omit<ScreenGroup, 'id' | 'createdAt'>) => Promise<ScreenGroup>;
 }
-
-const PRESET_SSIDS = ['Smart', 'HOTEL-TV-VLAN50', 'HOTEL-STAFF-5G'];
 
 export function DeviceInspectorDrawer({
   device,
@@ -67,17 +59,22 @@ export function DeviceInspectorDrawer({
   t,
   onClose,
   onUpdateDevice,
-  onSwitchWifi,
   onUpdateLockPolicy,
   onUninstallApp,
   onClearAppData,
   onCheckoutReset,
   onDeviceAction,
   onAssignGroup,
+  onDeleteDevice,
+  onCreateGroup,
 }: DeviceInspectorDrawerProps) {
   const [activeTab, setActiveTab] = useState<'telemetry' | 'network' | 'apps' | 'lock'>('telemetry');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showNewGroup, setShowNewGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupZone, setNewGroupZone] = useState('');
 
   const [editingInfo, setEditingInfo] = useState(false);
   const [editId, setEditId] = useState('');
@@ -88,23 +85,10 @@ export function DeviceInspectorDrawer({
   const [editModel, setEditModel] = useState('');
   const [editIp, setEditIp] = useState('');
 
-  const [targetSsid, setTargetSsid] = useState('Smart');
-  const [security, setSecurity] = useState<TVDevice['network']['security']>('WPA2-PSK');
-  const [band, setBand] = useState<'5 GHz' | '2.4 GHz'>('2.4 GHz');
-  const [passphrase, setPassphrase] = useState('brilliant');
-
   const [lockDraft, setLockDraft] = useState<KioskLockPolicy | null>(null);
 
   useEffect(() => {
     if (device) {
-      setTargetSsid(
-        device.network.ssid === 'None' || device.network.ssid === 'Pending Pairing'
-          ? 'Smart'
-          : device.network.ssid
-      );
-      setSecurity(device.network.security === 'None' ? 'WPA2-PSK' : device.network.security);
-      setBand(device.network.interfaceType.includes('5 GHz') ? '5 GHz' : '2.4 GHz');
-      setPassphrase('brilliant');
       setLockDraft({ ...device.lockPolicy });
       setEditId(device.id);
       setEditName(device.name);
@@ -498,30 +482,83 @@ export function DeviceInspectorDrawer({
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-[#1E3A63] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <label
-                        htmlFor="drawer-group-assign"
-                        className="text-xs font-medium text-slate-300"
-                      >
-                        {t.fleet.colGroup}
-                      </label>
-                      <select
-                        id="drawer-group-assign"
-                        value={device.groupId}
-                        disabled={busy}
-                        onChange={(e) =>
-                          runAction('Screen group updated', () =>
-                            onAssignGroup(device.id, e.target.value)
-                          )
-                        }
-                        className="w-full sm:w-auto max-w-full px-2.5 py-1.5 text-xs text-white bg-[#132B52] border border-[#254578] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D4A853]"
-                      >
-                        {groups.map((g) => (
-                          <option key={g.id} value={g.id} className="bg-[#0E2242] text-slate-100">
-                            {g.name}
-                          </option>
-                        ))}
-                      </select>
+                    <div className="pt-2 border-t border-[#1E3A63] space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <label
+                          htmlFor="drawer-group-assign"
+                          className="text-xs font-medium text-slate-300"
+                        >
+                          {t.fleet.colGroup}
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            id="drawer-group-assign"
+                            value={device.groupId}
+                            disabled={busy}
+                            onChange={(e) =>
+                              runAction('Screen group updated', () =>
+                                onAssignGroup(device.id, e.target.value)
+                              )
+                            }
+                            className="w-full sm:w-auto max-w-full px-2.5 py-1.5 text-xs text-white bg-[#132B52] border border-[#254578] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D4A853]"
+                          >
+                            {groups.map((g) => (
+                              <option key={g.id} value={g.id} className="bg-[#0E2242] text-slate-100">
+                                {g.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => setShowNewGroup((v) => !v)}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold text-[#E7C675] bg-[#132B52] border border-[#D4A853]/40 hover:bg-[#193768] rounded-lg whitespace-nowrap cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            Group Baru
+                          </button>
+                        </div>
+                      </div>
+                      {showNewGroup && (
+                        <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg bg-[#071122] border border-[#254578]">
+                          <input
+                            type="text"
+                            value={newGroupName}
+                            onChange={(e) => setNewGroupName(e.target.value)}
+                            placeholder="Nama daerah / group baru"
+                            className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 bg-[#132B52] border border-[#254578] rounded-lg"
+                          />
+                          <input
+                            type="text"
+                            value={newGroupZone}
+                            onChange={(e) => setNewGroupZone(e.target.value)}
+                            placeholder="Lantai / Area"
+                            className="flex-1 min-w-[120px] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 bg-[#132B52] border border-[#254578] rounded-lg"
+                          />
+                          <button
+                            type="button"
+                            disabled={busy || !newGroupName.trim()}
+                            onClick={() =>
+                              runAction('Group baru dibuat & dipilih', async () => {
+                                const created = await onCreateGroup({
+                                  name: newGroupName.trim(),
+                                  floorZone: newGroupZone.trim() || newGroupName.trim(),
+                                  description: '',
+                                  defaultSsid: 'Smart',
+                                  defaultDashboardTitle: 'Guest Room Info & Kiosk TV',
+                                  enforceSettingsLock: true,
+                                });
+                                await onAssignGroup(device.id, created.id);
+                                setNewGroupName('');
+                                setNewGroupZone('');
+                                setShowNewGroup(false);
+                              })
+                            }
+                            className="px-3 py-1.5 text-xs font-bold text-[#081428] bg-[#D4A853] hover:bg-[#E2BA6A] rounded-lg disabled:opacity-50 cursor-pointer"
+                          >
+                            Simpan
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </>
                 )}
@@ -607,160 +644,167 @@ export function DeviceInspectorDrawer({
                       {t.drawer.restoreOnline}
                     </button>
                   )}
-                </div>
-              </div>
-            </>
-          )}
-
-          {activeTab === 'network' && (
-            <>
-              <div className="bg-[#0B1B36] border border-[#1E3A63] rounded-xl p-4 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-white">
-                    {t.drawer.networkStatus}
-                  </h3>
-                  <span className="font-mono text-xs text-slate-400">
-                    {device.network.interfaceType}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2 sm:gap-3 pt-2 border-t border-[#1E3A63]">
-                  <div className="min-w-0">
-                    <div className="text-[11px] text-slate-400 truncate">{t.drawer.signalStrength}</div>
-                    <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-white mt-0.5">
-                      {device.network.connected ? `${device.network.signalPercent}%` : '0%'}
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-400 tabular-nums truncate">
-                      {device.network.connected ? `${device.network.rssiDbm} dBm` : 'Disconnected'}
-                    </div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[11px] text-slate-400 truncate">{t.drawer.linkSpeed}</div>
-                    <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-white mt-0.5">
-                      {device.network.linkSpeedMbps} Mbps
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-400 truncate">{device.network.ssid}</div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[11px] text-slate-400 truncate">{t.drawer.latency}</div>
-                    <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-white mt-0.5">
-                      {device.network.latencyMs} ms
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-400 tabular-nums truncate">
-                      Loss {device.network.packetLossPercent}%
-                    </div>
-                  </div>
-                </div>
-
-                <div className="pt-3 border-t border-[#1E3A63] grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono text-slate-300">
-                  <div className="truncate">IP: {device.network.ipAddress}</div>
-                  <div className="truncate">MAC: {device.network.macAddress}</div>
-                  <div className="truncate">GW: {device.network.gateway}</div>
-                  <div className="truncate">Sec: {device.network.security}</div>
-                </div>
-              </div>
-
-              <form
-                className="bg-[#0B1B36] border border-[#1E3A63] rounded-xl p-4 space-y-4"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  runAction(`Wi-Fi switched to ${targetSsid} (${band})`, () =>
-                    onSwitchWifi(device.id, { ssid: targetSsid, security, band, passphrase })
-                  );
-                }}
-              >
-                <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                  <Wifi className="w-4 h-4 text-[#E7C675]" />
-                  <span>{t.drawer.switchWifiTitle}</span>
-                </div>
-
-                <div>
-                  <div className="text-xs text-slate-400 mb-1.5">Preset Wi-Fi Hotel</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {PRESET_SSIDS.map((ssid) => (
+                  {confirmDelete ? (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-red-500/20 border border-red-400/50">
+                      <span className="text-xs font-semibold text-red-100">
+                        Hapus TV ini?
+                      </span>
                       <button
-                        key={ssid}
                         type="button"
-                        onClick={() => setTargetSsid(ssid)}
-                        className={`px-2.5 py-1 text-xs font-mono rounded-lg border transition-colors ${
-                          targetSsid === ssid
-                            ? 'bg-[#D4A853] text-[#081428] font-bold border-[#D4A853]'
-                            : 'bg-[#132B52] text-slate-200 border-[#254578] hover:bg-[#193768]'
-                        }`}
+                        disabled={busy}
+                        onClick={() =>
+                          runAction('TV dihapus', async () => {
+                            await onDeleteDevice(device.id);
+                            setConfirmDelete(false);
+                          })
+                        }
+                        className="min-h-[30px] px-2.5 py-1 text-xs font-bold bg-red-600 hover:bg-red-500 text-white rounded-lg cursor-pointer"
                       >
-                        {ssid}
+                        Ya, Hapus
                       </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
-                      {t.drawer.targetSsid}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={targetSsid}
-                      onChange={(e) => setTargetSsid(e.target.value)}
-                      className="w-full px-3 py-2 text-sm font-mono text-white placeholder-slate-400 bg-[#132B52] border border-[#254578] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D4A853]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
-                      {t.drawer.bandLabel}
-                    </label>
-                    <select
-                      value={band}
-                      onChange={(e) => setBand(e.target.value as '5 GHz' | '2.4 GHz')}
-                      className="w-full px-3 py-2 text-sm text-white bg-[#132B52] border border-[#254578] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D4A853]"
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmDelete(false)}
+                        className="min-h-[30px] px-2.5 py-1 text-xs font-medium bg-[#132B52] hover:bg-[#193768] text-slate-200 rounded-lg cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDelete(true)}
+                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-semibold text-red-100 bg-red-600/80 border border-red-400/40 rounded-xl hover:bg-red-600 transition-colors cursor-pointer"
                     >
-                      <option value="2.4 GHz" className="bg-[#0E2242] text-slate-100">2.4 GHz (Default)</option>
-                      <option value="5 GHz" className="bg-[#0E2242] text-slate-100">5 GHz</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
-                      {t.drawer.securityType}
-                    </label>
-                    <select
-                      value={security}
-                      onChange={(e) =>
-                        setSecurity(e.target.value as TVDevice['network']['security'])
-                      }
-                      className="w-full px-3 py-2 text-sm text-white bg-[#132B52] border border-[#254578] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D4A853]"
-                    >
-                      <option value="WPA2-PSK" className="bg-[#0E2242] text-slate-100">WPA2-PSK</option>
-                      <option value="WPA3-PSK" className="bg-[#0E2242] text-slate-100">WPA3-PSK</option>
-                      <option value="WPA3-Enterprise" className="bg-[#0E2242] text-slate-100">WPA3-Enterprise</option>
-                      <option value="802.1X" className="bg-[#0E2242] text-slate-100">802.1X RADIUS</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
-                      {t.drawer.wifiPassword}
-                    </label>
-                    <input
-                      type="text"
-                      value={passphrase}
-                      onChange={(e) => setPassphrase(e.target.value)}
-                      placeholder="brilliant"
-                      className="w-full px-3 py-2 text-sm font-mono text-white placeholder-slate-400 bg-[#132B52] border border-[#254578] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D4A853]"
-                    />
-                  </div>
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Hapus TV</span>
+                    </button>
+                  )}
                 </div>
-
-                <button
-                  type="submit"
-                  disabled={busy || !targetSsid.trim()}
-                  className="min-h-[40px] px-4 py-2 text-xs font-bold text-[#081428] bg-[#D4A853] rounded-xl hover:bg-[#E2BA6A] disabled:opacity-50 transition-colors"
-                >
-                  {t.drawer.applyWifi}
-                </button>
-              </form>
+              </div>
             </>
           )}
+
+          {activeTab === 'network' && (() => {
+            const signalPct = device.network.connected ? device.network.signalPercent : 0;
+            const rssi = device.network.rssiDbm;
+            const signalQuality = !device.network.connected
+              ? { label: 'Terputus', barClass: 'bg-red-500', textClass: 'text-red-300' }
+              : rssi >= -60
+                ? { label: 'Sangat Baik', barClass: 'bg-emerald-400', textClass: 'text-emerald-300' }
+                : rssi >= -70
+                  ? { label: 'Baik', barClass: 'bg-sky-400', textClass: 'text-sky-300' }
+                  : rssi >= -80
+                    ? { label: 'Cukup', barClass: 'bg-amber-400', textClass: 'text-amber-300' }
+                    : { label: 'Lemah', barClass: 'bg-red-400', textClass: 'text-red-300' };
+
+            return (
+              <>
+                <div className="bg-[#0B1B36] border border-[#1E3A63] rounded-xl p-4 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-slate-400">
+                        Terhubung ke Jaringan
+                      </div>
+                      <div className="mt-1 flex items-center gap-2 min-w-0">
+                        {device.network.connected ? (
+                          <Wifi className={`w-4 h-4 shrink-0 ${signalQuality.textClass}`} />
+                        ) : (
+                          <WifiOff className="w-4 h-4 shrink-0 text-red-400" />
+                        )}
+                        <span className="font-mono text-base sm:text-lg font-bold text-white truncate">
+                          {device.network.connected ? device.network.ssid : 'Tidak Terhubung'}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="font-mono text-xs text-slate-400 shrink-0 text-right">
+                      {device.network.interfaceType}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2 pt-3 border-t border-[#1E3A63]">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">{t.drawer.signalStrength}</span>
+                      <span className={`font-semibold ${signalQuality.textClass}`}>
+                        {signalQuality.label} ·{' '}
+                        <span className="font-mono tabular-nums text-white">
+                          {signalPct}%
+                        </span>{' '}
+                        <span className="font-mono tabular-nums text-slate-400">
+                          ({device.network.connected ? `${rssi} dBm` : '—'})
+                        </span>
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 bg-[#071122] rounded-sm overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${signalQuality.barClass}`}
+                        style={{ width: `${Math.max(0, Math.min(100, signalPct))}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 border-t border-[#1E3A63]">
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-slate-400 truncate">{t.drawer.linkSpeed}</div>
+                      <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-white mt-0.5">
+                        {device.network.linkSpeedMbps} Mbps
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-slate-400 truncate">{t.drawer.latency}</div>
+                      <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-white mt-0.5">
+                        {device.network.latencyMs} ms
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-slate-400 truncate">Packet Loss</div>
+                      <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-white mt-0.5">
+                        {device.network.packetLossPercent}%
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-[#1E3A63] grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono text-slate-300">
+                    <div className="truncate">IP: {device.network.ipAddress}</div>
+                    <div className="truncate">MAC: {device.network.macAddress}</div>
+                    <div className="truncate">GW: {device.network.gateway}</div>
+                    <div className="truncate">Sec: {device.network.security}</div>
+                  </div>
+                </div>
+
+                <div className="bg-[#0B1B36] border border-[#1E3A63] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {device.lockPolicy.blockWifiChange ? (
+                      <Lock className="w-4 h-4 text-[#E7C675] shrink-0 mt-0.5" />
+                    ) : (
+                      <Unlock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white">
+                        {device.lockPolicy.blockWifiChange
+                          ? 'Perubahan Wi-Fi Dikunci'
+                          : 'Perubahan Wi-Fi Tidak Dikunci'}
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {device.lockPolicy.blockWifiChange
+                          ? `TV tidak dapat dipindahkan ke Wi-Fi lain selain "${device.network.ssid}".`
+                          : 'Aktifkan kunci Wi-Fi di tab Kunci Pengaturan untuk mencegah pergantian jaringan di perangkat.'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('lock')}
+                    className="min-h-[34px] px-3 py-1.5 text-xs font-semibold text-[#E7C675] bg-[#132B52] border border-[#254578] hover:bg-[#193768] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Atur Kunci
+                  </button>
+                </div>
+              </>
+            );
+          })()}
 
           {activeTab === 'apps' && (
             <div className="space-y-4">
@@ -918,16 +962,23 @@ export function DeviceInspectorDrawer({
                   ).map((item) => (
                     <label
                       key={item.key}
-                      className="flex items-center justify-between px-3.5 py-2.5 text-xs text-slate-200 cursor-pointer hover:bg-[#132B52]/70 transition-colors"
+                      className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs text-slate-200 cursor-pointer hover:bg-[#132B52]/70 transition-colors"
                     >
-                      <span>{item.label}</span>
+                      <div className="min-w-0">
+                        <div>{item.label}</div>
+                        {item.key === 'blockWifiChange' && (
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            Mengunci perpindahan Wi-Fi dari server maupun di TV (mode Device Owner mengunci menu Wi-Fi langsung; mode ADB Lokal mengunci menu Pengaturan TV).
+                          </div>
+                        )}
+                      </div>
                       <input
                         type="checkbox"
                         checked={lockDraft[item.key]}
                         onChange={(e) =>
                           setLockDraft({ ...lockDraft, [item.key]: e.target.checked })
                         }
-                        className="h-4 w-4 rounded border-[#254578] accent-[#D4A853] focus:ring-[#D4A853]"
+                        className="h-4 w-4 mt-0.5 shrink-0 rounded border-[#254578] accent-[#D4A853] focus:ring-[#D4A853]"
                       />
                     </label>
                   ))}

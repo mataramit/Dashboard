@@ -9634,6 +9634,26 @@ export class AstonHubDO implements DurableObject {
       return jsonResponse({ ok: true, ...result });
     }
 
+    if (pathname === '/api/fleet/bulk-delete' && method === 'POST') {
+      const { user: authUser, errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as {
+        deviceIds?: string[];
+      };
+      if (!Array.isArray(body.deviceIds) || body.deviceIds.length === 0) {
+        return jsonResponse({ error: 'deviceIds array is required' }, 400);
+      }
+      const actor = authUser?.name || authUser?.email || 'admin@hotel.local';
+      const deletedCount = this.fleetStore.deleteDevices(
+        body.deviceIds.map((id) => String(id || '').trim()).filter(Boolean),
+        actor
+      );
+      return jsonResponse({ ok: true, deletedCount });
+    }
+
     if (pathname === '/api/fleet/bulk-action' && method === 'POST') {
       const { errorResponse } = await this.requireMenuPermission(
         request,
@@ -9724,6 +9744,14 @@ export class AstonHubDO implements DurableObject {
         }
       }
 
+      if (segments.length === 1 && method === 'DELETE') {
+        const removed = this.fleetStore.deleteDevice(id);
+        if (!removed) {
+          return jsonResponse({ error: 'TV tidak ditemukan.' }, 404);
+        }
+        return jsonResponse({ ok: true, deletedId: removed.id });
+      }
+
       if (segments.length === 2 && segments[1] === 'wifi' && method === 'POST') {
         const body = (await request.json().catch(() => ({}))) as {
           ssid?: string;
@@ -9735,18 +9763,25 @@ export class AstonHubDO implements DurableObject {
         if (!ssid || typeof ssid !== 'string') {
           return jsonResponse({ error: 'ssid is required' }, 400);
         }
-        const updated = this.fleetStore.switchWifi(
-          [id],
-          ssid.trim(),
-          body.security || 'WPA2-PSK',
-          body.band || '2.4 GHz',
-          'admin@hotel.local',
-          typeof body.passphrase === 'string' ? body.passphrase : 'brilliant'
-        );
-        if (updated.length === 0) {
-          return jsonResponse({ error: 'Device not found' }, 404);
+        try {
+          const updated = this.fleetStore.switchWifi(
+            [id],
+            ssid.trim(),
+            body.security || 'WPA2-PSK',
+            body.band || '2.4 GHz',
+            'admin@hotel.local',
+            typeof body.passphrase === 'string' ? body.passphrase : 'brilliant'
+          );
+          if (updated.length === 0) {
+            return jsonResponse({ error: 'Device not found' }, 404);
+          }
+          return jsonResponse({ ok: true, device: updated[0] });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Perubahan Wi-Fi dikunci.' },
+            403
+          );
         }
-        return jsonResponse({ ok: true, device: updated[0] });
       }
 
       if (segments.length === 2 && segments[1] === 'lock' && method === 'POST') {
@@ -9861,18 +9896,86 @@ export class AstonHubDO implements DurableObject {
         defaultDashboardTitle?: string;
         enforceSettingsLock?: boolean;
       };
-      if (!body.name) {
+      if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
         return jsonResponse({ error: 'Group name is required' }, 400);
       }
-      const grp = this.fleetStore.createGroup({
-        name: body.name,
-        floorZone: body.floorZone || 'Building Main',
-        description: body.description || '',
-        defaultSsid: body.defaultSsid || 'Smart',
-        defaultDashboardTitle: body.defaultDashboardTitle || 'Daily KPI Board',
-        enforceSettingsLock: Boolean(body.enforceSettingsLock),
-      });
-      return jsonResponse({ ok: true, group: grp });
+      try {
+        const grp = this.fleetStore.createGroup({
+          name: body.name.trim(),
+          floorZone:
+            typeof body.floorZone === 'string' && body.floorZone.trim()
+              ? body.floorZone.trim()
+              : 'Building Main',
+          description: typeof body.description === 'string' ? body.description : '',
+          defaultSsid:
+            typeof body.defaultSsid === 'string' && body.defaultSsid.trim()
+              ? body.defaultSsid.trim()
+              : 'Smart',
+          defaultDashboardTitle:
+            typeof body.defaultDashboardTitle === 'string' && body.defaultDashboardTitle.trim()
+              ? body.defaultDashboardTitle.trim()
+              : 'Daily KPI Board',
+          enforceSettingsLock: Boolean(body.enforceSettingsLock),
+        });
+        return jsonResponse({ ok: true, group: grp });
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Failed to create group' },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/groups/') &&
+      !pathname.endsWith('/policy') &&
+      (method === 'PATCH' || method === 'DELETE')
+    ) {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      const groupId = decodeURIComponent(
+        pathname.slice('/api/groups/'.length)
+      ).trim();
+      if (method === 'PATCH') {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        try {
+          const grp = this.fleetStore.updateGroup(
+            groupId,
+            body as Parameters<FleetStore['updateGroup']>[1]
+          );
+          if (!grp) {
+            return jsonResponse({ error: 'Group tidak ditemukan.' }, 404);
+          }
+          return jsonResponse({ ok: true, group: grp });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error: err instanceof Error ? err.message : 'Gagal memperbarui group',
+            },
+            400
+          );
+        }
+      }
+      try {
+        const result = this.fleetStore.deleteGroup(groupId);
+        if (!result.deleted) {
+          return jsonResponse({ error: 'Group tidak ditemukan.' }, 404);
+        }
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error: err instanceof Error ? err.message : 'Gagal menghapus group',
+          },
+          400
+        );
+      }
     }
 
     if (

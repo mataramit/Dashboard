@@ -15,6 +15,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -111,19 +112,42 @@ class MainActivity : Activity() {
         val cardParams = LinearLayout.LayoutParams(920, LinearLayout.LayoutParams.WRAP_CONTENT)
         card.layoutParams = cardParams
 
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 24)
+        }
+
+        val logoView = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams(96, 96).apply {
+                rightMargin = 28
+            }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
         val title = TextView(this).apply {
-            text = "DisplayGrid Hotel TV Agent"
+            text = "Aston TV Agent"
             textSize = 26f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
         }
 
         val subtitle = TextView(this).apply {
-            text = "Koneksi Lintas VLAN & Internet ke Cloudflare Dashboard"
+            text = "Aston Inn Mataram · Koneksi Lintas VLAN & Internet ke Dashboard"
             textSize = 14f
             setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, 8, 0, 28)
+            setPadding(0, 6, 0, 0)
         }
+
+        titleCol.addView(title)
+        titleCol.addView(subtitle)
+        headerRow.addView(logoView)
+        headerRow.addView(titleCol)
 
         val serverLabel = TextView(this).apply {
             text = "URL Server Cloudflare Dashboard"
@@ -228,8 +252,7 @@ class MainActivity : Activity() {
             setPadding(0, 8, 0, 0)
         }
 
-        card.addView(title)
-        card.addView(subtitle)
+        card.addView(headerRow)
         card.addView(serverLabel)
         card.addView(serverInput)
         card.addView(codeLabel)

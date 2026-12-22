@@ -6,12 +6,12 @@ import {
   Lock,
   LogOut,
   Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Trash2,
   Unlock,
-  Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -36,17 +36,14 @@ interface FleetTableViewProps {
     }
   ) => Promise<void>;
   onBulkLock: (deviceIds: string[], locked: boolean) => Promise<void>;
-  onBulkWifi: (
-    deviceIds: string[],
-    ssid: string,
-    band: '5 GHz' | '2.4 GHz',
-    passphrase?: string
-  ) => Promise<void>;
   onBulkUninstall: (deviceIds: string[], packageName: string) => Promise<void>;
   onBulkClearData: (deviceIds: string[], packageName: string) => Promise<void>;
   onBulkCheckoutReset: (deviceIds: string[]) => Promise<void>;
   onBulkReboot: (deviceIds: string[]) => Promise<void>;
   onBulkAssignGroup: (deviceIds: string[], groupId: string) => Promise<void>;
+  onDeleteDevice: (deviceId: string) => Promise<void>;
+  onBulkDelete: (deviceIds: string[]) => Promise<void>;
+  onCreateGroup: (payload: Omit<ScreenGroup, 'id' | 'createdAt'>) => Promise<ScreenGroup>;
 }
 
 type QuickFilter = 'none' | 'weak_signal' | 'high_memory' | 'unlocked' | 'unauthorized_apps';
@@ -59,12 +56,14 @@ export function FleetTableView({
   onSelectDevice,
   onUpdateDevice,
   onBulkLock,
-  onBulkWifi,
   onBulkUninstall,
   onBulkClearData,
   onBulkCheckoutReset,
   onBulkReboot,
   onBulkAssignGroup,
+  onDeleteDevice,
+  onBulkDelete,
+  onCreateGroup,
 }: FleetTableViewProps) {
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState(initialGroupFilter);
@@ -80,17 +79,42 @@ export function FleetTableView({
   const [editGroupId, setEditGroupId] = useState('');
   const [editIp, setEditIp] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
-  const [bulkModal, setBulkModal] = useState<'wifi' | 'uninstall' | 'clear_data' | 'group' | null>(
+  const [bulkModal, setBulkModal] = useState<'uninstall' | 'clear_data' | 'group' | null>(
     null
   );
-  const [bulkSsid, setBulkSsid] = useState('Smart');
-  const [bulkBand, setBulkBand] = useState<'5 GHz' | '2.4 GHz'>('2.4 GHz');
-  const [bulkPassword, setBulkPassword] = useState('brilliant');
   const [bulkPkg, setBulkPkg] = useState('com.netflix.ninja');
   const [bulkClearPkg, setBulkClearPkg] = useState('com.netflix.ninja');
   const [bulkGroupId, setBulkGroupId] = useState(groups[0]?.id ?? 'grp-l3-pool-access');
+  const [showQuickGroup, setShowQuickGroup] = useState(false);
+  const [quickGroupName, setQuickGroupName] = useState('');
+  const [quickGroupZone, setQuickGroupZone] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const handleQuickCreateGroup = async () => {
+    const clean = quickGroupName.trim();
+    if (!clean) return;
+    setBusy(true);
+    try {
+      const created = await onCreateGroup({
+        name: clean,
+        floorZone: quickGroupZone.trim() || clean,
+        description: '',
+        defaultSsid: 'Smart',
+        defaultDashboardTitle: 'Guest Room Info & Kiosk TV',
+        enforceSettingsLock: true,
+      });
+      setBulkGroupId(created.id);
+      if (editingId) setEditGroupId(created.id);
+      setQuickGroupName('');
+      setQuickGroupZone('');
+      setShowQuickGroup(false);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const startEditingRow = (dev: TVDevice) => {
     setEditingId(dev.id);
@@ -364,15 +388,6 @@ export function FleetTableView({
             <button
               type="button"
               disabled={busy}
-              onClick={() => setBulkModal('wifi')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-[#D4A853] text-[#081428] hover:bg-[#E2BA6A] rounded-lg whitespace-nowrap"
-            >
-              <Wifi className="w-3.5 h-3.5" />
-              {t.fleet.bulkWifi}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
               onClick={() => setBulkModal('clear_data')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 rounded-lg whitespace-nowrap"
             >
@@ -414,6 +429,42 @@ export function FleetTableView({
               <RefreshCw className="w-3.5 h-3.5" />
               {t.fleet.bulkReboot}
             </button>
+            {confirmBulkDelete ? (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-400/50">
+                <span className="text-[11px] font-semibold text-red-100 whitespace-nowrap">
+                  Hapus {selectedIds.length} TV?
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    await runBulk(() => onBulkDelete(selectedIds));
+                    setConfirmBulkDelete(false);
+                  }}
+                  className="px-2 py-0.5 text-[11px] font-bold bg-red-600 hover:bg-red-500 text-white rounded cursor-pointer"
+                >
+                  Ya
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmBulkDelete(false)}
+                  className="px-2 py-0.5 text-[11px] font-medium bg-[#132B52] hover:bg-[#193768] text-slate-200 rounded cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmBulkDelete(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-red-600/80 border border-red-400/50 hover:bg-red-600 text-white rounded-lg whitespace-nowrap cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Hapus TV
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -421,57 +472,6 @@ export function FleetTableView({
       {/* Bulk Action Inline Modal */}
       {bulkModal && (
         <div className="bg-[#0E2242] border border-[#D4A853] rounded-2xl p-4 flex flex-col md:flex-row items-stretch md:items-end justify-between gap-4">
-          {bulkModal === 'wifi' && (
-            <div className="flex flex-wrap items-end gap-3 flex-1 min-w-0">
-              <div className="w-full sm:w-auto min-w-0">
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {t.drawer.targetSsid}
-                </label>
-                <input
-                  type="text"
-                  value={bulkSsid}
-                  onChange={(e) => setBulkSsid(e.target.value)}
-                  className="w-full sm:w-40 px-3 py-1.5 text-sm font-mono text-white bg-[#132B52] border border-[#254578] rounded-lg"
-                />
-              </div>
-              <div className="w-full sm:w-auto min-w-0">
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {t.drawer.bandLabel}
-                </label>
-                <select
-                  value={bulkBand}
-                  onChange={(e) => setBulkBand(e.target.value as '5 GHz' | '2.4 GHz')}
-                  className="w-full sm:w-auto px-3 py-1.5 text-sm text-white bg-[#132B52] border border-[#254578] rounded-lg"
-                >
-                  <option value="2.4 GHz" className="bg-[#0E2242] text-slate-100">2.4 GHz (Default)</option>
-                  <option value="5 GHz" className="bg-[#0E2242] text-slate-100">5 GHz</option>
-                </select>
-              </div>
-              <div className="w-full sm:w-auto min-w-0">
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {t.drawer.wifiPassword}
-                </label>
-                <input
-                  type="text"
-                  value={bulkPassword}
-                  onChange={(e) => setBulkPassword(e.target.value)}
-                  placeholder="brilliant"
-                  className="w-full sm:w-40 px-3 py-1.5 text-sm font-mono text-white bg-[#132B52] border border-[#254578] rounded-lg"
-                />
-              </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  runBulk(() => onBulkWifi(selectedIds, bulkSsid, bulkBand, bulkPassword))
-                }
-                className="w-full sm:w-auto min-h-[38px] px-4 py-1.5 text-sm font-bold text-[#081428] bg-[#D4A853] rounded-lg hover:bg-[#E2BA6A]"
-              >
-                {t.drawer.applyWifi}
-              </button>
-            </div>
-          )}
-
           {bulkModal === 'clear_data' && (
             <div className="flex flex-wrap items-end gap-3 flex-1 min-w-0">
               <div className="w-full sm:w-auto min-w-0 max-w-full">
@@ -531,31 +531,67 @@ export function FleetTableView({
           )}
 
           {bulkModal === 'group' && (
-            <div className="flex flex-wrap items-end gap-3 flex-1 min-w-0">
-              <div className="w-full sm:w-auto min-w-0 max-w-full">
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {t.fleet.colGroup}
-                </label>
-                <select
-                  value={bulkGroupId}
-                  onChange={(e) => setBulkGroupId(e.target.value)}
-                  className="w-full max-w-full px-3 py-1.5 text-sm text-white bg-[#132B52] border border-[#254578] rounded-lg"
+            <div className="flex flex-col gap-3 flex-1 min-w-0">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="w-full sm:w-auto min-w-0 max-w-full">
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    {t.fleet.colGroup}
+                  </label>
+                  <select
+                    value={bulkGroupId}
+                    onChange={(e) => setBulkGroupId(e.target.value)}
+                    className="w-full max-w-full px-3 py-1.5 text-sm text-white bg-[#132B52] border border-[#254578] rounded-lg"
+                  >
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id} className="bg-[#0E2242] text-slate-100">
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowQuickGroup((v) => !v)}
+                  className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#E7C675] bg-[#132B52] border border-[#D4A853]/40 hover:bg-[#193768] rounded-lg whitespace-nowrap cursor-pointer"
                 >
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id} className="bg-[#0E2242] text-slate-100">
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
+                  <Plus className="w-3.5 h-3.5" />
+                  Daerah / Group Baru
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => runBulk(() => onBulkAssignGroup(selectedIds, bulkGroupId))}
+                  className="w-full sm:w-auto min-h-[38px] px-4 py-1.5 text-sm font-bold text-[#081428] bg-[#D4A853] rounded-lg hover:bg-[#E2BA6A]"
+                >
+                  {t.fleet.bulkGroup}
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => runBulk(() => onBulkAssignGroup(selectedIds, bulkGroupId))}
-                className="w-full sm:w-auto min-h-[38px] px-4 py-1.5 text-sm font-bold text-[#081428] bg-[#D4A853] rounded-lg hover:bg-[#E2BA6A]"
-              >
-                {t.fleet.bulkGroup}
-              </button>
+              {showQuickGroup && (
+                <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#0B1B36] border border-[#254578]">
+                  <input
+                    type="text"
+                    value={quickGroupName}
+                    onChange={(e) => setQuickGroupName(e.target.value)}
+                    placeholder="Nama group/daerah (mis. Ballroom)"
+                    className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 bg-[#132B52] border border-[#254578] rounded-lg"
+                  />
+                  <input
+                    type="text"
+                    value={quickGroupZone}
+                    onChange={(e) => setQuickGroupZone(e.target.value)}
+                    placeholder="Area/Lantai (mis. Lantai 2)"
+                    className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 bg-[#132B52] border border-[#254578] rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !quickGroupName.trim()}
+                    onClick={() => void handleQuickCreateGroup()}
+                    className="min-h-[32px] px-3 py-1 text-xs font-bold text-[#081428] bg-[#D4A853] hover:bg-[#E2BA6A] rounded-lg disabled:opacity-50 cursor-pointer"
+                  >
+                    Simpan Group
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -883,16 +919,58 @@ export function FleetTableView({
                               <X className="w-3.5 h-3.5" />
                             </button>
                           </div>
+                        ) : confirmDeleteId === dev.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                try {
+                                  await onDeleteDevice(dev.id);
+                                  setSelectedIds((prev) => prev.filter((id) => id !== dev.id));
+                                  setConfirmDeleteId(null);
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                              className="px-2 py-1 text-[11px] font-bold text-white bg-red-600 hover:bg-red-500 rounded-lg cursor-pointer"
+                            >
+                              Hapus
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1 text-[11px] font-medium text-slate-200 bg-[#132B52] border border-[#254578] hover:bg-[#193768] rounded-lg cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => startEditingRow(dev)}
-                            title="Edit Nomor Kamar / IP"
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-200 bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768] hover:text-white"
-                          >
-                            <Pencil className="w-3 h-3 text-[#E7C675]" />
-                            <span>Edit</span>
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                startEditingRow(dev);
+                              }}
+                              title="Edit Nomor Kamar / IP"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-200 bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768] hover:text-white cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3 text-[#E7C675]" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(dev.id)}
+                              title="Hapus TV terdaftar"
+                              aria-label={`Hapus ${dev.name}`}
+                              className="inline-flex items-center justify-center p-1.5 text-red-300 bg-red-500/15 border border-red-400/35 rounded-lg hover:bg-red-500/25 hover:text-red-100 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>

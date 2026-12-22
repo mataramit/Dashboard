@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Layers, Lock, Plus, Unlock, Wifi } from 'lucide-react';
+import { Layers, Lock, Pencil, Plus, Trash2, Unlock } from 'lucide-react';
 import type { TranslationDict } from '../../i18n/translations';
 import type { ScreenGroup, TVDevice } from '../../types/fleet';
 
@@ -8,6 +8,11 @@ interface ScreenGroupsViewProps {
   devices: TVDevice[];
   t: TranslationDict;
   onCreateGroup: (payload: Omit<ScreenGroup, 'id' | 'createdAt'>) => Promise<void>;
+  onUpdateGroup: (
+    groupId: string,
+    payload: Partial<Omit<ScreenGroup, 'id' | 'createdAt'>>
+  ) => Promise<void>;
+  onDeleteGroup: (groupId: string) => Promise<void>;
   onApplyGroupPolicy: (
     groupId: string,
     payload: {
@@ -26,6 +31,8 @@ export function ScreenGroupsView({
   devices,
   t,
   onCreateGroup,
+  onUpdateGroup,
+  onDeleteGroup,
   onApplyGroupPolicy,
   onInspectGroupDevices,
 }: ScreenGroupsViewProps) {
@@ -37,11 +44,14 @@ export function ScreenGroupsView({
   const [defaultDashboardTitle, setDefaultDashboardTitle] = useState('Guest Room Info & Kiosk TV');
   const [enforceLock, setEnforceLock] = useState(true);
 
-  const [wifiModalGroup, setWifiModalGroup] = useState<string | null>(null);
-  const [groupSsid, setGroupSsid] = useState('Smart');
-  const [groupBand, setGroupBand] = useState<'5 GHz' | '2.4 GHz'>('2.4 GHz');
-  const [groupPassphrase, setGroupPassphrase] = useState('brilliant');
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editFloorZone, setEditFloorZone] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
+
   const [busy, setBusy] = useState(false);
+  const [groupError, setGroupError] = useState<string | null>(null);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,16 +80,32 @@ export function ScreenGroupsView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-xl font-bold text-white">{t.groups.title}</h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Tambah, ubah, atau hapus daerah / group layar sesuai lantai atau area hotel.
+          </p>
         </div>
         <button
           type="button"
           onClick={() => setShowCreate(!showCreate)}
-          className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 text-xs font-bold text-[#081428] bg-[#D4A853] rounded-xl hover:bg-[#E2BA6A] whitespace-nowrap shrink-0 self-start sm:self-auto"
+          className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 text-xs font-bold text-[#081428] bg-[#D4A853] rounded-xl hover:bg-[#E2BA6A] whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
-          {t.groups.createGroup}
+          Tambah Daerah / Group
         </button>
       </div>
+
+      {groupError && (
+        <div className="rounded-xl border border-red-400/40 bg-red-500/15 px-3.5 py-2.5 text-xs text-red-200 flex items-center justify-between gap-2">
+          <span>{groupError}</span>
+          <button
+            type="button"
+            onClick={() => setGroupError(null)}
+            className="text-red-100 underline cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
 
       {showCreate && (
         <form
@@ -129,6 +155,18 @@ export function ScreenGroupsView({
               className="w-full px-3 py-2 text-sm text-white bg-[#132B52] border border-[#254578] rounded-lg"
             />
           </div>
+          <div className="md:col-span-3">
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              Deskripsi / Catatan Daerah (Opsional)
+            </label>
+            <input
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Contoh: TV area Ballroom, Meeting Room, atau Koridor Lantai 2"
+              className="w-full px-3 py-2 text-sm text-white placeholder:text-slate-400 bg-[#132B52] border border-[#254578] rounded-lg"
+            />
+          </div>
           <div className="flex items-end justify-between gap-3">
             <label className="flex items-center gap-2 text-xs font-medium text-slate-200 pb-2">
               <input
@@ -162,26 +200,86 @@ export function ScreenGroupsView({
               className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-5 flex flex-col justify-between"
             >
               <div>
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2 text-xs text-slate-400">
-                      <Layers className="w-3.5 h-3.5 text-[#E7C675]" />
-                      <span>{grp.floorZone}</span>
+                {editingGroupId === grp.id ? (
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      placeholder="Nama daerah / group"
+                      className="w-full px-2.5 py-1.5 text-xs text-white bg-[#132B52] border border-[#254578] rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={editFloorZone}
+                      onChange={(e) => setEditFloorZone(e.target.value)}
+                      placeholder="Lantai / Zona"
+                      className="w-full px-2.5 py-1.5 text-xs text-white bg-[#132B52] border border-[#254578] rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={editDescription}
+                      onChange={(e) => setEditDescription(e.target.value)}
+                      placeholder="Deskripsi daerah"
+                      className="w-full px-2.5 py-1.5 text-xs text-white bg-[#132B52] border border-[#254578] rounded-lg"
+                    />
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy || !editName.trim()}
+                        onClick={async () => {
+                          setBusy(true);
+                          setGroupError(null);
+                          try {
+                            await onUpdateGroup(grp.id, {
+                              name: editName.trim(),
+                              floorZone: editFloorZone.trim() || editName.trim(),
+                              description: editDescription.trim(),
+                            });
+                            setEditingGroupId(null);
+                          } catch (err) {
+                            setGroupError(err instanceof Error ? err.message : 'Gagal memperbarui group');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="px-3 py-1 text-xs font-bold text-[#081428] bg-[#D4A853] hover:bg-[#E2BA6A] rounded-lg cursor-pointer"
+                      >
+                        Simpan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingGroupId(null)}
+                        className="px-3 py-1 text-xs font-medium text-slate-200 bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768] cursor-pointer"
+                      >
+                        Batal
+                      </button>
                     </div>
-                    <h3 className="font-display text-base font-bold text-white mt-1">
-                      {grp.name}
-                    </h3>
                   </div>
-                  <span className="font-mono text-sm font-bold text-[#E7C675] tabular-nums">
-                    {members.length}{' '}
-                    <span className="font-sans text-xs font-normal text-slate-400">
-                      {t.groups.devicesCount}
-                    </span>
-                  </span>
-                </div>
+                ) : (
+                  <>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs text-slate-400">
+                          <Layers className="w-3.5 h-3.5 text-[#E7C675] shrink-0" />
+                          <span className="truncate">{grp.floorZone}</span>
+                        </div>
+                        <h3 className="font-display text-base font-bold text-white mt-1 truncate">
+                          {grp.name}
+                        </h3>
+                      </div>
+                      <span className="font-mono text-sm font-bold text-[#E7C675] tabular-nums shrink-0">
+                        {members.length}{' '}
+                        <span className="font-sans text-xs font-normal text-slate-400">
+                          {t.groups.devicesCount}
+                        </span>
+                      </span>
+                    </div>
 
-                {grp.description && (
-                  <p className="text-xs text-slate-300 mt-2 leading-relaxed">{grp.description}</p>
+                    {grp.description && (
+                      <p className="text-xs text-slate-300 mt-2 leading-relaxed">{grp.description}</p>
+                    )}
+                  </>
                 )}
 
                 <div className="mt-4 pt-3 border-t border-[#1E3A63] space-y-2 text-xs">
@@ -211,52 +309,6 @@ export function ScreenGroupsView({
               </div>
 
               <div className="mt-5 pt-3 border-t border-[#1E3A63] space-y-2">
-                {wifiModalGroup === grp.id && (
-                  <div className="space-y-2 pb-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        value={groupSsid}
-                        onChange={(e) => setGroupSsid(e.target.value)}
-                        placeholder="SSID (Smart)"
-                        className="flex-1 min-w-[110px] px-2.5 py-1.5 text-xs font-mono text-white bg-[#132B52] border border-[#254578] rounded-lg"
-                      />
-                      <select
-                        value={groupBand}
-                        onChange={(e) => setGroupBand(e.target.value as '5 GHz' | '2.4 GHz')}
-                        className="px-2 py-1.5 text-xs text-white bg-[#132B52] border border-[#254578] rounded-lg"
-                      >
-                        <option value="2.4 GHz" className="bg-[#0E2242] text-slate-100">2.4 GHz</option>
-                        <option value="5 GHz" className="bg-[#0E2242] text-slate-100">5 GHz</option>
-                      </select>
-                      <input
-                        type="text"
-                        value={groupPassphrase}
-                        onChange={(e) => setGroupPassphrase(e.target.value)}
-                        placeholder="Password"
-                        className="w-full sm:w-28 px-2 py-1.5 text-xs font-mono text-white bg-[#132B52] border border-[#254578] rounded-lg"
-                      />
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={async () => {
-                          setBusy(true);
-                          await onApplyGroupPolicy(grp.id, {
-                            ssid: groupSsid,
-                            band: groupBand,
-                            passphrase: groupPassphrase,
-                          });
-                          setWifiModalGroup(null);
-                          setBusy(false);
-                        }}
-                        className="w-full sm:w-auto min-h-[36px] px-3 py-1.5 text-xs font-bold text-[#081428] bg-[#D4A853] hover:bg-[#E2BA6A] rounded-lg"
-                      >
-                        Apply
-                      </button>
-                    </div>
-                  </div>
-                )}
-
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -264,17 +316,6 @@ export function ScreenGroupsView({
                     className="px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768]"
                   >
                     {t.groups.inspectGroupDevices}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGroupSsid(grp.defaultSsid);
-                      setWifiModalGroup(wifiModalGroup === grp.id ? null : grp.id);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#E7C675] bg-[#D4A853]/15 border border-[#D4A853]/35 rounded-lg hover:bg-[#D4A853]/25"
-                  >
-                    <Wifi className="w-3 h-3" />
-                    {t.groups.applyGroupWifi}
                   </button>
                   <button
                     type="button"
@@ -296,6 +337,65 @@ export function ScreenGroupsView({
                       </>
                     )}
                   </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setEditName(grp.name);
+                      setEditFloorZone(grp.floorZone);
+                      setEditDescription(grp.description || '');
+                      setEditingGroupId(editingGroupId === grp.id ? null : grp.id);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#132B52] border border-[#254578] rounded-lg hover:bg-[#193768] cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3 text-[#E7C675]" />
+                    Edit
+                  </button>
+                  {groups.length > 1 && (
+                    confirmDeleteGroupId === grp.id ? (
+                      <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-red-500/20 border border-red-400/50">
+                        <span className="text-[11px] text-red-100">
+                          {members.length > 0 ? `Hapus? (${members.length} TV dipindah)` : 'Hapus?'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setGroupError(null);
+                            try {
+                              await onDeleteGroup(grp.id);
+                              setConfirmDeleteGroupId(null);
+                            } catch (err) {
+                              setGroupError(err instanceof Error ? err.message : 'Gagal menghapus group');
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="px-2 py-0.5 text-[11px] font-bold bg-red-600 hover:bg-red-500 text-white rounded cursor-pointer"
+                        >
+                          Ya
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteGroupId(null)}
+                          className="px-2 py-0.5 text-[11px] bg-[#132B52] text-slate-200 rounded cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmDeleteGroupId(grp.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-200 bg-red-500/15 border border-red-400/35 rounded-lg hover:bg-red-500/25 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Hapus
+                      </button>
+                    )
+                  )}
                 </div>
               </div>
             </div>

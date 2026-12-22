@@ -1093,6 +1093,56 @@ export class FleetStore {
     return demos.length;
   }
 
+  deleteDevice(deviceId: string, actor = 'admin@hotel.local'): TVDevice | null {
+    const idx = this.devices.findIndex((d) => d.id === deviceId);
+    if (idx === -1) return null;
+    const [removed] = this.devices.splice(idx, 1);
+    this.alerts = this.alerts.filter((a) => a.deviceId !== removed.id);
+    this.commandQueue.delete(removed.id);
+    this.appendLog(
+      'system',
+      'info',
+      removed.id,
+      removed.name,
+      actor,
+      'TV Deleted',
+      `Removed TV "${removed.name}" (${removed.id}) from fleet registry`
+    );
+    this.saveToDisk();
+    this.emit('snapshot', this.getSnapshot());
+    return removed;
+  }
+
+  deleteDevices(deviceIds: string[], actor = 'admin@hotel.local'): number {
+    const idSet = new Set(deviceIds.map((id) => String(id || '').trim()).filter(Boolean));
+    if (idSet.size === 0) return 0;
+    const before = this.devices.length;
+    const removedNames: string[] = [];
+    this.devices = this.devices.filter((d) => {
+      if (idSet.has(d.id)) {
+        removedNames.push(d.id);
+        this.commandQueue.delete(d.id);
+        return false;
+      }
+      return true;
+    });
+    const removedCount = before - this.devices.length;
+    if (removedCount === 0) return 0;
+    this.alerts = this.alerts.filter((a) => !idSet.has(a.deviceId));
+    this.appendLog(
+      'system',
+      'info',
+      removedCount === 1 ? removedNames[0] : null,
+      `${removedCount} unit(s)`,
+      actor,
+      'TVs Deleted',
+      `Removed ${removedCount} TV unit(s) from fleet: ${removedNames.slice(0, 8).join(', ')}${removedNames.length > 8 ? '…' : ''}`
+    );
+    this.saveToDisk();
+    this.emit('snapshot', this.getSnapshot());
+    return removedCount;
+  }
+
   tickTelemetry(): void {
     this.tickCounter++;
     const now = Date.now();
@@ -1271,14 +1321,35 @@ export class FleetStore {
     actor = 'admin@hotel.local',
     passphrase = 'brilliant'
   ): TVDevice[] {
+    const cleanTargetSsid = String(ssid || '').trim();
     const updated: TVDevice[] = [];
+    const blocked: string[] = [];
     for (const id of deviceIds) {
       const dev = this.devices.find((d) => d.id === id);
       if (!dev) continue;
       const prevSsid = dev.network.ssid;
+      const hasKnownPrev =
+        prevSsid && prevSsid !== 'None' && prevSsid !== 'Pending Pairing';
+      const isChangingSsid =
+        hasKnownPrev &&
+        cleanTargetSsid.toLowerCase() !== prevSsid.trim().toLowerCase();
+
+      if (dev.lockPolicy.blockWifiChange && isChangingSsid) {
+        blocked.push(dev.id);
+        this.appendLog(
+          'security',
+          'warning',
+          dev.id,
+          dev.name,
+          actor,
+          'Wi-Fi Switch Blocked (Locked)',
+          `Blocked Wi-Fi change ${prevSsid} -> ${cleanTargetSsid} because "Kunci Perubahan Wi-Fi & Jaringan" is active.`
+        );
+        continue;
+      }
 
       if (dev.connectionMode === 'real') {
-        this.queueCommandForRealDevice(dev.id, 'switch_wifi', { ssid, security, band, passphrase });
+        this.queueCommandForRealDevice(dev.id, 'switch_wifi', { ssid: cleanTargetSsid, security, band, passphrase });
       }
 
       dev.network.connected = true;
@@ -1311,6 +1382,13 @@ export class FleetStore {
       );
       updated.push(dev);
     }
+    if (blocked.length > 0 && deviceIds.length === 1 && updated.length === 0) {
+      this.saveToDisk();
+      this.emit('snapshot', this.getSnapshot());
+      throw new Error(
+        'Perubahan Wi-Fi ditolak karena "Kunci Perubahan Wi-Fi & Jaringan" sedang aktif pada TV ini.'
+      );
+    }
     this.saveToDisk();
     this.emit('snapshot', this.getSnapshot());
     return updated;
@@ -1331,7 +1409,10 @@ export class FleetStore {
         updatedAt: new Date().toISOString(),
       };
       if (dev.connectionMode === 'real') {
-        this.queueCommandForRealDevice(dev.id, 'lock_policy', { ...dev.lockPolicy });
+        this.queueCommandForRealDevice(dev.id, 'lock_policy', {
+          ...dev.lockPolicy,
+          lockedSsid: dev.network.ssid,
+        });
       }
       this.appendLog(
         'security',
@@ -1702,9 +1783,21 @@ export class FleetStore {
   }
 
   createGroup(input: Omit<ScreenGroup, 'id' | 'createdAt'>, actor = 'admin@hotel.local'): ScreenGroup {
+    const cleanName = String(input.name || '').trim().slice(0, 80);
+    if (!cleanName) {
+      throw new Error('Nama daerah / group wajib diisi.');
+    }
     const grp: ScreenGroup = {
       ...input,
-      id: `grp-${Date.now()}`,
+      name: cleanName,
+      floorZone: String(input.floorZone || '').trim().slice(0, 80) || cleanName,
+      description: String(input.description || '').trim().slice(0, 240),
+      defaultSsid: String(input.defaultSsid || 'Smart').trim().slice(0, 64) || 'Smart',
+      defaultDashboardTitle:
+        String(input.defaultDashboardTitle || 'Guest Room Info & Kiosk TV').trim().slice(0, 120) ||
+        'Guest Room Info & Kiosk TV',
+      enforceSettingsLock: Boolean(input.enforceSettingsLock),
+      id: `grp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       createdAt: new Date().toISOString(),
     };
     this.groups.push(grp);
@@ -1712,6 +1805,76 @@ export class FleetStore {
     this.saveToDisk();
     this.emit('snapshot', this.getSnapshot());
     return grp;
+  }
+
+  updateGroup(
+    groupId: string,
+    payload: Partial<Omit<ScreenGroup, 'id' | 'createdAt'>>,
+    actor = 'admin@hotel.local'
+  ): ScreenGroup | null {
+    const grp = this.groups.find((g) => g.id === groupId);
+    if (!grp) return null;
+    if (payload.name !== undefined) {
+      const cleanName = String(payload.name).trim().slice(0, 80);
+      if (!cleanName) throw new Error('Nama daerah / group tidak boleh kosong.');
+      grp.name = cleanName;
+    }
+    if (payload.floorZone !== undefined) {
+      grp.floorZone = String(payload.floorZone).trim().slice(0, 80) || grp.name;
+    }
+    if (payload.description !== undefined) {
+      grp.description = String(payload.description).trim().slice(0, 240);
+    }
+    if (payload.defaultSsid !== undefined) {
+      grp.defaultSsid = String(payload.defaultSsid).trim().slice(0, 64) || 'Smart';
+    }
+    if (payload.defaultDashboardTitle !== undefined) {
+      grp.defaultDashboardTitle =
+        String(payload.defaultDashboardTitle).trim().slice(0, 120) || grp.defaultDashboardTitle;
+    }
+    if (typeof payload.enforceSettingsLock === 'boolean') {
+      grp.enforceSettingsLock = payload.enforceSettingsLock;
+    }
+    this.appendLog('schedule', 'info', null, grp.name, actor, 'Screen Group Updated', `Updated group "${grp.name}" (${grp.floorZone})`);
+    this.saveToDisk();
+    this.emit('snapshot', this.getSnapshot());
+    return grp;
+  }
+
+  deleteGroup(
+    groupId: string,
+    actor = 'admin@hotel.local'
+  ): { deleted: boolean; reassignedCount: number; fallbackGroupId: string } {
+    if (this.groups.length <= 1) {
+      throw new Error('Minimal harus tersisa 1 group / daerah.');
+    }
+    const idx = this.groups.findIndex((g) => g.id === groupId);
+    if (idx === -1) {
+      return { deleted: false, reassignedCount: 0, fallbackGroupId: '' };
+    }
+    const [removed] = this.groups.splice(idx, 1);
+    const fallback = this.groups[0];
+    let reassignedCount = 0;
+    for (const dev of this.devices) {
+      if (dev.groupId === removed.id) {
+        dev.groupId = fallback.id;
+        reassignedCount += 1;
+      }
+    }
+    this.appendLog(
+      'schedule',
+      'info',
+      null,
+      removed.name,
+      actor,
+      'Screen Group Deleted',
+      reassignedCount > 0
+        ? `Deleted group "${removed.name}" and reassigned ${reassignedCount} TV(s) to "${fallback.name}"`
+        : `Deleted empty group "${removed.name}"`
+    );
+    this.saveToDisk();
+    this.emit('snapshot', this.getSnapshot());
+    return { deleted: true, reassignedCount, fallbackGroupId: fallback.id };
   }
 
   applyGroupPolicy(

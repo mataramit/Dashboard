@@ -6645,6 +6645,36 @@ async function startServer() {
     }
   });
 
+  app.delete('/api/devices/:id', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser?: ResolvedSessionUser }
+    ).authUser;
+    const actor = authUser?.name || authUser?.email || 'admin@hotel.local';
+    const removed = fleetStore.deleteDevice(String(req.params.id || '').trim(), actor);
+    if (!removed) {
+      res.status(404).json({ error: 'TV tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, deletedId: removed.id });
+  });
+
+  app.post('/api/fleet/bulk-delete', requireMenuPermission('dashboard-tv'), (req, res) => {
+    const { deviceIds } = req.body ?? {};
+    if (!Array.isArray(deviceIds) || deviceIds.length === 0) {
+      res.status(400).json({ error: 'deviceIds array is required' });
+      return;
+    }
+    const authUser = (
+      req as express.Request & { authUser?: ResolvedSessionUser }
+    ).authUser;
+    const actor = authUser?.name || authUser?.email || 'admin@hotel.local';
+    const deletedCount = fleetStore.deleteDevices(
+      deviceIds.map((id) => String(id || '').trim()).filter(Boolean),
+      actor
+    );
+    res.json({ ok: true, deletedCount });
+  });
+
   app.post('/api/devices/:id/wifi', requireMenuPermission('dashboard-tv'), (req, res) => {
     const { id } = req.params;
     const { ssid = 'Smart', security = 'WPA2-PSK', band = '2.4 GHz', passphrase = 'brilliant' } = req.body ?? {};
@@ -6652,12 +6682,16 @@ async function startServer() {
       res.status(400).json({ error: 'ssid is required' });
       return;
     }
-    const updated = fleetStore.switchWifi([id], ssid.trim(), security, band, 'admin@hotel.local', typeof passphrase === 'string' ? passphrase : 'brilliant');
-    if (updated.length === 0) {
-      res.status(404).json({ error: 'Device not found' });
-      return;
+    try {
+      const updated = fleetStore.switchWifi([id], ssid.trim(), security, band, 'admin@hotel.local', typeof passphrase === 'string' ? passphrase : 'brilliant');
+      if (updated.length === 0) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
+      res.json({ ok: true, device: updated[0] });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : 'Perubahan Wi-Fi dikunci.' });
     }
-    res.json({ ok: true, device: updated[0] });
   });
 
   app.post('/api/fleet/bulk-wifi', requireMenuPermission('dashboard-tv'), (req, res) => {
@@ -6796,19 +6830,52 @@ async function startServer() {
 
   app.post('/api/groups', requireMenuPermission('dashboard-tv'), (req, res) => {
     const { name, floorZone, description, defaultSsid, defaultDashboardTitle, enforceSettingsLock } = req.body ?? {};
-    if (!name) {
+    if (!name || typeof name !== 'string' || !name.trim()) {
       res.status(400).json({ error: 'Group name is required' });
       return;
     }
-    const grp = fleetStore.createGroup({
-      name,
-      floorZone: floorZone || 'Building Main',
-      description: description || '',
-      defaultSsid: defaultSsid || 'Smart',
-      defaultDashboardTitle: defaultDashboardTitle || 'Daily KPI Board',
-      enforceSettingsLock: Boolean(enforceSettingsLock),
-    });
-    res.json({ ok: true, group: grp });
+    try {
+      const grp = fleetStore.createGroup({
+        name: name.trim(),
+        floorZone: typeof floorZone === 'string' && floorZone.trim() ? floorZone.trim() : 'Building Main',
+        description: typeof description === 'string' ? description : '',
+        defaultSsid: typeof defaultSsid === 'string' && defaultSsid.trim() ? defaultSsid.trim() : 'Smart',
+        defaultDashboardTitle:
+          typeof defaultDashboardTitle === 'string' && defaultDashboardTitle.trim()
+            ? defaultDashboardTitle.trim()
+            : 'Daily KPI Board',
+        enforceSettingsLock: Boolean(enforceSettingsLock),
+      });
+      res.json({ ok: true, group: grp });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create group' });
+    }
+  });
+
+  app.patch('/api/groups/:id', requireMenuPermission('dashboard-tv'), (req, res) => {
+    try {
+      const grp = fleetStore.updateGroup(String(req.params.id || '').trim(), req.body ?? {});
+      if (!grp) {
+        res.status(404).json({ error: 'Group tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true, group: grp });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui group' });
+    }
+  });
+
+  app.delete('/api/groups/:id', requireMenuPermission('dashboard-tv'), (req, res) => {
+    try {
+      const result = fleetStore.deleteGroup(String(req.params.id || '').trim());
+      if (!result.deleted) {
+        res.status(404).json({ error: 'Group tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghapus group' });
+    }
   });
 
   app.post('/api/groups/:id/policy', requireMenuPermission('dashboard-tv'), (req, res) => {

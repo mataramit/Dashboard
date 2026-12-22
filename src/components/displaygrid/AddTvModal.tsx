@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, ExternalLink, Tv, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, Plus, Tv, X } from 'lucide-react';
 import type { ScreenGroup, TVDevice } from '../../types/fleet';
 
 interface AddTvModalProps {
@@ -16,9 +16,10 @@ interface AddTvModalProps {
     model: string;
     adbTarget?: string;
   }) => Promise<TVDevice>;
+  onCreateGroup: (payload: Omit<ScreenGroup, 'id' | 'createdAt'>) => Promise<ScreenGroup>;
 }
 
-export function AddTvModal({ open, groups, onClose, onEnrollTv }: AddTvModalProps) {
+export function AddTvModal({ open, groups, onClose, onEnrollTv, onCreateGroup }: AddTvModalProps) {
   const [customId, setCustomId] = useState('');
   const [name, setName] = useState('');
   const [location, setLocation] = useState('');
@@ -30,6 +31,35 @@ export function AddTvModal({ open, groups, onClose, onEnrollTv }: AddTvModalProp
   const [error, setError] = useState<string | null>(null);
   const [enrolledDevice, setEnrolledDevice] = useState<TVDevice | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [showNewGroup, setShowNewGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupZone, setNewGroupZone] = useState('');
+  const [creatingGroup, setCreatingGroup] = useState(false);
+
+  const handleQuickAddGroup = async () => {
+    const clean = newGroupName.trim();
+    if (!clean) return;
+    setCreatingGroup(true);
+    setError(null);
+    try {
+      const created = await onCreateGroup({
+        name: clean,
+        floorZone: newGroupZone.trim() || clean,
+        description: '',
+        defaultSsid: 'Smart',
+        defaultDashboardTitle: 'Guest Room Info & Kiosk TV',
+        enforceSettingsLock: true,
+      });
+      setGroupId(created.id);
+      setNewGroupName('');
+      setNewGroupZone('');
+      setShowNewGroup(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal membuat daerah/group baru');
+    } finally {
+      setCreatingGroup(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -128,9 +158,19 @@ export function AddTvModal({ open, groups, onClose, onEnrollTv }: AddTvModalProp
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Grup Layar
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Grup Layar / Daerah
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewGroup((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E7C675] hover:text-white cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Tambah Baru
+                  </button>
+                </div>
                 <select
                   value={groupId}
                   onChange={(e) => setGroupId(e.target.value)}
@@ -142,6 +182,34 @@ export function AddTvModal({ open, groups, onClose, onEnrollTv }: AddTvModalProp
                     </option>
                   ))}
                 </select>
+                {showNewGroup && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-[#0B1B36] border border-[#254578] space-y-2">
+                    <input
+                      type="text"
+                      value={newGroupName}
+                      onChange={(e) => setNewGroupName(e.target.value)}
+                      placeholder="Nama daerah / group (mis. Ballroom)"
+                      className="w-full px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 bg-[#132B52] border border-[#254578] rounded-lg"
+                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newGroupZone}
+                        onChange={(e) => setNewGroupZone(e.target.value)}
+                        placeholder="Lantai / Zona (opsional)"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 bg-[#132B52] border border-[#254578] rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        disabled={creatingGroup || !newGroupName.trim()}
+                        onClick={() => void handleQuickAddGroup()}
+                        className="px-3 py-1.5 text-xs font-bold text-[#081428] bg-[#D4A853] hover:bg-[#E2BA6A] rounded-lg disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        {creatingGroup ? '...' : 'Simpan'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">

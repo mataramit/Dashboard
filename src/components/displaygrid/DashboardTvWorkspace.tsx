@@ -354,9 +354,6 @@ export function DashboardTvWorkspace({
               blockUsbDebug: locked,
             });
           }}
-          onBulkWifi={async (ids, ssid, band, passphrase) => {
-            await fleetApi.bulkSwitchWifi(ids, { ssid, security: 'WPA2-PSK', band, passphrase });
-          }}
           onBulkUninstall={async (ids, pkg) => {
             await fleetApi.bulkUninstallApp(ids, pkg);
           }}
@@ -372,6 +369,20 @@ export function DashboardTvWorkspace({
           onBulkAssignGroup={async (ids, grpId) => {
             await fleetApi.assignGroup(ids, grpId);
           }}
+          onDeleteDevice={async (deviceId) => {
+            await fleetApi.deleteDevice(deviceId);
+            if (selectedDeviceId === deviceId) setSelectedDeviceId(null);
+          }}
+          onBulkDelete={async (ids) => {
+            await fleetApi.bulkDeleteDevices(ids);
+            if (selectedDeviceId && ids.includes(selectedDeviceId)) {
+              setSelectedDeviceId(null);
+            }
+          }}
+          onCreateGroup={async (payload) => {
+            const res = await fleetApi.createGroup(payload);
+            return res.group;
+          }}
         />
       )}
 
@@ -382,6 +393,12 @@ export function DashboardTvWorkspace({
           t={t}
           onCreateGroup={async (payload) => {
             await fleetApi.createGroup(payload);
+          }}
+          onUpdateGroup={async (groupId, payload) => {
+            await fleetApi.updateGroup(groupId, payload);
+          }}
+          onDeleteGroup={async (groupId) => {
+            await fleetApi.deleteGroup(groupId);
           }}
           onApplyGroupPolicy={async (groupId, payload) => {
             await fleetApi.applyGroupPolicy(groupId, payload);
@@ -426,6 +443,10 @@ export function DashboardTvWorkspace({
           const res = await fleetApi.enrollRealTv(payload);
           return res.device;
         }}
+        onCreateGroup={async (payload) => {
+          const res = await fleetApi.createGroup(payload);
+          return res.group;
+        }}
       />
 
       <DeviceInspectorDrawer
@@ -438,9 +459,6 @@ export function DashboardTvWorkspace({
           if (res.device.id !== deviceId) {
             setSelectedDeviceId(res.device.id);
           }
-        }}
-        onSwitchWifi={async (deviceId, payload) => {
-          await fleetApi.switchWifi(deviceId, payload);
         }}
         onUpdateLockPolicy={async (deviceId, policy) => {
           await fleetApi.updateLockPolicy(deviceId, policy);
@@ -459,6 +477,14 @@ export function DashboardTvWorkspace({
         }}
         onAssignGroup={async (deviceId, groupId) => {
           await fleetApi.assignGroup([deviceId], groupId);
+        }}
+        onDeleteDevice={async (deviceId) => {
+          await fleetApi.deleteDevice(deviceId);
+          setSelectedDeviceId(null);
+        }}
+        onCreateGroup={async (payload) => {
+          const res = await fleetApi.createGroup(payload);
+          return res.group;
         }}
       />
     </div>

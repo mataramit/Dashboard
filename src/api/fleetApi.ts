@@ -121,6 +121,18 @@ export const fleetApi = {
       }
     ),
 
+  deleteDevice: (deviceId: string) =>
+    requestJson<{ ok: boolean; deletedId: string }>(
+      `/api/devices/${encodeURIComponent(deviceId)}`,
+      { method: 'DELETE' }
+    ),
+
+  bulkDeleteDevices: (deviceIds: string[]) =>
+    requestJson<{ ok: boolean; deletedCount: number }>('/api/fleet/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ deviceIds }),
+    }),
+
   switchWifi: (
     deviceId: string,
     payload: {
@@ -244,6 +256,24 @@ export const fleetApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  updateGroup: (
+    groupId: string,
+    payload: Partial<Omit<ScreenGroup, 'id' | 'createdAt'>>
+  ) =>
+    requestJson<{ ok: boolean; group: ScreenGroup }>(
+      `/api/groups/${encodeURIComponent(groupId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteGroup: (groupId: string) =>
+    requestJson<{ ok: boolean; reassignedCount: number; fallbackGroupId: string }>(
+      `/api/groups/${encodeURIComponent(groupId)}`,
+      { method: 'DELETE' }
+    ),
 
   applyGroupPolicy: (
     groupId: string,

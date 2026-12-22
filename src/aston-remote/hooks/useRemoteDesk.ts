@@ -140,6 +140,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
   const [isHosting, setIsHosting] = useState<boolean>(false);
   const [hostHasAudio, setHostHasAudio] = useState<boolean>(false);
   const [remoteHasAudio, setRemoteHasAudio] = useState<boolean>(false);
+  const [remoteHostSharing, setRemoteHostSharing] = useState<boolean | null>(null);
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [remotePeerName, setRemotePeerName] = useState<string>('');
@@ -198,6 +199,11 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
   const ecdhRef = useRef<EcdhIdentity | null>(null);
   const aesKeyRef = useRef<CryptoKey | null>(null);
   const iceCandidatesQueueRef = useRef<RTCIceCandidateInit[]>([]);
+  const pendingSignalsRef = useRef<
+    Array<{ sessionId: string; signalType: string; data: unknown }>
+  >([]);
+  const signalChainRef = useRef<Promise<void>>(Promise.resolve());
+  const needsRenegotiationRef = useRef<boolean>(false);
   const incomingFilesRef = useRef<Map<string, IncomingFileBuffer>>(new Map());
   const localStreamRef = useRef<MediaStream | null>(null);
   const activeSessionRef = useRef<string | null>(null);
@@ -477,6 +483,8 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     aesKeyRef.current = null;
     ecdhRef.current = null;
     iceCandidatesQueueRef.current = [];
+    pendingSignalsRef.current = [];
+    needsRenegotiationRef.current = false;
     prevStatsRef.current = null;
     incomingFilesRef.current.clear();
 
@@ -488,6 +496,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     setSessionStartedAt(null);
     setIsInputLocked(false);
     setRemoteHasAudio(false);
+    setRemoteHostSharing(null);
     setRemoteHostAgentReady(false);
     setRemotePointer((p) => ({ ...p, visible: false }));
     setTelemetry({
@@ -634,6 +643,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
             locked?: boolean;
             mode?: BandwidthMode;
             hasAudio?: boolean;
+            sharing?: boolean;
             connected?: boolean;
           }>(key, envelope.ivB64, envelope.cipherB64);
 
@@ -652,6 +662,8 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
             }
           } else if (cmd.action === 'host-audio-state' && typeof cmd.hasAudio === 'boolean') {
             setRemoteHasAudio(cmd.hasAudio);
+          } else if (cmd.action === 'host-screen-state' && typeof cmd.sharing === 'boolean') {
+            setRemoteHostSharing(cmd.sharing);
           } else if (cmd.action === 'host-agent-state' && typeof cmd.connected === 'boolean') {
             setRemoteHostAgentReady(cmd.connected);
           }
@@ -863,6 +875,10 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
             hasAudio: Boolean(localStreamRef.current?.getAudioTracks().length),
           });
           void sendEncryptedEnvelope('control', {
+            action: 'host-screen-state',
+            sharing: Boolean(localStreamRef.current?.getVideoTracks().length),
+          });
+          void sendEncryptedEnvelope('control', {
             action: 'host-agent-state',
             connected: localAgentConnectedRef.current,
             platform: localAgentPlatformRef.current ?? 'desktop',
@@ -888,6 +904,140 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     [handleEncryptedEnvelope, sendEncryptedEnvelope]
   );
 
+  const renegotiateHostOffer = useCallback(
+    async (pc: RTCPeerConnection, sessionId: string) => {
+      if (pc.signalingState !== 'stable') {
+        needsRenegotiationRef.current = true;
+        return;
+      }
+      needsRenegotiationRef.current = false;
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendWs({
+        type: 'rtc-signal',
+        sessionId,
+        signalType: 'offer',
+        data: offer,
+      });
+    },
+    [sendWs]
+  );
+
+  const attachLocalStreamToPeer = useCallback(
+    async (stream: MediaStream) => {
+      const pc = pcRef.current;
+      const sessionId = activeSessionRef.current;
+      if (!pc || !sessionId || roleRef.current !== 'host') return;
+
+      const senders = pc.getSenders();
+      let changed = false;
+
+      for (const track of stream.getTracks()) {
+        const sameTrackSender = senders.find((s) => s.track?.id === track.id);
+        if (sameTrackSender) continue;
+
+        const reusableSender = senders.find(
+          (s) => s.track === null && s.dtmf === null && track.kind === 'video'
+        );
+        const sameKindSender = senders.find((s) => s.track?.kind === track.kind);
+
+        if (sameKindSender) {
+          await sameKindSender.replaceTrack(track);
+        } else if (reusableSender) {
+          await reusableSender.replaceTrack(track);
+        } else {
+          pc.addTrack(track, stream);
+          changed = true;
+        }
+      }
+
+      await applyBandwidthPresetToHost(bandwidthModeRef.current);
+
+      void sendEncryptedEnvelope('control', {
+        action: 'host-audio-state',
+        hasAudio: stream.getAudioTracks().length > 0,
+      });
+      void sendEncryptedEnvelope('control', {
+        action: 'host-screen-state',
+        sharing: stream.getVideoTracks().length > 0,
+      });
+
+      if (changed || !pc.remoteDescription) {
+        await renegotiateHostOffer(pc, sessionId);
+      }
+    },
+    [applyBandwidthPresetToHost, renegotiateHostOffer, sendEncryptedEnvelope]
+  );
+
+  const processRtcSignal = useCallback(
+    (sessionId: string, signalType: string, data: unknown) => {
+      const pc = pcRef.current;
+      if (!pc || activeSessionRef.current !== sessionId) {
+        if (activeSessionRef.current === sessionId) {
+          pendingSignalsRef.current.push({ sessionId, signalType, data });
+        }
+        return;
+      }
+
+      signalChainRef.current = signalChainRef.current
+        .then(async () => {
+          const activePc = pcRef.current;
+          if (!activePc || activeSessionRef.current !== sessionId) return;
+
+          if (signalType === 'offer') {
+            await activePc.setRemoteDescription(
+              new RTCSessionDescription(data as RTCSessionDescriptionInit)
+            );
+            for (const cand of iceCandidatesQueueRef.current) {
+              try {
+                await activePc.addIceCandidate(new RTCIceCandidate(cand));
+              } catch {
+                // ignore stale candidate
+              }
+            }
+            iceCandidatesQueueRef.current = [];
+            const answer = await activePc.createAnswer();
+            await activePc.setLocalDescription(answer);
+            sendWs({
+              type: 'rtc-signal',
+              sessionId,
+              signalType: 'answer',
+              data: answer,
+            });
+          } else if (signalType === 'answer') {
+            if (activePc.signalingState === 'have-local-offer') {
+              await activePc.setRemoteDescription(
+                new RTCSessionDescription(data as RTCSessionDescriptionInit)
+              );
+              for (const cand of iceCandidatesQueueRef.current) {
+                try {
+                  await activePc.addIceCandidate(new RTCIceCandidate(cand));
+                } catch {
+                  // ignore stale candidate
+                }
+              }
+              iceCandidatesQueueRef.current = [];
+            }
+          } else if (signalType === 'ice-candidate' && data) {
+            const candidateInit = data as RTCIceCandidateInit;
+            if (activePc.remoteDescription) {
+              try {
+                await activePc.addIceCandidate(new RTCIceCandidate(candidateInit));
+              } catch {
+                // ignore stale candidate
+              }
+            } else {
+              iceCandidatesQueueRef.current.push(candidateInit);
+            }
+          }
+        })
+        .catch(() => {
+          // keep signal chain healthy on transient negotiation errors
+        });
+    },
+    [sendWs]
+  );
+
   const createPeerConnection = useCallback(
     async (sessionId: string, isHostSide: boolean) => {
       let iceServers: RTCIceServer[] = [
@@ -895,7 +1045,10 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
         { urls: 'stun:stun1.l.google.com:19302' },
       ];
       try {
-        const res = await fetch('/api/ice-config');
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 3000);
+        const res = await fetch('/api/ice-config', { signal: controller.signal });
+        clearTimeout(timeoutId);
         if (res.ok) {
           const data = (await res.json()) as { iceServers?: RTCIceServer[] };
           if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
@@ -905,6 +1058,8 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
       } catch {
         // fallback to default STUN
       }
+
+      if (activeSessionRef.current !== sessionId) return null;
 
       const pc = new RTCPeerConnection({ iceServers });
       pcRef.current = pc;
@@ -917,6 +1072,17 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
             signalType: 'ice-candidate',
             data: event.candidate.toJSON(),
           });
+        }
+      };
+
+      pc.onsignalingstatechange = () => {
+        if (
+          isHostSide &&
+          needsRenegotiationRef.current &&
+          pc.signalingState === 'stable' &&
+          activeSessionRef.current === sessionId
+        ) {
+          void renegotiateHostOffer(pc, sessionId);
         }
       };
 
@@ -934,15 +1100,38 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
           if (isHostSide) {
             syncHostScreenHintToAgent();
             void sendEncryptedEnvelope('control', {
+              action: 'host-audio-state',
+              hasAudio: Boolean(localStreamRef.current?.getAudioTracks().length),
+            });
+            void sendEncryptedEnvelope('control', {
+              action: 'host-screen-state',
+              sharing: Boolean(localStreamRef.current?.getVideoTracks().length),
+            });
+            void sendEncryptedEnvelope('control', {
               action: 'host-agent-state',
               connected: localAgentConnectedRef.current,
               platform: localAgentPlatformRef.current ?? 'desktop',
             });
           }
-        } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        } else if (pc.connectionState === 'failed') {
+          if (activeSessionRef.current === sessionId) {
+            setErrorNotice(
+              'Koneksi layar WebRTC gagal (firewall/NAT berbeda jaringan). Coba hubungkan di jaringan Wi-Fi/LAN yang sama atau konfigurasi server TURN.'
+            );
+            cleanupPeerConnection(isHostSide && isHostingRef.current);
+          }
+        } else if (pc.connectionState === 'closed') {
           if (activeSessionRef.current === sessionId) {
             cleanupPeerConnection(isHostSide && isHostingRef.current);
           }
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed' && activeSessionRef.current === sessionId) {
+          setErrorNotice(
+            'Jalur jaringan layar (ICE) terhambat firewall/NAT. Pastikan kedua PC berada di jaringan yang saling terhubung atau aktifkan TURN server.'
+          );
         }
       };
 
@@ -958,14 +1147,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
           await applyBandwidthPresetToHost(bandwidthModeRef.current);
         }
 
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendWs({
-          type: 'rtc-signal',
-          sessionId,
-          signalType: 'offer',
-          data: offer,
-        });
+        await renegotiateHostOffer(pc, sessionId);
       } else {
         pc.ondatachannel = (event) => {
           wireDataChannel(event.channel);
@@ -975,8 +1157,32 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
           if (incomingStream) {
             setRemoteStream(incomingStream);
             setRemoteHasAudio(incomingStream.getAudioTracks().length > 0);
+            if (event.track.kind === 'video') {
+              setRemoteHostSharing(true);
+            }
+          } else {
+            setRemoteStream((prev) => {
+              const nextStream = prev ? new MediaStream(prev.getTracks()) : new MediaStream();
+              if (!nextStream.getTracks().some((t) => t.id === event.track.id)) {
+                nextStream.addTrack(event.track);
+              }
+              setRemoteHasAudio(nextStream.getAudioTracks().length > 0);
+              return nextStream;
+            });
+            if (event.track.kind === 'video') {
+              setRemoteHostSharing(true);
+            }
           }
         };
+      }
+
+      // Flush any RTC offers/ICE candidates that arrived before pcRef.current was ready
+      const queued = pendingSignalsRef.current.filter((item) => item.sessionId === sessionId);
+      pendingSignalsRef.current = pendingSignalsRef.current.filter(
+        (item) => item.sessionId !== sessionId
+      );
+      for (const item of queued) {
+        processRtcSignal(item.sessionId, item.signalType, item.data);
       }
 
       return pc;
@@ -984,6 +1190,8 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     [
       applyBandwidthPresetToHost,
       cleanupPeerConnection,
+      processRtcSignal,
+      renegotiateHostOffer,
       sendEncryptedEnvelope,
       sendWs,
       syncHostScreenHintToAgent,
@@ -995,12 +1203,19 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     async (prompt: IncomingConnectionPrompt) => {
       setIncomingPrompt(null);
       setErrorNotice(null);
+      activeSessionRef.current = prompt.sessionId;
       setActiveSessionId(prompt.sessionId);
       setRemotePeerDeskId(prompt.viewerDeskId);
       setRemotePeerName(prompt.viewerName);
       setRole('host');
       roleRef.current = 'host';
       setPhase('handshaking');
+
+      if (!localStreamRef.current) {
+        setStatusNotice(
+          'Sesi diterima. Klik "Bagikan Layar Sekarang" agar layar PC ini tampil di perangkat pengendali.'
+        );
+      }
 
       const identity = await generateEcdhIdentity();
       ecdhRef.current = identity;
@@ -1192,6 +1407,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
           const sessionId = String(msg.sessionId ?? '');
           const hostPubJwk = msg.hostPublicKeyJwk as JsonWebKey | null;
           setStatusNotice(null);
+          activeSessionRef.current = sessionId;
           setActiveSessionId(sessionId);
           setRole('viewer');
           roleRef.current = 'viewer';
@@ -1222,41 +1438,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
           const sessionId = String(msg.sessionId ?? '');
           const signalType = String(msg.signalType ?? '');
           const data = msg.data;
-          const pc = pcRef.current;
-          if (!pc || activeSessionRef.current !== sessionId) return;
-
-          if (signalType === 'offer') {
-            await pc.setRemoteDescription(
-              new RTCSessionDescription(data as RTCSessionDescriptionInit)
-            );
-            for (const cand of iceCandidatesQueueRef.current) {
-              await pc.addIceCandidate(new RTCIceCandidate(cand));
-            }
-            iceCandidatesQueueRef.current = [];
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            sendWs({
-              type: 'rtc-signal',
-              sessionId,
-              signalType: 'answer',
-              data: answer,
-            });
-          } else if (signalType === 'answer') {
-            await pc.setRemoteDescription(
-              new RTCSessionDescription(data as RTCSessionDescriptionInit)
-            );
-            for (const cand of iceCandidatesQueueRef.current) {
-              await pc.addIceCandidate(new RTCIceCandidate(cand));
-            }
-            iceCandidatesQueueRef.current = [];
-          } else if (signalType === 'ice-candidate' && data) {
-            const candidateInit = data as RTCIceCandidateInit;
-            if (pc.remoteDescription) {
-              await pc.addIceCandidate(new RTCIceCandidate(candidateInit));
-            } else {
-              iceCandidatesQueueRef.current.push(candidateInit);
-            }
-          }
+          processRtcSignal(sessionId, signalType, data);
           return;
         }
 
@@ -1373,7 +1555,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
   const startHosting = useCallback(
     async (startOpts?: { silent?: boolean }) => {
       const silent = Boolean(startOpts?.silent);
-      if (isHostingRef.current) return;
+      if (isHostingRef.current && localStreamRef.current) return;
 
       if (!silent) {
         setErrorNotice(null);
@@ -1469,6 +1651,11 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
         roleRef.current = 'host';
         syncHostScreenHintToAgent();
 
+        // If a remote viewer is already connected/handshaking, attach tracks and renegotiate right away
+        if (pcRef.current && activeSessionRef.current && roleRef.current === 'host') {
+          await attachLocalStreamToPeer(stream);
+        }
+
         sendWs({
           type: 'update-host-state',
           isHosting: true,
@@ -1509,7 +1696,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
         }
       }
     },
-    [cleanupPeerConnection, sendWs, syncHostScreenHintToAgent]
+    [attachLocalStreamToPeer, cleanupPeerConnection, sendWs, syncHostScreenHintToAgent]
   );
 
   // Attempt automatic screen sharing when app becomes ready & online
@@ -1934,6 +2121,7 @@ export function useRemoteDesk(options: UseRemoteDeskOptions = {}) {
     isHosting,
     hostHasAudio,
     remoteHasAudio,
+    remoteHostSharing,
     activeSessionId,
     remotePeerName,
     remotePeerDeskId,

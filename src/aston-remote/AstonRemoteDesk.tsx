@@ -412,6 +412,8 @@ export const AstonRemoteDesk: React.FC<AstonRemoteDeskProps> = ({
               phase={desk.phase}
               isHosting={desk.isHosting}
               remoteHostAgentReady={desk.remoteHostAgentReady}
+              remoteHostSharing={desk.remoteHostSharing}
+              supportsScreenShare={desk.supportsScreenShare}
               remotePeerName={desk.remotePeerName}
               remotePeerDeskId={desk.remotePeerDeskId}
               safetyFingerprint={desk.safetyFingerprint}
@@ -438,6 +440,7 @@ export const AstonRemoteDesk: React.FC<AstonRemoteDeskProps> = ({
               onSendShortcut={(keys) => void desk.sendRemoteShortcut(keys)}
               onSendClipboard={(text) => void desk.sendEncryptedClipboard(text)}
               onSendFiles={(files) => void desk.sendEncryptedFiles(files)}
+              onStartHosting={() => void desk.startHosting()}
               onDisconnect={() => {
                 desk.disconnectSession();
                 setActiveTab('connect');

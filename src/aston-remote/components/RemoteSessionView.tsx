@@ -14,6 +14,7 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  MonitorUp,
   MousePointer2,
   PhoneOff,
   Send,
@@ -44,6 +45,8 @@ interface RemoteSessionViewProps {
   phase: ConnectionPhase;
   isHosting: boolean;
   remoteHostAgentReady: boolean;
+  remoteHostSharing: boolean | null;
+  supportsScreenShare: boolean;
   remotePeerName: string;
   remotePeerDeskId: string;
   safetyFingerprint: string;
@@ -70,6 +73,7 @@ interface RemoteSessionViewProps {
   onSendShortcut: (keys: string[]) => void;
   onSendClipboard: (text: string) => void;
   onSendFiles: (files: FileList | File[]) => void;
+  onStartHosting: () => void;
   onDisconnect: () => void;
   onStopHosting: () => void;
 }
@@ -101,6 +105,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   phase,
   isHosting,
   remoteHostAgentReady,
+  remoteHostSharing,
+  supportsScreenShare,
   remotePeerName,
   remotePeerDeskId,
   safetyFingerprint,
@@ -127,6 +133,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   onSendShortcut,
   onSendClipboard,
   onSendFiles,
+  onStartHosting,
   onDisconnect,
   onStopHosting,
 }) => {
@@ -916,8 +923,19 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
             )}
           </div>
         ) : (
-          <div className="w-full h-full flex items-center justify-center px-4 text-center">
-            <p className="text-xs sm:text-sm text-slate-300">Menghubungkan layar…</p>
+          <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-4 text-center">
+            <p className="text-xs sm:text-sm font-medium text-slate-200">
+              {remoteHostSharing === false
+                ? 'PC tujuan sudah terhubung, tetapi belum membagikan layar.'
+                : isConnected
+                  ? 'Tersambung — menunggu frame layar dari PC tujuan…'
+                  : 'Menghubungkan layar…'}
+            </p>
+            <p className="text-[11px] sm:text-xs text-slate-400 max-w-md">
+              {remoteHostSharing === false
+                ? 'Minta pengguna di PC tujuan klik tombol "Bagikan Layar Sekarang" lalu pilih Entire Screen.'
+                : 'Pastikan PC tujuan sudah klik Bagikan Layar. Jika berbeda jaringan/hotspot, koneksi mungkin terhambat firewall.'}
+            </p>
           </div>
         )
       ) : (
@@ -959,7 +977,23 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               )}
             </div>
           ) : (
-            <p className="text-xs text-slate-400">Pratinjau tidak tersedia</p>
+            <div className="flex flex-col items-center justify-center gap-3 px-4 text-center">
+              <p className="text-xs sm:text-sm text-slate-300">
+                {supportsScreenShare
+                  ? 'Layar PC ini belum dibagikan ke sesi.'
+                  : 'Berbagi layar hanya tersedia di browser desktop HTTPS atau localhost.'}
+              </p>
+              {supportsScreenShare && (
+                <button
+                  type="button"
+                  onClick={onStartHosting}
+                  className="inline-flex items-center gap-2 px-4 min-h-[42px] rounded-xl text-xs font-bold bg-[#D4A853] text-[#081428] hover:bg-[#E2BA6A] cursor-pointer"
+                >
+                  <MonitorUp className="w-4 h-4" />
+                  Bagikan Layar Sekarang
+                </button>
+              )}
+            </div>
           )}
 
           {isInputLocked && (
@@ -1629,11 +1663,11 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
           <button
             type="button"
-            onClick={isConnected ? onDisconnect : onStopHosting}
+            onClick={role === 'viewer' || isConnected ? onDisconnect : onStopHosting}
             className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl text-xs font-semibold bg-red-600 text-white hover:bg-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <PhoneOff className="w-3.5 h-3.5" />
-            {isConnected ? 'Putuskan' : 'Stop'}
+            {role === 'viewer' || isConnected ? 'Putuskan' : 'Stop'}
           </button>
         </div>
       </div>

@@ -292,13 +292,26 @@ export function buildUserNotifications(params: {
   if (hkSnapshot) {
     if (canHkLeader) {
       for (const pendingShift of hkSnapshot.recentPendingShifts.slice(0, 6)) {
-        if (pendingShift.status !== 'pending_approval') continue;
+        if (
+          pendingShift.status !== 'pending_approval' &&
+          pendingShift.status !== 'in_progress'
+        ) {
+          continue;
+        }
+        const pendingAreas = Math.max(
+          0,
+          pendingShift.totalAreas - pendingShift.submittedCount
+        );
         items.push({
           id: `hk-pending:${pendingShift.reportDate}:${pendingShift.shift}:${pendingShift.lastSubmittedAt || pendingShift.submittedCount}`,
           category: 'hk_pa',
-          severity: 'urgent',
+          severity:
+            pendingShift.status === 'pending_approval' ? 'urgent' : 'warning',
           title: `Menunggu Approval HK Leader · ${pendingShift.shiftLabel}`,
-          message: `Semua area PA (${pendingShift.submittedCount}/${pendingShift.totalAreas}) tanggal ${pendingShift.reportDate} telah disubmit (${pendingShift.lastSubmittedBy || 'Tim HK'}).`,
+          message:
+            pendingAreas > 0
+              ? `${pendingShift.submittedCount}/${pendingShift.totalAreas} area tanggal ${pendingShift.reportDate} disubmit (${pendingAreas} Pending / Tidak Tuntas) — dapat langsung di-approve.`
+              : `Semua area PA (${pendingShift.submittedCount}/${pendingShift.totalAreas}) tanggal ${pendingShift.reportDate} telah disubmit (${pendingShift.lastSubmittedBy || 'Tim HK'}).`,
           timestamp: pendingShift.lastSubmittedAt || new Date().toISOString(),
           targetTab: 'hk',
           targetSubTab: 'leader',

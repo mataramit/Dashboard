@@ -1297,20 +1297,10 @@ export class HkStore {
     const now = getHkWitaDateAndTime();
     const reportDate = sanitizeDateString(reportDateParam, now.hkDate);
     const summaryBefore = this.computeShiftSummary(reportDate, shift);
-
-    if (summaryBefore.submittedCount === 0) {
-      throw new Error(
-        `Belum ada area yang disubmit untuk ${summaryBefore.shiftLabel} tanggal ${reportDate}.`
-      );
-    }
-    if (
-      summaryBefore.totalAreas > 0 &&
-      summaryBefore.submittedCount < summaryBefore.totalAreas
-    ) {
-      throw new Error(
-        `${summaryBefore.shiftLabel} masih berstatus Progress (${summaryBefore.submittedCount}/${summaryBefore.totalAreas} area). Semua area harus disubmit sebelum Approval.`
-      );
-    }
+    const pendingAreaCount = Math.max(
+      0,
+      summaryBefore.totalAreas - summaryBefore.submittedCount
+    );
 
     const approvalId = `${reportDate}__${shift}`;
     const cleanNote = sanitizeShortText(leaderNote, 400);
@@ -1337,11 +1327,15 @@ export class HkStore {
     this.state.approvals.unshift(approval);
 
     const shiftSummary = this.computeShiftSummary(reportDate, shift);
+    const pendingSuffix =
+      pendingAreaCount > 0
+        ? ` · ${pendingAreaCount} area Pending / Tidak Tuntas`
+        : '';
 
     this.pushHistory({
       category: 'pa_approve',
       action: `Approve ${summaryBefore.shiftLabel}`,
-      summary: `${actor.displayName} menyetujui laporan PA ${summaryBefore.shiftShortLabel} tanggal ${reportDate} (${summaryBefore.submittedCount}/${summaryBefore.totalAreas} area · ${now.hkTimeShort})`,
+      summary: `${actor.displayName} menyetujui laporan PA ${summaryBefore.shiftShortLabel} tanggal ${reportDate} (${summaryBefore.submittedCount}/${summaryBefore.totalAreas} area${pendingSuffix} · ${now.hkTimeShort})`,
       ...(cleanNote ? { reason: cleanNote } : {}),
       actorKey: actor.userKey,
       actorName: actor.displayName,

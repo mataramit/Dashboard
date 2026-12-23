@@ -371,7 +371,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
   const pendingLeaderCount = useMemo(() => {
     if (!snapshot) return 0;
     return snapshot.recentPendingShifts.filter(
-      (s) => s.status === 'pending_approval'
+      (s) => s.status === 'pending_approval' || s.status === 'in_progress'
     ).length;
   }, [snapshot]);
 
@@ -613,8 +613,14 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       });
       setSnapshot(res.state);
       setLeaderNoteInput('');
+      const pendingCount = Math.max(
+        0,
+        res.approval.totalAreaCount - res.approval.submittedAreaCount
+      );
       setNotice(
-        `${res.shiftSummary.shiftLabel} tanggal ${date} telah di-Approve (Done) oleh ${res.approval.approvedByName} pukul ${res.approval.approvedTimeWita}.`
+        pendingCount > 0
+          ? `${res.shiftSummary.shiftLabel} tanggal ${date} telah di-Approve oleh ${res.approval.approvedByName} pukul ${res.approval.approvedTimeWita} (${res.approval.submittedAreaCount}/${res.approval.totalAreaCount} area · ${pendingCount} Pending / Tidak Tuntas).`
+          : `${res.shiftSummary.shiftLabel} tanggal ${date} telah di-Approve (Done) oleh ${res.approval.approvedByName} pukul ${res.approval.approvedTimeWita}.`
       );
     } catch (err) {
       setError(
@@ -1328,6 +1334,16 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                         {currentShiftSummary.approval.approvedByName}
                       </strong>{' '}
                       pada {currentShiftSummary.approval.approvedAtLabelWita}
+                      {currentShiftSummary.approval.submittedAreaCount <
+                        currentShiftSummary.approval.totalAreaCount && (
+                        <span className="ml-1.5 text-amber-200 font-semibold">
+                          · {currentShiftSummary.approval.submittedAreaCount}/
+                          {currentShiftSummary.approval.totalAreaCount} selesai (
+                          {currentShiftSummary.approval.totalAreaCount -
+                            currentShiftSummary.approval.submittedAreaCount}{' '}
+                          Pending / Tidak Tuntas)
+                        </span>
+                      )}
                     </p>
                     {currentShiftSummary.approval.leaderNote && (
                       <p className="text-emerald-100 italic">
@@ -1379,15 +1395,50 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 )}
               </div>
             ) : currentShiftSummary.status === 'in_progress' ? (
-              <div className="rounded-xl border border-sky-400/35 bg-sky-500/10 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-100">
+              <div className="rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-sky-100">
                 <span>
                   Status shift saat ini: <strong>Progress</strong> (
                   <span className="tabular-nums font-bold">
                     {currentShiftSummary.submittedCount}/
                     {currentShiftSummary.totalAreas}
                   </span>{' '}
-                  area). Lanjutkan submit sisa area hingga lengkap untuk masuk antrian approval HK Leader.
+                  area ·{' '}
+                  <span className="text-amber-200 font-semibold tabular-nums">
+                    {Math.max(
+                      0,
+                      currentShiftSummary.totalAreas -
+                        currentShiftSummary.submittedCount
+                    )}{' '}
+                    Pending / Tidak Tuntas
+                  </span>
+                  ). Tidak perlu menunggu lengkap — shift dapat langsung di-approve HK Leader.
                 </span>
+                {canLeader && (
+                  <button
+                    type="button"
+                    onClick={() => setPaMode('approval')}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>Review & Approve Sekarang</span>
+                  </button>
+                )}
+              </div>
+            ) : canLeader ? (
+              <div className="rounded-xl border border-slate-500/35 bg-slate-800/40 p-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-200">
+                <span>
+                  Belum ada area yang disubmit pada shift ini (semua dianggap{' '}
+                  <strong className="text-amber-200">Pending / Tidak Tuntas</strong>
+                  ). HK Leader tetap dapat melakukan approval jika shift telah berakhir.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPaMode('approval')}
+                  className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-[#E7C675] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Buka Approval Shift</span>
+                </button>
               </div>
             ) : null}
           </section>
@@ -2104,6 +2155,16 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                         {currentShiftSummary.approval.approvedByName} (
                         {currentShiftSummary.approval.approvedAtLabelWita})
                       </p>
+                      {currentShiftSummary.approval.submittedAreaCount <
+                        currentShiftSummary.approval.totalAreaCount && (
+                        <p className="text-amber-200 font-semibold tabular-nums">
+                          {currentShiftSummary.approval.submittedAreaCount}/
+                          {currentShiftSummary.approval.totalAreaCount} area selesai ·{' '}
+                          {currentShiftSummary.approval.totalAreaCount -
+                            currentShiftSummary.approval.submittedAreaCount}{' '}
+                          area Pending / Tidak Tuntas
+                        </p>
+                      )}
                       {currentShiftSummary.approval.leaderNote && (
                         <p className="italic">
                           Catatan: &ldquo;
@@ -2137,7 +2198,6 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                     <button
                       type="button"
                       disabled={
-                        currentShiftSummary.status !== 'pending_approval' ||
                         approvingKey === `${effectiveDate}__${activeShift}`
                       }
                       onClick={() =>
@@ -2153,7 +2213,11 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                       <span>
                         {currentShiftSummary.status === 'pending_approval'
                           ? 'Approve Laporan Shift (Done)'
-                          : `Menunggu Lengkap (${currentShiftSummary.submittedCount}/${currentShiftSummary.totalAreas})`}
+                          : `Approve Shift (${currentShiftSummary.submittedCount}/${currentShiftSummary.totalAreas} · ${Math.max(
+                              0,
+                              currentShiftSummary.totalAreas -
+                                currentShiftSummary.submittedCount
+                            )} Pending)`}
                       </span>
                     </button>
                   </div>
@@ -2190,7 +2254,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                 </span>
                               ) : (
                                 <span className="text-[11px] text-amber-300 font-semibold">
-                                  · Belum disubmit
+                                  · Pending / Tidak Tuntas
                                 </span>
                               )}
                               {noCount > 0 && (

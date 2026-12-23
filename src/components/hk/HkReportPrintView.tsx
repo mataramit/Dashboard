@@ -1068,11 +1068,16 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                 : 'Belum ada submit';
             const leaderText = sum.approval
               ? `Approved by ${sum.approval.approvedByName} (${sum.approval.approvedTimeWita})${
+                  sum.approval.submittedAreaCount < sum.approval.totalAreaCount
+                    ? `\n${sum.approval.totalAreaCount - sum.approval.submittedAreaCount} area Pending / Tidak Tuntas`
+                    : ''
+                }${
                   sum.approval.leaderNote
                     ? `\nCatatan: ${sum.approval.leaderNote}`
                     : ''
                 }`
-              : sum.status === 'pending_approval'
+              : sum.status === 'pending_approval' ||
+                  sum.status === 'in_progress'
                 ? 'Menunggu Approval Leader'
                 : '-';
             return [
@@ -1845,6 +1850,14 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                               <span className="text-[11px] text-emerald-700 tabular-nums">
                                 {sum.approval.approvedAtLabelWita}
                               </span>
+                              {sum.approval.submittedAreaCount <
+                                sum.approval.totalAreaCount && (
+                                <span className="text-[11px] text-amber-800 font-semibold tabular-nums">
+                                  {sum.approval.totalAreaCount -
+                                    sum.approval.submittedAreaCount}{' '}
+                                  area Pending / Tidak Tuntas
+                                </span>
+                              )}
                               {sum.approval.leaderNote && (
                                 <span className="text-[11px] text-emerald-900 italic">
                                   &ldquo;{sum.approval.leaderNote}&rdquo;
@@ -1857,7 +1870,9 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                               <span>
                                 {sum.status === 'pending_approval'
                                   ? 'Menunggu Approval HK Leader'
-                                  : 'Menunggu penyelesaian semua area'}
+                                  : sum.submittedCount > 0
+                                    ? `Menunggu Approval (${Math.max(0, sum.totalAreas - sum.submittedCount)} Pending / Tidak Tuntas)`
+                                    : 'Belum dikerjakan (Pending / Tidak Tuntas)'}
                               </span>
                             </div>
                           )}
@@ -2103,12 +2118,18 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                             <span className="text-emerald-800 font-semibold">
                               Approved oleh {sum.approval.approvedByName} (
                               {sum.approval.approvedTimeWita})
+                              {sum.approval.submittedAreaCount <
+                              sum.approval.totalAreaCount
+                                ? ` · ${sum.approval.totalAreaCount - sum.approval.submittedAreaCount} Pending`
+                                : ''}
                             </span>
                           ) : (
                             <span className="text-slate-500">
                               {sum.status === 'pending_approval'
                                 ? 'Pending Approval Leader'
-                                : 'Belum selesai'}
+                                : sum.submittedCount > 0
+                                  ? `Menunggu Approval (${Math.max(0, sum.totalAreas - sum.submittedCount)} Pending / Tidak Tuntas)`
+                                  : 'Pending / Tidak Tuntas'}
                             </span>
                           )}
                         </p>
@@ -2297,7 +2318,9 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                                 <span>
                                   {group.summary.status === 'pending_approval'
                                     ? 'Menunggu Approval HK Leader'
-                                    : 'Dalam Progres'}
+                                    : group.summary.submittedCount > 0
+                                      ? `Menunggu Approval (${Math.max(0, group.summary.totalAreas - group.summary.submittedCount)} Pending)`
+                                      : 'Pending / Tidak Tuntas'}
                                 </span>
                               </span>
                             )}

@@ -6323,6 +6323,86 @@ async function startServer() {
     res.json(fleetStore.getSnapshot());
   });
 
+  app.put('/api/fleet/sheets/config', requireMenuPermission('dashboard-tv'), (req, res) => {
+    try {
+      const sheetsSync = fleetStore.updateSheetsSyncConfig({
+        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+        scriptUrl: typeof req.body?.scriptUrl === 'string' ? req.body.scriptUrl : undefined,
+        scriptSecret:
+          typeof req.body?.scriptSecret === 'string' ? req.body.scriptSecret : undefined,
+        clearSecret: Boolean(req.body?.clearSecret),
+      });
+      res.json({
+        ok: true,
+        sheetsSync,
+        state: fleetStore.getSnapshot(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan konfigurasi Spreadsheet TV.',
+      });
+    }
+  });
+
+  app.post('/api/fleet/sheets/test', requireMenuPermission('dashboard-tv'), async (req, res) => {
+    try {
+      const result = await fleetStore.testGoogleSheetsConnection({
+        scriptUrl: typeof req.body?.scriptUrl === 'string' ? req.body.scriptUrl : undefined,
+        scriptSecret:
+          typeof req.body?.scriptSecret === 'string' ? req.body.scriptSecret : undefined,
+      });
+      res.json({
+        ok: true,
+        ...result,
+        state: fleetStore.getSnapshot(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : 'Gagal menguji koneksi Spreadsheet TV.',
+      });
+    }
+  });
+
+  app.post('/api/fleet/sheets/sync', requireMenuPermission('dashboard-tv'), async (_req, res) => {
+    try {
+      const result = await fleetStore.syncToGoogleSheetsNow();
+      res.json({
+        ok: true,
+        ...result,
+        state: fleetStore.getSnapshot(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyinkronkan data TV ke Spreadsheet.',
+      });
+    }
+  });
+
+  app.post('/api/fleet/sheets/pull', requireMenuPermission('dashboard-tv'), async (_req, res) => {
+    try {
+      const result = await fleetStore.pullFromGoogleSheets();
+      res.json({
+        ok: true,
+        ...result,
+        state: fleetStore.getSnapshot(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memulihkan data TV dari Spreadsheet.',
+      });
+    }
+  });
+
   app.get('/api/stream', requireMenuPermission('dashboard-tv'), (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -6371,6 +6451,7 @@ async function startServer() {
         model: typeof model === 'string' ? model.trim().slice(0, 120) : 'Google TV',
         adbTarget: typeof adbTarget === 'string' ? adbTarget.trim().slice(0, 64) : undefined,
       });
+      void fleetStore.autoSyncToGoogleSheetsIfEnabled();
       res.json({ ok: true, device });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to enroll TV' });
@@ -6379,11 +6460,13 @@ async function startServer() {
 
   app.post('/api/devices/clear-demo', requireMenuPermission('dashboard-tv'), (_req, res) => {
     const removed = fleetStore.clearDemoDevices();
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, removed });
   });
 
   app.post('/api/devices/seed-demo', requireMenuPermission('dashboard-tv'), (_req, res) => {
     const added = fleetStore.restoreDemo130();
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, added });
   });
 
@@ -6665,6 +6748,7 @@ async function startServer() {
         res.status(404).json({ error: 'Device not found' });
         return;
       }
+      void fleetStore.autoSyncToGoogleSheetsIfEnabled();
       res.json({ ok: true, device });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update TV' });
@@ -6681,6 +6765,7 @@ async function startServer() {
       res.status(404).json({ error: 'TV tidak ditemukan.' });
       return;
     }
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, deletedId: removed.id });
   });
 
@@ -6698,6 +6783,7 @@ async function startServer() {
       deviceIds.map((id) => String(id || '').trim()).filter(Boolean),
       actor
     );
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, deletedCount });
   });
 
@@ -6737,6 +6823,7 @@ async function startServer() {
       res.status(404).json({ error: 'Device not found' });
       return;
     }
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, device: updated[0] });
   });
 
@@ -6747,6 +6834,7 @@ async function startServer() {
       return;
     }
     const updated = fleetStore.updateLockPolicy(deviceIds, policy);
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, updatedCount: updated.length });
   });
 
@@ -6872,6 +6960,7 @@ async function startServer() {
             : 'Daily KPI Board',
         enforceSettingsLock: Boolean(enforceSettingsLock),
       });
+      void fleetStore.autoSyncToGoogleSheetsIfEnabled();
       res.json({ ok: true, group: grp });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create group' });
@@ -6885,6 +6974,7 @@ async function startServer() {
         res.status(404).json({ error: 'Group tidak ditemukan.' });
         return;
       }
+      void fleetStore.autoSyncToGoogleSheetsIfEnabled();
       res.json({ ok: true, group: grp });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui group' });
@@ -6898,6 +6988,7 @@ async function startServer() {
         res.status(404).json({ error: 'Group tidak ditemukan.' });
         return;
       }
+      void fleetStore.autoSyncToGoogleSheetsIfEnabled();
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghapus group' });
@@ -6906,6 +6997,7 @@ async function startServer() {
 
   app.post('/api/groups/:id/policy', requireMenuPermission('dashboard-tv'), (req, res) => {
     fleetStore.applyGroupPolicy(req.params.id, req.body ?? {});
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true });
   });
 
@@ -6929,21 +7021,25 @@ async function startServer() {
       priority: body.priority || 'normal',
       active: body.active !== false,
     });
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, schedule: sch });
   });
 
   app.post('/api/schedules/:id/toggle', requireMenuPermission('dashboard-tv'), (req, res) => {
     fleetStore.toggleSchedule(req.params.id);
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true });
   });
 
   app.post('/api/schedules/:id/push', requireMenuPermission('dashboard-tv'), (req, res) => {
     const pushedCount = fleetStore.pushSchedule(req.params.id);
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, pushedCount });
   });
 
   app.delete('/api/schedules/:id', requireMenuPermission('dashboard-tv'), (req, res) => {
     fleetStore.deleteSchedule(req.params.id);
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true });
   });
 
@@ -6972,6 +7068,7 @@ async function startServer() {
       syncIntervalSec: Number(body.syncIntervalSec) || 60,
       mappedMetricLabel: body.mappedMetricLabel || 'Primary KPI',
     });
+    void fleetStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, integration: ds });
   });
 

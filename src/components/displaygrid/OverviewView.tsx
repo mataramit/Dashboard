@@ -70,6 +70,40 @@ export function OverviewView({
     return devices.filter((d) => d.status === matrixFilter);
   }, [devices, matrixFilter]);
 
+  const groupedDeviceRows = useMemo(() => {
+    const parseUnitNumber = (id: string): number | null => {
+      const cleaned = id.replace(/^TV-/i, '').trim();
+      const match = cleaned.match(/^(\d+)/);
+      return match ? Number.parseInt(match[1], 10) : null;
+    };
+
+    const buckets = new Map<number, TVDevice[]>();
+    for (const dev of filteredDevices) {
+      const num = parseUnitNumber(dev.id);
+      const bucketKey = num === null ? Number.POSITIVE_INFINITY : Math.floor(num / 100) * 100;
+      const list = buckets.get(bucketKey);
+      if (list) {
+        list.push(dev);
+      } else {
+        buckets.set(bucketKey, [dev]);
+      }
+    }
+
+    return Array.from(buckets.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([bucketKey, items]) => ({
+        key: Number.isFinite(bucketKey) ? String(bucketKey) : 'other',
+        devices: items.sort((a, b) => {
+          const numA = parseUnitNumber(a.id);
+          const numB = parseUnitNumber(b.id);
+          if (numA !== null && numB !== null && numA !== numB) return numA - numB;
+          if (numA !== null && numB === null) return -1;
+          if (numA === null && numB !== null) return 1;
+          return a.id.localeCompare(b.id, undefined, { numeric: true });
+        }),
+      }));
+  }, [filteredDevices]);
+
   const activeAlerts = useMemo(() => alerts.filter((a) => !a.acknowledged), [alerts]);
 
   const groupNameById = useMemo(() => {
@@ -206,79 +240,86 @@ export function OverviewView({
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-10 gap-2">
-              {filteredDevices.map((dev) => {
-                const appCount = Array.isArray(dev.installedApps)
-                  ? dev.installedApps.length
-                  : 0;
-                const playStoreLocked = Boolean(dev.lockPolicy?.blockPlayStore);
-                const tileColor =
-                  dev.status === 'offline'
-                    ? 'bg-red-500/15 border-red-400/40 text-red-200 hover:bg-red-500/25'
-                    : dev.status === 'warning'
-                      ? 'bg-amber-500/15 border-amber-400/40 text-amber-200 hover:bg-amber-500/25'
-                      : 'bg-[#132B52] border-[#254578] text-slate-100 hover:border-[#D4A853] hover:bg-[#193768]';
-                return (
-                  <button
-                    key={dev.id}
-                    type="button"
-                    onClick={() => onSelectDevice(dev.id)}
-                    title={`${dev.id} · ${dev.name} (${groupNameById.get(dev.groupId) ?? ''}) · ${dev.network.ssid} ${dev.network.signalPercent}% · ${appCount} aplikasi terinstal · Play Store ${playStoreLocked ? 'terkunci' : 'terbuka'}`}
-                    className={`border rounded-lg p-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] cursor-pointer ${tileColor}`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-mono text-[11px] font-semibold tabular-nums truncate">
-                        {dev.id.replace('TV-', '')}
-                      </span>
-                      {dev.status === 'offline' ? (
-                        <WifiOff className="w-3 h-3 text-red-300 shrink-0" />
-                      ) : dev.status === 'warning' ? (
-                        <AlertTriangle className="w-3 h-3 text-amber-300 shrink-0" />
-                      ) : !dev.lockPolicy.settingsLocked ? (
-                        <span
-                          className="w-1.5 h-1.5 rounded-xs bg-amber-400 shrink-0"
-                          title={t.status.unlocked}
-                        />
-                      ) : (
-                        <span className="w-1.5 h-1.5 rounded-xs bg-emerald-400 shrink-0" />
-                      )}
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between gap-1 font-mono text-[10px] tabular-nums">
-                      <span className="text-slate-300 truncate">
-                        {dev.network.connected
-                          ? `${dev.network.signalPercent}%`
-                          : 'OFF'}
-                      </span>
-                      <span className="inline-flex items-center gap-1 shrink-0">
-                        <span
-                          className="inline-flex items-center gap-0.5 text-slate-200"
-                          title={`${appCount} aplikasi terinstal`}
-                        >
-                          <LayoutGrid className="w-2.5 h-2.5 text-slate-400" />
-                          <span>{appCount}</span>
-                        </span>
-                        {playStoreLocked ? (
-                          <span
-                            className="inline-flex items-center text-emerald-400"
-                            title="Play Store terkunci"
-                            aria-label="Play Store terkunci"
-                          >
-                            <Lock className="w-2.5 h-2.5" />
+            <div className="space-y-2.5">
+              {groupedDeviceRows.map((row) => (
+                <div
+                  key={row.key}
+                  className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-10 gap-2"
+                >
+                  {row.devices.map((dev) => {
+                    const appCount = Array.isArray(dev.installedApps)
+                      ? dev.installedApps.length
+                      : 0;
+                    const playStoreLocked = Boolean(dev.lockPolicy?.blockPlayStore);
+                    const tileColor =
+                      dev.status === 'offline'
+                        ? 'bg-red-500/15 border-red-400/40 text-red-200 hover:bg-red-500/25'
+                        : dev.status === 'warning'
+                          ? 'bg-amber-500/15 border-amber-400/40 text-amber-200 hover:bg-amber-500/25'
+                          : 'bg-[#132B52] border-[#254578] text-slate-100 hover:border-[#D4A853] hover:bg-[#193768]';
+                    return (
+                      <button
+                        key={dev.id}
+                        type="button"
+                        onClick={() => onSelectDevice(dev.id)}
+                        title={`${dev.id} · ${dev.name} (${groupNameById.get(dev.groupId) ?? ''}) · ${dev.network.ssid} ${dev.network.signalPercent}% · ${appCount} aplikasi terinstal · Play Store ${playStoreLocked ? 'terkunci' : 'terbuka'}`}
+                        className={`border rounded-lg p-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] cursor-pointer ${tileColor}`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-mono text-[11px] font-semibold tabular-nums truncate">
+                            {dev.id.replace('TV-', '')}
                           </span>
-                        ) : (
-                          <span
-                            className="inline-flex items-center text-amber-400"
-                            title="Play Store tidak terkunci"
-                            aria-label="Play Store tidak terkunci"
-                          >
-                            <Unlock className="w-2.5 h-2.5" />
+                          {dev.status === 'offline' ? (
+                            <WifiOff className="w-3 h-3 text-red-300 shrink-0" />
+                          ) : dev.status === 'warning' ? (
+                            <AlertTriangle className="w-3 h-3 text-amber-300 shrink-0" />
+                          ) : !dev.lockPolicy.settingsLocked ? (
+                            <span
+                              className="w-1.5 h-1.5 rounded-xs bg-amber-400 shrink-0"
+                              title={t.status.unlocked}
+                            />
+                          ) : (
+                            <span className="w-1.5 h-1.5 rounded-xs bg-emerald-400 shrink-0" />
+                          )}
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between gap-1 font-mono text-[10px] tabular-nums">
+                          <span className="text-slate-300 truncate">
+                            {dev.network.connected
+                              ? `${dev.network.signalPercent}%`
+                              : 'OFF'}
                           </span>
-                        )}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
+                          <span className="inline-flex items-center gap-1 shrink-0">
+                            <span
+                              className="inline-flex items-center gap-0.5 text-slate-200"
+                              title={`${appCount} aplikasi terinstal`}
+                            >
+                              <LayoutGrid className="w-2.5 h-2.5 text-slate-400" />
+                              <span>{appCount}</span>
+                            </span>
+                            {playStoreLocked ? (
+                              <span
+                                className="inline-flex items-center text-emerald-400"
+                                title="Play Store terkunci"
+                                aria-label="Play Store terkunci"
+                              >
+                                <Lock className="w-2.5 h-2.5" />
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex items-center text-amber-400"
+                                title="Play Store tidak terkunci"
+                                aria-label="Play Store tidak terkunci"
+                              >
+                                <Unlock className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
               <span className="inline-flex items-center gap-1">

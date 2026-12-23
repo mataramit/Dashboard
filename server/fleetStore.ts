@@ -15,6 +15,14 @@ import type {
   ScreenGroup,
   TVDevice,
 } from '../src/types/fleet.ts';
+import {
+  callGoogleAppsScript,
+  sanitizeStoredSheetsSync,
+  toPublicSheetsSync,
+  validateGoogleAppsScriptUrl,
+  type SheetsSyncPublicConfig,
+  type SheetsSyncStoredConfig,
+} from './appsScriptSync.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STATE_FILE = path.join(DATA_DIR, 'fleet-state.json');
@@ -370,6 +378,7 @@ export interface PersistedFleetState {
   alerts: AlertNotification[];
   integrations: ApiDataSource[];
   commandQueue: Record<string, PendingAgentCommand[]>;
+  sheetsSync?: SheetsSyncStoredConfig;
 }
 
 export interface FleetStoreAdapterOptions {
@@ -381,6 +390,28 @@ export interface FleetStoreAdapterOptions {
 const IS_CLOUDFLARE_RUNTIME =
   typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined' ||
   (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers');
+
+export const DEFAULT_TV_SHEETS_URL =
+  'https://script.google.com/macros/s/AKfycbxXB9yXtBi1zcBFsPVR2wu34YWW9djjJqTUQUG4OeNLRnOWRJdJTmttZwDN0pOBJ4rZ/exec';
+
+function defaultTvSheetsConfig(): SheetsSyncStoredConfig {
+  return {
+    enabled: true,
+    scriptUrl: DEFAULT_TV_SHEETS_URL,
+    scriptSecret: '',
+  };
+}
+
+function hydrateTvSheetsSync(raw: unknown): SheetsSyncStoredConfig {
+  const cleaned = sanitizeStoredSheetsSync(raw);
+  return cleaned.scriptUrl
+    ? cleaned
+    : {
+        ...cleaned,
+        enabled: true,
+        scriptUrl: DEFAULT_TV_SHEETS_URL,
+      };
+}
 
 export class FleetStore {
   private devices: TVDevice[] = [];
@@ -394,6 +425,9 @@ export class FleetStore {
   private tickCounter = 0;
   private skipDisk: boolean;
   private onSave?: (state: PersistedFleetState) => void;
+  private sheetsSync: SheetsSyncStoredConfig = defaultTvSheetsConfig();
+  private isAutoSyncing = false;
+  private lastAutoSyncAttemptMs = 0;
 
   constructor(options: FleetStoreAdapterOptions = {}) {
     this.skipDisk = Boolean(options.skipDisk) || IS_CLOUDFLARE_RUNTIME;
@@ -481,6 +515,7 @@ export class FleetStore {
         this.alerts = [];
         this.integrations = parsed.integrations ?? INITIAL_INTEGRATIONS.map((i) => ({ ...i }));
         this.commandQueue = new Map(Object.entries(parsed.commandQueue ?? {}));
+        this.sheetsSync = hydrateTvSheetsSync(parsed.sheetsSync);
         this.saveToDisk();
         return true;
       }
@@ -511,6 +546,7 @@ export class FleetStore {
       this.alerts = parsed.alerts ?? [];
       this.integrations = parsed.integrations ?? [];
       this.commandQueue = new Map(Object.entries(parsed.commandQueue ?? {}));
+      this.sheetsSync = hydrateTvSheetsSync(parsed.sheetsSync);
       return true;
     } catch {
       return false;
@@ -526,6 +562,7 @@ export class FleetStore {
       alerts: this.alerts,
       integrations: this.integrations,
       commandQueue: Object.fromEntries(this.commandQueue.entries()),
+      sheetsSync: this.sheetsSync,
     };
   }
 
@@ -1322,6 +1359,7 @@ export class FleetStore {
       integrations: this.integrations,
       analytics: this.computeAnalytics(),
       serverTime: new Date().toISOString(),
+      sheetsSync: toPublicSheetsSync(this.sheetsSync),
     };
   }
 
@@ -2090,6 +2128,250 @@ export class FleetStore {
     this.saveToDisk();
     this.emit('snapshot', this.getSnapshot());
     return ds;
+  }
+
+  private recordSyncOutcome(
+    status: 'ok' | 'error',
+    message: string,
+    spreadsheetName?: string
+  ): void {
+    this.sheetsSync = {
+      ...this.sheetsSync,
+      lastSyncAt: new Date().toISOString(),
+      lastSyncStatus: status,
+      lastSyncMessage: message.slice(0, 300),
+      lastSyncedSpreadsheetName:
+        spreadsheetName || this.sheetsSync.lastSyncedSpreadsheetName,
+    };
+    this.saveToDisk();
+    this.emit('snapshot', this.getSnapshot());
+  }
+
+  private buildSheetsSyncPayload(): Record<string, unknown> {
+    const alerts = this.alerts.slice(0, 300);
+    const logs = this.logs.slice(0, 400);
+    return {
+      app: 'TV',
+      devices: this.devices,
+      groups: this.groups,
+      schedules: this.schedules,
+      alerts,
+      logs,
+      integrations: this.integrations,
+      meta: {
+        id: 'tv-meta-active',
+        updatedAt: new Date().toISOString(),
+        totalDevices: this.devices.length,
+        totalGroups: this.groups.length,
+        totalAlerts: alerts.length,
+        totalLogs: logs.length,
+      },
+    };
+  }
+
+  updateSheetsSyncConfig(input: {
+    enabled?: boolean;
+    scriptUrl?: string;
+    scriptSecret?: string;
+    clearSecret?: boolean;
+  }): SheetsSyncPublicConfig {
+    let nextUrl = this.sheetsSync.scriptUrl;
+    if (typeof input.scriptUrl === 'string') {
+      const trimmed = input.scriptUrl.trim();
+      if (trimmed) {
+        validateGoogleAppsScriptUrl(trimmed);
+      }
+      nextUrl = trimmed;
+    }
+
+    let nextSecret = this.sheetsSync.scriptSecret;
+    if (input.clearSecret) {
+      nextSecret = '';
+    } else if (typeof input.scriptSecret === 'string' && input.scriptSecret.trim()) {
+      nextSecret = input.scriptSecret.trim().slice(0, 200);
+    }
+
+    const nextEnabled =
+      typeof input.enabled === 'boolean'
+        ? input.enabled && Boolean(nextUrl)
+        : this.sheetsSync.enabled && Boolean(nextUrl);
+
+    this.sheetsSync = {
+      ...this.sheetsSync,
+      enabled: nextEnabled,
+      scriptUrl: nextUrl,
+      scriptSecret: nextSecret,
+    };
+    this.saveToDisk();
+    this.emit('snapshot', this.getSnapshot());
+    return toPublicSheetsSync(this.sheetsSync);
+  }
+
+  async testGoogleSheetsConnection(override?: {
+    scriptUrl?: string;
+    scriptSecret?: string;
+  }): Promise<{ message: string; spreadsheetName?: string }> {
+    const targetUrl = (override?.scriptUrl ?? this.sheetsSync.scriptUrl).trim();
+    const targetSecret =
+      typeof override?.scriptSecret === 'string' && override.scriptSecret.trim()
+        ? override.scriptSecret.trim()
+        : this.sheetsSync.scriptSecret;
+    validateGoogleAppsScriptUrl(targetUrl);
+
+    try {
+      const res = await callGoogleAppsScript({
+        scriptUrl: targetUrl,
+        scriptSecret: targetSecret,
+        action: 'ping',
+        timeoutMs: 15000,
+      });
+      const name = res.spreadsheetName || 'Spreadsheet TV';
+      const message = `Koneksi berhasil ke "${name}".`;
+      this.recordSyncOutcome('ok', message, res.spreadsheetName);
+      return { message, spreadsheetName: res.spreadsheetName };
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Gagal terhubung ke Google Apps Script TV.';
+      this.recordSyncOutcome('error', message);
+      throw new Error(message);
+    }
+  }
+
+  async syncToGoogleSheetsNow(): Promise<{
+    message: string;
+    spreadsheetName?: string;
+  }> {
+    const targetUrl = this.sheetsSync.scriptUrl.trim();
+    validateGoogleAppsScriptUrl(targetUrl);
+    try {
+      const res = await callGoogleAppsScript({
+        scriptUrl: targetUrl,
+        scriptSecret: this.sheetsSync.scriptSecret,
+        action: 'sync_all',
+        payload: this.buildSheetsSyncPayload(),
+        timeoutMs: 30000,
+      });
+      const name = res.spreadsheetName || 'Spreadsheet TV';
+      const message = `Sinkronisasi berhasil (${this.devices.length} TV, ${this.groups.length} grup) ke "${name}".`;
+      this.recordSyncOutcome('ok', message, res.spreadsheetName);
+      return { message, spreadsheetName: res.spreadsheetName };
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyinkronkan data TV ke Google Spreadsheet.';
+      this.recordSyncOutcome('error', message);
+      throw new Error(message);
+    }
+  }
+
+  async autoSyncToGoogleSheetsIfEnabled(): Promise<void> {
+    if (!this.sheetsSync.enabled || !this.sheetsSync.scriptUrl.trim()) return;
+    const now = Date.now();
+    if (this.isAutoSyncing || now - this.lastAutoSyncAttemptMs < 15_000) return;
+    this.isAutoSyncing = true;
+    this.lastAutoSyncAttemptMs = now;
+    try {
+      const res = await callGoogleAppsScript({
+        scriptUrl: this.sheetsSync.scriptUrl.trim(),
+        scriptSecret: this.sheetsSync.scriptSecret,
+        action: 'sync_all',
+        payload: this.buildSheetsSyncPayload(),
+        timeoutMs: 25000,
+      });
+      const name = res.spreadsheetName || 'Spreadsheet TV';
+      this.recordSyncOutcome(
+        'ok',
+        `Auto-sync berhasil (${this.devices.length} TV) ke "${name}".`,
+        res.spreadsheetName
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Auto-sync ke Google Spreadsheet TV gagal.';
+      this.recordSyncOutcome('error', message);
+    } finally {
+      this.isAutoSyncing = false;
+    }
+  }
+
+  async pullFromGoogleSheets(): Promise<{
+    message: string;
+    spreadsheetName?: string;
+  }> {
+    const targetUrl = this.sheetsSync.scriptUrl.trim();
+    validateGoogleAppsScriptUrl(targetUrl);
+    try {
+      const res = await callGoogleAppsScript({
+        scriptUrl: targetUrl,
+        scriptSecret: this.sheetsSync.scriptSecret,
+        action: 'fetch_all',
+        timeoutMs: 30000,
+      });
+      const payload = (res.payload ?? {}) as Record<string, unknown>;
+      const isObjWithId = (v: unknown): v is Record<string, unknown> =>
+        Boolean(v && typeof v === 'object' && typeof (v as { id?: unknown }).id === 'string');
+
+      if (Array.isArray(payload.groups)) {
+        const validGroups = payload.groups.filter(isObjWithId) as unknown as ScreenGroup[];
+        if (validGroups.length > 0) {
+          this.groups = validGroups;
+        }
+      }
+
+      if (Array.isArray(payload.devices)) {
+        const validDevices = payload.devices.filter(isObjWithId) as unknown as TVDevice[];
+        this.devices = validDevices.map((d) => ({
+          ...d,
+          installedApps: (d.installedApps ?? []).map((app) =>
+            isForceLogoutExcludedPackage(app.packageName)
+              ? { ...app, hasUserAccountData: false }
+              : app
+          ),
+          lockPolicy: {
+            ...d.lockPolicy,
+            settingsLocked: d.lockPolicy?.blockPlayStore ?? d.lockPolicy?.settingsLocked ?? true,
+            blockPlayStore: d.lockPolicy?.blockPlayStore ?? d.lockPolicy?.settingsLocked ?? true,
+            blockSystemSettings: false,
+            blockWifiChange: false,
+            blockAppInstall: false,
+            blockUsbDebug: false,
+            blockVolumeAndInput: false,
+          },
+        }));
+      }
+
+      if (Array.isArray(payload.schedules)) {
+        this.schedules = payload.schedules.filter(isObjWithId) as unknown as ContentSchedule[];
+      }
+      if (Array.isArray(payload.alerts)) {
+        this.alerts = payload.alerts.filter(isObjWithId) as unknown as AlertNotification[];
+      }
+      if (Array.isArray(payload.logs)) {
+        this.logs = payload.logs.filter(isObjWithId) as unknown as ActivityLogEntry[];
+      }
+      if (Array.isArray(payload.integrations)) {
+        const validIntegrations = payload.integrations.filter(isObjWithId) as unknown as ApiDataSource[];
+        if (validIntegrations.length > 0) {
+          this.integrations = validIntegrations;
+        }
+      }
+
+      const name = res.spreadsheetName || 'Spreadsheet TV';
+      const message = `Berhasil memulihkan ${this.devices.length} TV, ${this.groups.length} grup dari "${name}".`;
+      this.recordSyncOutcome('ok', message, res.spreadsheetName);
+      return { message, spreadsheetName: res.spreadsheetName };
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Gagal memulihkan data TV dari Google Spreadsheet.';
+      this.recordSyncOutcome('error', message);
+      throw new Error(message);
+    }
   }
 }
 

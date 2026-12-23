@@ -23,7 +23,7 @@ export interface SheetsSyncPublicConfig {
 
 export interface AppsScriptCallResult {
   ok: boolean;
-  app?: 'FO' | 'MEAL' | 'MOD' | 'DASHBOARD' | 'HK';
+  app?: 'FO' | 'MEAL' | 'MOD' | 'DASHBOARD' | 'HK' | 'TV';
   spreadsheetName?: string;
   syncedCounts?: Record<string, number>;
   payload?: Record<string, unknown>;

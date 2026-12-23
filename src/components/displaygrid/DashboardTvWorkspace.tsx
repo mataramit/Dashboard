@@ -425,6 +425,8 @@ export function DashboardTvWorkspace({
       {subTab === 'tvsetup' && (
         <TvSetupGuideView
           devices={snapshot.devices}
+          sheetsSync={snapshot.sheetsSync ?? null}
+          onSnapshotUpdate={(next) => setSnapshot(next)}
           onOpenAddTv={() => setOpenAddTv(true)}
           onClearDemo={async () => {
             await fleetApi.clearDemoDevices();

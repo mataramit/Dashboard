@@ -23,10 +23,11 @@ import {
   generateHkAppsScriptCode,
   generateMealAppsScriptCode,
   generateModAppsScriptCode,
+  generateTvAppsScriptCode,
 } from '../utils/googleAppsScripts';
 
 interface SpreadsheetSyncPanelProps {
-  mode: 'fo' | 'meal' | 'mod' | 'dashboard' | 'hk';
+  mode: 'fo' | 'meal' | 'mod' | 'dashboard' | 'hk' | 'tv';
   sectionNumber?: string;
   config?: SheetsSyncConfig | null;
   enabled: boolean;
@@ -114,6 +115,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
         ? generateModAppsScriptCode()
         : mode === 'hk'
         ? generateHkAppsScriptCode()
+        : mode === 'tv'
+        ? generateTvAppsScriptCode()
         : generateDashboardAppsScriptCode(),
     [mode]
   );
@@ -122,6 +125,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
   const isMod = mode === 'mod';
   const isDashboard = mode === 'dashboard';
   const isHk = mode === 'hk';
+  const isTv = mode === 'tv';
   const titlePrefix = sectionNumber ? `${sectionNumber}. ` : '';
   const heading = isFo
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu FO & Work Order)`
@@ -131,6 +135,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Dashboard & Pengguna)`
     : isHk
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu HK Public Area)`
+    : isTv
+    ? `${titlePrefix}Backup & Sinkronisasi Google Spreadsheet (Menu TV / DisplayGrid)`
     : `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu Meal & Kantin)`;
 
   const subtitle = isFo
@@ -141,6 +147,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? 'Gunakan 1 file Google Spreadsheet khusus Dashboard (sheet Users, AccessRequests, SalesCalls, SignageScreens, SignageEvents, dan DashboardMeta). Foto Sales Call otomatis dibuatkan folder Google Drive bernama "Aston Inn Mataram - Sales Call Photos" dan link-nya tersimpan di sheet SalesCalls.'
     : isHk
     ? 'Hubungkan ke Google Spreadsheet Database HK Public Area (sheet HkPaSubmissions, HkPaApprovals, HkPaAreas, HkHistory, dan HkMeta). Foto bukti kebersihan PA otomatis diarsipkan ke folder Google Drive "Aston Inn Mataram - HK PA Photos" per tanggal.'
+    : isTv
+    ? 'Backup & pulihkan data perangkat TV, grup, jadwal, alert, log, dan integrasi ke Google Spreadsheet khusus TV (sheet TvDevices, TvGroups, TvSchedules, TvAlerts, TvLogs, TvIntegrations, dan TvMeta). Auto-sync hanya berjalan pada perubahan data penting (tidak pada heartbeat rutin 5 detik).'
     : 'Gunakan 1 file Google Spreadsheet terpisah khusus Meal & Kantin (sheet MealAttendances, MealSections, FeedbackCampaigns, FeedbackSubmissions, dan MealHistory) agar data ribuan absensi makan tetap ringan dan aman.';
 
   const scriptFilename = isFo
@@ -151,6 +159,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? 'dashboard-apps-script.gs'
     : isHk
     ? 'hk-apps-script.gs'
+    : isTv
+    ? 'tv-apps-script.gs'
     : 'meal-apps-script.gs';
 
   const handleCopyScript = async () => {
@@ -435,7 +445,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <Code2 className="w-4 h-4 text-[#E7C675] shrink-0" />
               <span className="text-xs sm:text-sm font-bold text-white truncate">
-                Google Apps Script Khusus {isFo ? 'FO & Work Order' : isMod ? 'MOD Report' : isDashboard ? 'Dashboard & Pengguna' : isHk ? 'HK Public Area' : 'Meal & Kantin'} ({scriptFilename})
+                Google Apps Script Khusus {isFo ? 'FO & Work Order' : isMod ? 'MOD Report' : isDashboard ? 'Dashboard & Pengguna' : isHk ? 'HK Public Area' : isTv ? 'TV Fleet / DisplayGrid' : 'Meal & Kantin'} ({scriptFilename})
               </span>
             </div>
             {showScript ? (
@@ -452,7 +462,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
                   Buka{' '}
                   <strong className="text-white">Google Spreadsheet khusus</strong> untuk{' '}
                   <strong className="text-[#E7C675]">
-                    {isFo ? 'Menu FO & Work Order' : isMod ? 'Menu MOD Report' : isDashboard ? 'Dashboard & Pengguna' : isHk ? 'Menu HK Public Area (ID: 1zchx_B31spDAEyX3wMXRp9scvtmuqyX9jpvYWHhXgQ)' : 'Menu Meal & Kantin'}
+                    {isFo ? 'Menu FO & Work Order' : isMod ? 'Menu MOD Report' : isDashboard ? 'Dashboard & Pengguna' : isHk ? 'Menu HK Public Area (ID: 1zchx_B31spDAEyX3wMXRp9scvtmuqyX9jpvYWHhXgQ)' : isTv ? 'Menu TV / DisplayGrid (ID: 1U25V1Z_CMmbAlmeNYxqgzH1pPJbgd0AZQjo9AwlxPLs)' : 'Menu Meal & Kantin'}
                   </strong>{' '}
                   di Google Drive Anda.
                 </li>

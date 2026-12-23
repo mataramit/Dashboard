@@ -9264,6 +9264,130 @@ export class AstonHubDO implements DurableObject {
       return jsonResponse(this.fleetStore.getSnapshot());
     }
 
+    if (pathname === '/api/fleet/sheets/config' && method === 'PUT') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          enabled?: boolean;
+          scriptUrl?: string;
+          scriptSecret?: string;
+          clearSecret?: boolean;
+        };
+        const sheetsSync = this.fleetStore.updateSheetsSyncConfig({
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          scriptUrl: typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+          scriptSecret:
+            typeof body.scriptSecret === 'string' ? body.scriptSecret : undefined,
+          clearSecret: Boolean(body.clearSecret),
+        });
+        return jsonResponse({
+          ok: true,
+          sheetsSync,
+          state: this.fleetStore.getSnapshot(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan konfigurasi Spreadsheet TV.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fleet/sheets/test' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          scriptUrl?: string;
+          scriptSecret?: string;
+        };
+        const result = await this.fleetStore.testGoogleSheetsConnection({
+          scriptUrl: typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+          scriptSecret:
+            typeof body.scriptSecret === 'string' ? body.scriptSecret : undefined,
+        });
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.fleetStore.getSnapshot(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menguji koneksi Spreadsheet TV.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fleet/sheets/sync' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      try {
+        const result = await this.fleetStore.syncToGoogleSheetsNow();
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.fleetStore.getSnapshot(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyinkronkan data TV ke Spreadsheet.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fleet/sheets/pull' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'dashboard-tv'
+      );
+      if (errorResponse) return errorResponse;
+      try {
+        const result = await this.fleetStore.pullFromGoogleSheets();
+        return jsonResponse({
+          ok: true,
+          ...result,
+          state: this.fleetStore.getSnapshot(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memulihkan data TV dari Spreadsheet.',
+          },
+          400
+        );
+      }
+    }
+
     if (pathname === '/api/stream' && method === 'GET') {
       const { errorResponse } = await this.requireMenuPermission(
         request,
@@ -9342,6 +9466,7 @@ export class AstonHubDO implements DurableObject {
               ? body.adbTarget.trim().slice(0, 64)
               : undefined,
         });
+        this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({ ok: true, device });
       } catch (err) {
         return jsonResponse(
@@ -9358,6 +9483,7 @@ export class AstonHubDO implements DurableObject {
       );
       if (errorResponse) return errorResponse;
       const removed = this.fleetStore.clearDemoDevices();
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, removed });
     }
 
@@ -9368,6 +9494,7 @@ export class AstonHubDO implements DurableObject {
       );
       if (errorResponse) return errorResponse;
       const added = this.fleetStore.restoreDemo130();
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, added });
     }
 
@@ -9563,6 +9690,7 @@ export class AstonHubDO implements DurableObject {
         body.deviceIds as string[],
         body.policy as Record<string, unknown>
       );
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, updatedCount: updated.length });
     }
 
@@ -9651,6 +9779,7 @@ export class AstonHubDO implements DurableObject {
         body.deviceIds.map((id) => String(id || '').trim()).filter(Boolean),
         actor
       );
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, deletedCount });
     }
 
@@ -9733,6 +9862,7 @@ export class AstonHubDO implements DurableObject {
           if (!device) {
             return jsonResponse({ error: 'Device not found' }, 404);
           }
+          this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
           return jsonResponse({ ok: true, device });
         } catch (err) {
           return jsonResponse(
@@ -9749,6 +9879,7 @@ export class AstonHubDO implements DurableObject {
         if (!removed) {
           return jsonResponse({ error: 'TV tidak ditemukan.' }, 404);
         }
+        this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({ ok: true, deletedId: removed.id });
       }
 
@@ -9793,6 +9924,7 @@ export class AstonHubDO implements DurableObject {
         if (updated.length === 0) {
           return jsonResponse({ error: 'Device not found' }, 404);
         }
+        this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({ ok: true, device: updated[0] });
       }
 
@@ -9917,6 +10049,7 @@ export class AstonHubDO implements DurableObject {
               : 'Daily KPI Board',
           enforceSettingsLock: Boolean(body.enforceSettingsLock),
         });
+        this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({ ok: true, group: grp });
       } catch (err) {
         return jsonResponse(
@@ -9952,6 +10085,7 @@ export class AstonHubDO implements DurableObject {
           if (!grp) {
             return jsonResponse({ error: 'Group tidak ditemukan.' }, 404);
           }
+          this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
           return jsonResponse({ ok: true, group: grp });
         } catch (err) {
           return jsonResponse(
@@ -9967,6 +10101,7 @@ export class AstonHubDO implements DurableObject {
         if (!result.deleted) {
           return jsonResponse({ error: 'Group tidak ditemukan.' }, 404);
         }
+        this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
         return jsonResponse({ ok: true, ...result });
       } catch (err) {
         return jsonResponse(
@@ -9999,6 +10134,7 @@ export class AstonHubDO implements DurableObject {
         groupId,
         body as Parameters<FleetStore['applyGroupPolicy']>[1]
       );
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true });
     }
 
@@ -10045,6 +10181,7 @@ export class AstonHubDO implements DurableObject {
           : 'normal') as ContentSchedule['priority'],
         active: body.active !== false,
       });
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, schedule: sch });
     }
 
@@ -10062,6 +10199,7 @@ export class AstonHubDO implements DurableObject {
         pathname.slice('/api/schedules/'.length, -'/toggle'.length)
       );
       this.fleetStore.toggleSchedule(id);
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true });
     }
 
@@ -10079,6 +10217,7 @@ export class AstonHubDO implements DurableObject {
         pathname.slice('/api/schedules/'.length, -'/push'.length)
       );
       const pushedCount = this.fleetStore.pushSchedule(id);
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, pushedCount });
     }
 
@@ -10090,6 +10229,7 @@ export class AstonHubDO implements DurableObject {
       if (errorResponse) return errorResponse;
       const id = decodeURIComponent(pathname.slice('/api/schedules/'.length));
       this.fleetStore.deleteSchedule(id);
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true });
     }
 
@@ -10149,6 +10289,7 @@ export class AstonHubDO implements DurableObject {
         syncIntervalSec: Number(body.syncIntervalSec) || 60,
         mappedMetricLabel: String(body.mappedMetricLabel || 'Primary KPI'),
       });
+      this.ctx.waitUntil(this.fleetStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, integration: ds });
     }
 

@@ -183,6 +183,17 @@ export interface FleetAnalytics {
   storageDistribution: { optimal: number; moderate: number; critical: number };
 }
 
+export interface FleetSheetsSyncConfig {
+  enabled: boolean;
+  scriptUrl: string;
+  secretConfigured: boolean;
+  maskedSecret: string;
+  lastSyncAt?: string;
+  lastSyncStatus?: 'ok' | 'error';
+  lastSyncMessage?: string;
+  lastSyncedSpreadsheetName?: string;
+}
+
 export interface FleetSnapshot {
   devices: TVDevice[];
   groups: ScreenGroup[];
@@ -191,5 +202,6 @@ export interface FleetSnapshot {
   alerts: AlertNotification[];
   integrations: ApiDataSource[];
   analytics: FleetAnalytics;
+  sheetsSync?: FleetSheetsSyncConfig | null;
   serverTime: string;
 }

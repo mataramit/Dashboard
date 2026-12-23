@@ -2,6 +2,7 @@ import { authFetch } from '../services/authClient';
 import type {
   ApiDataSource,
   ContentSchedule,
+  FleetSheetsSyncConfig,
   FleetSnapshot,
   KioskLockPolicy,
   PendingAgentCommand,
@@ -347,6 +348,45 @@ export const fleetApi = {
       {
         method: 'POST',
         body: JSON.stringify({ integrationId, payload }),
+      }
+    ),
+
+  updateSheetsConfig: (payload: {
+    enabled?: boolean;
+    scriptUrl?: string;
+    scriptSecret?: string;
+    clearSecret?: boolean;
+  }) =>
+    requestJson<{ ok: boolean; sheetsSync: FleetSheetsSyncConfig; state: FleetSnapshot }>(
+      '/api/fleet/sheets/config',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  testSheetsConnection: (payload?: { scriptUrl?: string; scriptSecret?: string }) =>
+    requestJson<{ ok: boolean; message: string; spreadsheetName?: string; state: FleetSnapshot }>(
+      '/api/fleet/sheets/test',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {}),
+      }
+    ),
+
+  syncSheetsNow: () =>
+    requestJson<{ ok: boolean; message: string; spreadsheetName?: string; state: FleetSnapshot }>(
+      '/api/fleet/sheets/sync',
+      {
+        method: 'POST',
+      }
+    ),
+
+  pullFromSheets: () =>
+    requestJson<{ ok: boolean; message: string; spreadsheetName?: string; state: FleetSnapshot }>(
+      '/api/fleet/sheets/pull',
+      {
+        method: 'POST',
       }
     ),
 };

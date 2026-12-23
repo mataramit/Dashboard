@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -12,10 +12,18 @@ import {
   Trash2,
   Tv,
 } from 'lucide-react';
-import type { TVDevice } from '../../types/fleet';
+import { fleetApi } from '../../api/fleetApi';
+import type {
+  FleetSheetsSyncConfig,
+  FleetSnapshot,
+  TVDevice,
+} from '../../types/fleet';
+import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 
 interface TvSetupGuideViewProps {
   devices: TVDevice[];
+  sheetsSync?: FleetSheetsSyncConfig | null;
+  onSnapshotUpdate?: (next: FleetSnapshot) => void;
   onOpenAddTv: () => void;
   onClearDemo: () => Promise<void>;
   onSeedDemo: () => Promise<void>;
@@ -26,6 +34,8 @@ const DEFAULT_CLOUDFLARE_SERVER = 'https://aston-inn-mataram-dashboard.mataramit
 
 export function TvSetupGuideView({
   devices,
+  sheetsSync,
+  onSnapshotUpdate,
   onOpenAddTv,
   onClearDemo,
   onSeedDemo,
@@ -36,6 +46,117 @@ export function TvSetupGuideView({
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
   const [copiedServer, setCopiedServer] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const [sheetsEnabled, setSheetsEnabled] = useState(Boolean(sheetsSync?.enabled));
+  const [sheetsUrl, setSheetsUrl] = useState(sheetsSync?.scriptUrl ?? '');
+  const [sheetsSecretInput, setSheetsSecretInput] = useState('');
+  const [sheetsClearSecret, setSheetsClearSecret] = useState(false);
+  const [savingSheets, setSavingSheets] = useState(false);
+  const [testingSheets, setTestingSheets] = useState(false);
+  const [syncingSheets, setSyncingSheets] = useState(false);
+  const [pullingSheets, setPullingSheets] = useState(false);
+  const [sheetsNotice, setSheetsNotice] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setSheetsEnabled(Boolean(sheetsSync?.enabled));
+    setSheetsUrl(sheetsSync?.scriptUrl ?? '');
+  }, [sheetsSync?.enabled, sheetsSync?.scriptUrl]);
+
+  const handleSaveSheetsConfig = async () => {
+    setSavingSheets(true);
+    setSheetsNotice(null);
+    try {
+      const res = await fleetApi.updateSheetsConfig({
+        enabled: sheetsEnabled,
+        scriptUrl: sheetsUrl.trim(),
+        scriptSecret: sheetsSecretInput.trim() || undefined,
+        clearSecret: sheetsClearSecret,
+      });
+      setSheetsSecretInput('');
+      setSheetsClearSecret(false);
+      onSnapshotUpdate?.(res.state);
+      setSheetsNotice({
+        type: 'ok',
+        text: 'Konfigurasi Google Spreadsheet TV berhasil disimpan.',
+      });
+    } catch (err) {
+      setSheetsNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan konfigurasi Spreadsheet TV.',
+      });
+    } finally {
+      setSavingSheets(false);
+    }
+  };
+
+  const handleTestSheets = async () => {
+    setTestingSheets(true);
+    setSheetsNotice(null);
+    try {
+      const res = await fleetApi.testSheetsConnection({
+        scriptUrl: sheetsUrl.trim() || undefined,
+        scriptSecret: sheetsSecretInput.trim() || undefined,
+      });
+      onSnapshotUpdate?.(res.state);
+      setSheetsNotice({ type: 'ok', text: res.message });
+    } catch (err) {
+      setSheetsNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menguji koneksi Spreadsheet TV.',
+      });
+    } finally {
+      setTestingSheets(false);
+    }
+  };
+
+  const handleSyncSheetsNow = async () => {
+    setSyncingSheets(true);
+    setSheetsNotice(null);
+    try {
+      const res = await fleetApi.syncSheetsNow();
+      onSnapshotUpdate?.(res.state);
+      setSheetsNotice({ type: 'ok', text: res.message });
+    } catch (err) {
+      setSheetsNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyinkronkan data TV ke Spreadsheet.',
+      });
+    } finally {
+      setSyncingSheets(false);
+    }
+  };
+
+  const handlePullSheets = async () => {
+    setPullingSheets(true);
+    setSheetsNotice(null);
+    try {
+      const res = await fleetApi.pullFromSheets();
+      onSnapshotUpdate?.(res.state);
+      setSheetsNotice({ type: 'ok', text: res.message });
+    } catch (err) {
+      setSheetsNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memulihkan data TV dari Spreadsheet.',
+      });
+    } finally {
+      setPullingSheets(false);
+    }
+  };
 
   const cloudflareServerUrl =
     typeof window !== 'undefined' &&
@@ -340,6 +461,39 @@ export function TvSetupGuideView({
           <span>Lihat menu Manual → TV untuk panduan lengkap langkah pemasangan.</span>
         </div>
       </section>
+
+      {sheetsNotice && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-medium ${
+            sheetsNotice.type === 'ok'
+              ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+              : 'bg-red-500/15 border-red-400/35 text-red-200'
+          }`}
+        >
+          {sheetsNotice.text}
+        </div>
+      )}
+
+      <SpreadsheetSyncPanel
+        mode="tv"
+        config={sheetsSync ?? null}
+        enabled={sheetsEnabled}
+        webAppUrl={sheetsUrl}
+        secretInput={sheetsSecretInput}
+        clearSecret={sheetsClearSecret}
+        onEnabledChange={setSheetsEnabled}
+        onWebAppUrlChange={setSheetsUrl}
+        onSecretInputChange={setSheetsSecretInput}
+        onClearSecretChange={setSheetsClearSecret}
+        onSaveConfig={handleSaveSheetsConfig}
+        onTestConnection={handleTestSheets}
+        onSyncNow={handleSyncSheetsNow}
+        onPullFromSheets={handlePullSheets}
+        savingConfig={savingSheets}
+        testingConnection={testingSheets}
+        syncingNow={syncingSheets}
+        pullingNow={pullingSheets}
+      />
     </div>
   );
 }

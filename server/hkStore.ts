@@ -2,10 +2,15 @@ import fs from 'fs';
 import path from 'path';
 import {
   cloneDefaultHkPaAreas,
+  formatHkQuestionShiftsLabel,
+  getHkAreasForShift,
+  getHkQuestionsForShift,
   getHkShiftMeta,
   HK_SHIFT_KEYS,
+  isHkAllShiftsSelected,
   isHkPhotoModeRequiredFlag,
   normalizeHkPaPhotoMode,
+  normalizeHkPaQuestionShifts,
   normalizeHkPaQuestionType,
   resolveHkPhotoRequirement,
   type HkPaAreaTemplate,
@@ -354,6 +359,7 @@ function normalizeAreas(raw: unknown): HkPaAreaTemplate[] {
             ? qRec.required
             : true
           : undefined;
+      const normalizedShifts = normalizeHkPaQuestionShifts(qRec.shifts);
       questions.push({
         id: qId,
         label,
@@ -362,6 +368,9 @@ function normalizeAreas(raw: unknown): HkPaAreaTemplate[] {
           : {}),
         photoRequired: isHkPhotoModeRequiredFlag(photoMode),
         photoMode,
+        ...(!isHkAllShiftsSelected(normalizedShifts)
+          ? { shifts: normalizedShifts }
+          : {}),
       });
     }
 
@@ -638,8 +647,8 @@ export class HkStore {
     });
   }
 
-  private getActiveAreas(): HkPaAreaTemplate[] {
-    return this.state.areas.filter((a) => a.questions.length > 0);
+  private getActiveAreasForShift(shift: HkShiftKey): HkPaAreaTemplate[] {
+    return getHkAreasForShift(this.state.areas, shift);
   }
 
   private resolveDiskPhotoPath(photoId: string): string | null {
@@ -713,7 +722,7 @@ export class HkStore {
 
   computeShiftSummary(reportDate: string, shift: HkShiftKey): HkShiftSummary {
     const meta = getHkShiftMeta(shift);
-    const activeAreas = this.getActiveAreas();
+    const activeAreas = this.getActiveAreasForShift(shift);
     const activeAreaIdSet = new Set(activeAreas.map((a) => a.id));
     const totalAreas = activeAreas.length;
 
@@ -1012,6 +1021,13 @@ export class HkStore {
       throw new Error('Section shift wajib dipilih (Pagi, Sore, atau Malam).');
     }
 
+    const shiftQuestions = getHkQuestionsForShift(area, shift);
+    if (shiftQuestions.length === 0) {
+      throw new Error(
+        `Area "${area.title}" tidak memiliki pertanyaan untuk ${getHkShiftMeta(shift).label}.`
+      );
+    }
+
     const now = getHkWitaDateAndTime();
     const reportDate = sanitizeDateString(payload.reportDate, now.hkDate);
 
@@ -1038,7 +1054,7 @@ export class HkStore {
     const photosToSave: HkPendingPhotoUpload[] = [];
     const keptPhotoIds = new Set<string>();
 
-    for (const q of area.questions) {
+    for (const q of shiftQuestions) {
       const incoming = rawAnswers[q.id];
       const qType = normalizeHkPaQuestionType(q.type);
       let yesNoValue: 'yes' | 'no' | null = null;
@@ -1494,6 +1510,7 @@ export class HkStore {
       required?: unknown;
       photoRequired?: unknown;
       photoMode?: unknown;
+      shifts?: unknown;
     },
     actor: HkActorInfo
   ): HkPaQuestionTemplate {
@@ -1515,6 +1532,21 @@ export class HkStore {
           ? 'required'
           : 'optional'
         : rawPhotoMode;
+    let normalizedShifts: HkShiftKey[] = [...HK_SHIFT_KEYS];
+    if (payload.shifts !== undefined) {
+      if (!Array.isArray(payload.shifts)) {
+        throw new Error('Format section shift tidak valid.');
+      }
+      const valid = payload.shifts.filter(
+        (s): s is HkShiftKey => s === 'pagi' || s === 'sore' || s === 'malam'
+      );
+      if (valid.length === 0) {
+        throw new Error(
+          'Pilih minimal 1 section shift (Pagi, Sore, atau Malam).'
+        );
+      }
+      normalizedShifts = normalizeHkPaQuestionShifts(valid);
+    }
     const question: HkPaQuestionTemplate = {
       id: randomId(`${area.id}-q`),
       label,
@@ -1527,13 +1559,16 @@ export class HkStore {
         : {}),
       photoRequired: isHkPhotoModeRequiredFlag(photoMode),
       photoMode,
+      ...(!isHkAllShiftsSelected(normalizedShifts)
+        ? { shifts: normalizedShifts }
+        : {}),
     };
     area.questions.push(question);
 
     this.pushHistory({
       category: 'pa_settings',
       action: `Tambah Pertanyaan · ${area.title}`,
-      summary: `${actor.displayName} menambah pertanyaan "${label}" (${qType === 'text' ? 'Isian Teks' : 'Yes/No'}) pada ${area.title}`,
+      summary: `${actor.displayName} menambah pertanyaan "${label}" (${qType === 'text' ? 'Isian Teks' : 'Yes/No'} · ${formatHkQuestionShiftsLabel(question.shifts)}) pada ${area.title}`,
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department || 'Housekeeping',
@@ -1553,6 +1588,7 @@ export class HkStore {
       required?: unknown;
       photoRequired?: unknown;
       photoMode?: unknown;
+      shifts?: unknown;
     },
     actor: HkActorInfo
   ): HkPaQuestionTemplate {
@@ -1607,11 +1643,30 @@ export class HkStore {
       q.photoMode = collapsed;
       q.photoRequired = collapsed === 'required';
     }
+    if (patch.shifts !== undefined) {
+      if (!Array.isArray(patch.shifts)) {
+        throw new Error('Format section shift tidak valid.');
+      }
+      const valid = patch.shifts.filter(
+        (s): s is HkShiftKey => s === 'pagi' || s === 'sore' || s === 'malam'
+      );
+      if (valid.length === 0) {
+        throw new Error(
+          'Pilih minimal 1 section shift (Pagi, Sore, atau Malam).'
+        );
+      }
+      const normalizedShifts = normalizeHkPaQuestionShifts(valid);
+      if (isHkAllShiftsSelected(normalizedShifts)) {
+        delete q.shifts;
+      } else {
+        q.shifts = normalizedShifts;
+      }
+    }
 
     this.pushHistory({
       category: 'pa_settings',
       action: `Ubah Pertanyaan · ${area.title}`,
-      summary: `${actor.displayName} mengubah pertanyaan "${q.label}" pada ${area.title}`,
+      summary: `${actor.displayName} mengubah pertanyaan "${q.label}" (${formatHkQuestionShiftsLabel(q.shifts)}) pada ${area.title}`,
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department || 'Housekeeping',

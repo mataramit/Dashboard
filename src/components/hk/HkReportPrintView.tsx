@@ -14,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getHkAreasForShift,
+  getHkQuestionsForShift,
   getHkShiftMeta,
   HK_SHIFTS,
   normalizeHkPaQuestionType,
@@ -190,8 +192,9 @@ function computeClientShiftSummary(
   approval: HkPaShiftApproval | null
 ): HkShiftSummary {
   const shiftMeta = getHkShiftMeta(shiftKey);
-  const totalAreas = areas.length;
-  const activeAreaIds = new Set(areas.map((a) => a.id));
+  const shiftAreas = getHkAreasForShift(areas, shiftKey);
+  const totalAreas = shiftAreas.length;
+  const activeAreaIds = new Set(shiftAreas.map((a) => a.id));
 
   let submittedCount = 0;
   let yesCount = 0;
@@ -306,7 +309,7 @@ function getOrderedQuestionsForSubmission(
     [];
   const seen = new Set<string>();
   if (area) {
-    for (const q of area.questions) {
+    for (const q of getHkQuestionsForShift(area, sub.shift)) {
       result.push({
         id: q.id,
         label: q.label,
@@ -811,7 +814,9 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
         const shiftStatus = getHkStatusMeta(sum.status).label;
         for (const area of areas) {
           const sub = singleDateSubmissionLookup.get(`${sKey}__${area.id}`);
-          for (const q of area.questions) {
+          const qList = getHkQuestionsForShift(area, sKey);
+          if (qList.length === 0 && !sub) continue;
+          for (const q of qList) {
             const ans = sub?.answers?.[q.id];
             const formatted = formatHkAnswerForExport(q.type, ans);
             detailRows.push([
@@ -937,7 +942,7 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
             for (const area of areas) {
               const sub = singleDateSubmissionLookup.get(`${sKey}__${area.id}`);
               if (!sub) continue;
-              for (const q of area.questions) {
+              for (const q of getHkQuestionsForShift(area, sKey)) {
                 const pid = sub.answers?.[q.id]?.photoId;
                 if (pid) photoIds.add(pid);
               }
@@ -1216,7 +1221,9 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
 
             for (const area of areas) {
               const sub = singleDateSubmissionLookup.get(`${sKey}__${area.id}`);
-              for (const q of area.questions) {
+              const qList = getHkQuestionsForShift(area, sKey);
+              if (qList.length === 0 && !sub) continue;
+              for (const q of qList) {
                 const ans = sub?.answers?.[q.id];
                 const formatted = formatHkAnswerForExport(q.type, ans);
                 const rowIndex = bodyRows.length;
@@ -1924,7 +1931,8 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                               const sub = singleDateSubmissionLookup.get(
                                 `${sKey}__${area.id}`
                               );
-                              const qList = area.questions;
+                              const qList = getHkQuestionsForShift(area, sKey);
+                              if (qList.length === 0 && !sub) return null;
                               return qList.map((q, qIdx) => {
                                 const ans = sub?.answers?.[q.id];
                                 return (

@@ -405,6 +405,7 @@ export async function createHkPaQuestion(
     required?: boolean;
     photoRequired?: boolean;
     photoMode?: HkPaPhotoMode;
+    shifts?: HkShiftKey[];
   }
 ): Promise<{
   ok: boolean;
@@ -431,6 +432,7 @@ export async function updateHkPaQuestion(
     required?: boolean;
     photoRequired?: boolean;
     photoMode?: HkPaPhotoMode;
+    shifts?: HkShiftKey[];
   }
 ): Promise<{
   ok: boolean;

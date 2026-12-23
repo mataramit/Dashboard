@@ -30,13 +30,19 @@ import {
   X,
 } from 'lucide-react';
 import {
+  formatHkQuestionShiftsLabel,
+  getHkAreasForShift,
   getHkPhotoModeShortLabel,
+  getHkQuestionsForShift,
   getHkShiftMeta,
   HK_PA_PHOTO_MODE_OPTIONS,
   HK_PA_QUESTION_TYPE_OPTIONS,
+  HK_SHIFT_KEYS,
   HK_SHIFTS,
+  isHkAllShiftsSelected,
   isHkPhotoModeRequiredFlag,
   normalizeHkPaPhotoMode,
+  normalizeHkPaQuestionShifts,
   normalizeHkPaQuestionType,
   resolveHkPhotoRequirement,
   type HkPaAreaTemplate,
@@ -93,6 +99,21 @@ function detectDefaultShiftByWita(): HkShiftKey {
   if (hour >= 7 && hour < 15) return 'pagi';
   if (hour >= 15 && hour < 23) return 'sore';
   return 'malam';
+}
+
+function toggleShiftSelection(
+  current: HkShiftKey[],
+  target: HkShiftKey
+): HkShiftKey[] {
+  const normalized = normalizeHkPaQuestionShifts(current);
+  const exists = normalized.includes(target);
+  if (exists && normalized.length <= 1) {
+    return normalized;
+  }
+  const next = exists
+    ? normalized.filter((k) => k !== target)
+    : [...normalized, target];
+  return HK_SHIFT_KEYS.filter((k) => next.includes(k));
 }
 
 export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
@@ -194,6 +215,9 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
   const [newQuestionPhotoModeByArea, setNewQuestionPhotoModeByArea] = useState<
     Record<string, HkPaPhotoMode>
   >({});
+  const [newQuestionShiftsByArea, setNewQuestionShiftsByArea] = useState<
+    Record<string, HkShiftKey[]>
+  >({});
   const [editingQuestion, setEditingQuestion] = useState<{
     areaId: string;
     questionId: string;
@@ -202,6 +226,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     required: boolean;
     photoRequired: boolean;
     photoMode: HkPaPhotoMode;
+    shifts: HkShiftKey[];
   } | null>(null);
   const [settingsBusyId, setSettingsBusyId] = useState<string | null>(null);
   const [settingsExpandedAreaId, setSettingsExpandedAreaId] = useState<
@@ -274,6 +299,10 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
 
   const effectiveDate = snapshot?.selectedDate || selectedDate || '';
   const areas = useMemo(() => snapshot?.areas ?? [], [snapshot?.areas]);
+  const areasForActiveShift = useMemo(
+    () => getHkAreasForShift(areas, activeShift),
+    [areas, activeShift]
+  );
   const currentShiftSummary: HkShiftSummary | null =
     snapshot?.shiftSummaries?.[activeShift] ?? null;
 
@@ -287,6 +316,16 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     }
     return map;
   }, [activeShift, effectiveDate, snapshot]);
+
+  const leaderAreasForShift = useMemo(
+    () =>
+      areas.filter(
+        (area) =>
+          getHkQuestionsForShift(area, activeShift).length > 0 ||
+          submissionMapForShift.has(area.id)
+      ),
+    [areas, activeShift, submissionMapForShift]
+  );
 
   const pendingLeaderCount = useMemo(() => {
     if (!snapshot) return 0;
@@ -302,7 +341,8 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       const existingSub = submissionMapForShift.get(area.id);
       const result: Record<string, HkAnswerDraft> = {};
 
-      for (const q of area.questions) {
+      const shiftQuestions = getHkQuestionsForShift(area, activeShift);
+      for (const q of shiftQuestions) {
         if (existingDraft && existingDraft[q.id]) {
           result[q.id] = existingDraft[q.id];
         } else if (existingSub?.answers?.[q.id]) {
@@ -403,7 +443,16 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       }
     > = {};
 
-    for (const q of area.questions) {
+    const shiftQuestions = getHkQuestionsForShift(area, activeShift);
+    if (shiftQuestions.length === 0) {
+      setAreaSubmitErrors((prev) => ({
+        ...prev,
+        [key]: `Area ini tidak memiliki pertanyaan untuk ${getHkShiftMeta(activeShift).label}.`,
+      }));
+      return;
+    }
+
+    for (const q of shiftQuestions) {
       const entry = draft[q.id];
       const qType = normalizeHkPaQuestionType(q.type);
       if (qType === 'text') {
@@ -583,7 +632,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
 
   const filteredAreas = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return areas.filter((area) => {
+    return areasForActiveShift.filter((area) => {
       const sub = submissionMapForShift.get(area.id);
       if (areaFilter === 'pending' && sub) return false;
       if (areaFilter === 'done' && !sub) return false;
@@ -594,12 +643,13 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
         if (!hasNo) return false;
       }
       if (!q) return true;
+      const shiftQuestions = getHkQuestionsForShift(area, activeShift);
       return (
         area.title.toLowerCase().includes(q) ||
-        area.questions.some((qu) => qu.label.toLowerCase().includes(q))
+        shiftQuestions.some((qu) => qu.label.toLowerCase().includes(q))
       );
     });
-  }, [areaFilter, areas, searchQuery, submissionMapForShift]);
+  }, [activeShift, areaFilter, areasForActiveShift, searchQuery, submissionMapForShift]);
 
   // Settings Handlers
   const handleAddArea = async (e: React.FormEvent) => {
@@ -695,16 +745,22 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
             : 'optional'
           : rawPhotoMode;
       const textRequired = newQuestionRequiredByArea[areaId] ?? true;
+      const selectedShifts = normalizeHkPaQuestionShifts(
+        newQuestionShiftsByArea[areaId]
+      );
       const res = await createHkPaQuestion(areaId, {
         label,
         type: qType,
         ...(qType === 'text' ? { required: textRequired } : {}),
         photoRequired: isHkPhotoModeRequiredFlag(photoMode),
         photoMode,
+        shifts: selectedShifts,
       });
       setSnapshot(res.state);
       setNewQuestionByArea((prev) => ({ ...prev, [areaId]: '' }));
-      setNotice(`Pertanyaan "${res.question.label}" ditambahkan.`);
+      setNotice(
+        `Pertanyaan "${res.question.label}" (${formatHkQuestionShiftsLabel(res.question.shifts)}) ditambahkan.`
+      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Gagal menambah pertanyaan.'
@@ -736,6 +792,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
             : {}),
           photoRequired: isHkPhotoModeRequiredFlag(nextPhotoMode),
           photoMode: nextPhotoMode,
+          shifts: normalizeHkPaQuestionShifts(editingQuestion.shifts),
         }
       );
       setSnapshot(res.state);
@@ -1198,13 +1255,14 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                   [
                     {
                       id: 'all',
-                      label: `Semua Area (${areas.length})`,
+                      label: `Semua Area (${areasForActiveShift.length})`,
                     },
                     {
                       id: 'pending',
                       label: `Belum Submit (${Math.max(
                         0,
-                        areas.length - currentShiftSummary.submittedCount
+                        areasForActiveShift.length -
+                          currentShiftSummary.submittedCount
                       )})`,
                     },
                     {
@@ -1261,6 +1319,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                   currentShiftSummary.status === 'approved';
                 const isSubmitting = submittingAreaKey === key;
                 const areaErr = areaSubmitErrors[key];
+                const shiftQuestions = getHkQuestionsForShift(area, activeShift);
 
                 const canDeleteThisSub = Boolean(
                   sub &&
@@ -1336,11 +1395,11 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                           <p className="text-xs text-slate-300">
                             {sub ? (
                               <span className="tabular-nums">
-                                Pembuat: <strong className="text-white">{sub.staffName}</strong> · Jam Kerja: <strong className="text-[#E7C675]">{sub.submittedTimeWita}</strong> · {area.questions.length} item checklist
+                                Pembuat: <strong className="text-white">{sub.staffName}</strong> · Jam Kerja: <strong className="text-[#E7C675]">{sub.submittedTimeWita}</strong> · {shiftQuestions.length} item checklist
                               </span>
                             ) : (
                               <span>
-                                {area.questions.length} pertanyaan · Foto bukti wajib diunggah
+                                {shiftQuestions.length} pertanyaan untuk {getHkShiftMeta(activeShift).shortLabel} · Foto bukti sesuai aturan item
                               </span>
                             )}
                           </p>
@@ -1378,7 +1437,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                         )}
 
                         <div className="space-y-3">
-                          {area.questions.map((q, qIdx) => {
+                          {shiftQuestions.map((q, qIdx) => {
                             const entry = draft[q.id] || {
                               yesNo: null,
                               textValue: '',
@@ -1393,6 +1452,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                             const hasPhoto = Boolean(
                               entry.photoDataUrl || entry.photoId
                             );
+                            const isCustomShifts = !isHkAllShiftsSelected(q.shifts);
                             return (
                               <div
                                 key={q.id}
@@ -1403,6 +1463,11 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                     <p className="text-xs sm:text-sm font-bold text-white">
                                       {qIdx + 1}. {q.label}
                                     </p>
+                                    {isCustomShifts && (
+                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md border bg-[#D4A853]/15 text-[#E7C675] border-[#D4A853]/40">
+                                        {formatHkQuestionShiftsLabel(q.shifts)}
+                                      </span>
+                                    )}
                                     {isTextQuestion && (
                                       <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md border bg-sky-500/15 text-sky-200 border-sky-400/35">
                                         {q.required === false
@@ -1956,7 +2021,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                     /{currentShiftSummary.totalAreas} area):
                   </p>
                   <div className="divide-y divide-[#1E3A63] rounded-xl border border-[#1E3A63] bg-[#0E2242] overflow-hidden">
-                    {areas.map((area) => {
+                    {leaderAreasForShift.map((area) => {
                       const sub = submissionMapForShift.get(area.id);
                       const openArea = leaderInspectAreaId === area.id;
                       const noCount = sub
@@ -2007,7 +2072,18 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
 
                           {sub && openArea && (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
-                              {area.questions.map((q) => {
+                              {(() => {
+                                const shiftQs = getHkQuestionsForShift(area, activeShift);
+                                const qIds = new Set(shiftQs.map((item) => item.id));
+                                const extraQs = Object.entries(sub.answers || {})
+                                  .filter(([id]) => !qIds.has(id))
+                                  .map(([id, a]) => ({
+                                    id,
+                                    label: a.questionLabelSnapshot || id,
+                                    type: a.questionTypeSnapshot,
+                                  }));
+                                return [...shiftQs, ...extraQs];
+                              })().map((q) => {
                                 const ans = sub.answers[q.id];
                                 return (
                                   <div
@@ -2131,7 +2207,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 <span>Pengaturan Area & Pertanyaan HK PA</span>
               </h2>
               <p className="text-xs text-slate-300 mt-0.5">
-                Tambah, edit, urutkan, atau hapus pertanyaan checklist. Perubahan otomatis berlaku untuk seluruh Section (Pagi, Sore, dan Malam).
+                Tambah, edit, urutkan, atau hapus pertanyaan checklist. Setiap pertanyaan dapat ditampilkan di semua section atau khusus section tertentu (Pagi, Sore, Malam, atau kombinasinya).
               </p>
             </div>
 
@@ -2441,6 +2517,67 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                         ))
                                       )}
                                     </select>
+                                    <div
+                                      role="group"
+                                      aria-label="Pilih section shift untuk pertanyaan"
+                                      className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-[#0E2242] border border-[#254578] p-1"
+                                    >
+                                      {(() => {
+                                        const allSelected = isHkAllShiftsSelected(
+                                          editingQuestion.shifts
+                                        );
+                                        return (
+                                          <>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setEditingQuestion({
+                                                  ...editingQuestion,
+                                                  shifts: [...HK_SHIFT_KEYS],
+                                                })
+                                              }
+                                              className={`min-h-[28px] px-2 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                                                allSelected
+                                                  ? 'bg-[#D4A853] text-[#081428]'
+                                                  : 'text-slate-300 hover:bg-[#132B52] hover:text-white'
+                                              }`}
+                                            >
+                                              Semua
+                                            </button>
+                                            {HK_SHIFTS.map((s) => {
+                                              const active =
+                                                editingQuestion.shifts.includes(
+                                                  s.key
+                                                );
+                                              return (
+                                                <button
+                                                  key={s.key}
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setEditingQuestion({
+                                                      ...editingQuestion,
+                                                      shifts: toggleShiftSelection(
+                                                        editingQuestion.shifts,
+                                                        s.key
+                                                      ),
+                                                    })
+                                                  }
+                                                  className={`min-h-[28px] px-2 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                                    active && !allSelected
+                                                      ? 'bg-sky-500/25 border-sky-400/60 text-sky-100'
+                                                      : active
+                                                        ? 'bg-[#132B52] border-[#254578] text-slate-200 hover:border-sky-400/50'
+                                                        : 'border-transparent text-slate-400 hover:bg-[#132B52] hover:text-slate-200'
+                                                  }`}
+                                                >
+                                                  {s.shortLabel}
+                                                </button>
+                                              );
+                                            })}
+                                          </>
+                                        );
+                                      })()}
+                                    </div>
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -2493,6 +2630,15 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                           }`}
                                         >
                                           {getHkPhotoModeShortLabel(q)}
+                                        </span>
+                                        <span
+                                          className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                                            isHkAllShiftsSelected(q.shifts)
+                                              ? 'bg-[#132B52] border-[#254578] text-slate-300'
+                                              : 'bg-[#D4A853]/15 border-[#D4A853]/45 text-[#E7C675]'
+                                          }`}
+                                        >
+                                          {formatHkQuestionShiftsLabel(q.shifts)}
                                         </span>
                                       </div>
                                     </div>
@@ -2559,6 +2705,9 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                                 photoMode
                                               ),
                                             photoMode,
+                                            shifts: normalizeHkPaQuestionShifts(
+                                              q.shifts
+                                            ),
                                           });
                                         }}
                                         aria-label="Edit pertanyaan"
@@ -2698,6 +2847,68 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                               ))
                             )}
                           </select>
+                          <div
+                            role="group"
+                            aria-label="Section shift pertanyaan baru"
+                            className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-[#0B1B36] border border-[#254578] p-1"
+                          >
+                            {(() => {
+                              const currentShifts = normalizeHkPaQuestionShifts(
+                                newQuestionShiftsByArea[area.id]
+                              );
+                              const allSelected =
+                                isHkAllShiftsSelected(currentShifts);
+                              return (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setNewQuestionShiftsByArea((prev) => ({
+                                        ...prev,
+                                        [area.id]: [...HK_SHIFT_KEYS],
+                                      }))
+                                    }
+                                    className={`min-h-[28px] px-2 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                                      allSelected
+                                        ? 'bg-[#D4A853] text-[#081428]'
+                                        : 'text-slate-300 hover:bg-[#132B52] hover:text-white'
+                                    }`}
+                                  >
+                                    Semua
+                                  </button>
+                                  {HK_SHIFTS.map((s) => {
+                                    const active = currentShifts.includes(s.key);
+                                    return (
+                                      <button
+                                        key={s.key}
+                                        type="button"
+                                        onClick={() =>
+                                          setNewQuestionShiftsByArea((prev) => ({
+                                            ...prev,
+                                            [area.id]: toggleShiftSelection(
+                                              normalizeHkPaQuestionShifts(
+                                                prev[area.id]
+                                              ),
+                                              s.key
+                                            ),
+                                          }))
+                                        }
+                                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                          active && !allSelected
+                                            ? 'bg-sky-500/25 border-sky-400/60 text-sky-100'
+                                            : active
+                                              ? 'bg-[#132B52] border-[#254578] text-slate-200 hover:border-sky-400/50'
+                                              : 'border-transparent text-slate-400 hover:bg-[#132B52] hover:text-slate-200'
+                                        }`}
+                                      >
+                                        {s.shortLabel}
+                                      </button>
+                                    );
+                                  })}
+                                </>
+                              );
+                            })()}
+                          </div>
                           <button
                             type="button"
                             disabled={

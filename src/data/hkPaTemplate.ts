@@ -97,6 +97,64 @@ export interface HkPaQuestionTemplate {
   required?: boolean;
   photoRequired: boolean;
   photoMode?: HkPaPhotoMode;
+  shifts?: HkShiftKey[];
+}
+
+export function normalizeHkPaQuestionShifts(raw: unknown): HkShiftKey[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [...HK_SHIFT_KEYS];
+  }
+  const set = new Set<HkShiftKey>();
+  for (const item of raw) {
+    if (item === 'pagi' || item === 'sore' || item === 'malam') {
+      set.add(item);
+    }
+  }
+  if (set.size === 0) {
+    return [...HK_SHIFT_KEYS];
+  }
+  return HK_SHIFT_KEYS.filter((k) => set.has(k));
+}
+
+export function isHkAllShiftsSelected(shifts?: HkShiftKey[]): boolean {
+  if (!Array.isArray(shifts) || shifts.length === 0) return true;
+  const set = new Set(shifts);
+  return HK_SHIFT_KEYS.every((k) => set.has(k));
+}
+
+export function isHkQuestionActiveForShift(
+  question: Pick<HkPaQuestionTemplate, 'shifts'>,
+  shift: HkShiftKey
+): boolean {
+  if (!Array.isArray(question.shifts) || question.shifts.length === 0) {
+    return true;
+  }
+  return question.shifts.includes(shift);
+}
+
+export function getHkQuestionsForShift(
+  area: Pick<HkPaAreaTemplate, 'questions'>,
+  shift: HkShiftKey
+): HkPaQuestionTemplate[] {
+  return area.questions.filter((q) => isHkQuestionActiveForShift(q, shift));
+}
+
+export function getHkAreasForShift(
+  areas: HkPaAreaTemplate[],
+  shift: HkShiftKey
+): HkPaAreaTemplate[] {
+  return areas.filter((a) => getHkQuestionsForShift(a, shift).length > 0);
+}
+
+export function formatHkQuestionShiftsLabel(shifts?: HkShiftKey[]): string {
+  const normalized = normalizeHkPaQuestionShifts(shifts);
+  if (normalized.length === HK_SHIFT_KEYS.length) {
+    return 'Semua Section';
+  }
+  const labels = normalized.map((k) => getHkShiftMeta(k).shortLabel);
+  if (labels.length === 1) return labels[0];
+  if (labels.length === 2) return `${labels[0]} & ${labels[1]}`;
+  return labels.join(', ');
 }
 
 export function normalizeHkPaPhotoMode(

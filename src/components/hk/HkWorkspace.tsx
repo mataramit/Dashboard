@@ -81,6 +81,8 @@ import { HkRoomInspectionPanel } from './HkRoomInspectionPanel';
 import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 
 export type HkSubTab = 'pa' | 'room' | 'leader' | 'report' | 'settings';
+type HkMainTab = 'pa' | 'room';
+type PaMode = 'checklist' | 'approval' | 'report' | 'settings';
 
 interface HkWorkspaceProps {
   user: AuthUserSession | null;
@@ -106,6 +108,11 @@ function toggleShiftSelection(
   target: HkShiftKey
 ): HkShiftKey[] {
   const normalized = normalizeHkPaQuestionShifts(current);
+  // When "Semua" (all 3 shifts) is active, clicking a single shift switches
+  // straight to that shift instead of unchecking it into the other two.
+  if (isHkAllShiftsSelected(normalized)) {
+    return [target];
+  }
   const exists = normalized.includes(target);
   if (exists && normalized.length <= 1) {
     return normalized;
@@ -114,6 +121,15 @@ function toggleShiftSelection(
     ? normalized.filter((k) => k !== target)
     : [...normalized, target];
   return HK_SHIFT_KEYS.filter((k) => next.includes(k));
+}
+
+function isSameHkShifts(
+  a?: HkShiftKey[],
+  b?: HkShiftKey[]
+): boolean {
+  const na = normalizeHkPaQuestionShifts(a);
+  const nb = normalizeHkPaQuestionShifts(b);
+  return na.length === nb.length && na.every((k, i) => k === nb[i]);
 }
 
 export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
@@ -133,27 +149,21 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
   const canSettings = isOwner || perms.has('hk-settings');
 
   const availableTabs = useMemo(() => {
-    const list: Array<{ id: HkSubTab; label: string; badge?: number }> = [];
+    const list: Array<{ id: HkMainTab; label: string }> = [];
     if (canPa) {
       list.push({ id: 'pa', label: 'PA · Public Area' });
     }
     if (canRoom) {
       list.push({ id: 'room', label: 'Room Inspection' });
     }
-    if (canLeader) {
-      list.push({ id: 'leader', label: 'Approval PA' });
-    }
-    if (canPa) {
-      list.push({ id: 'report', label: 'Laporan PA' });
-    }
-    if (canSettings) {
-      list.push({ id: 'settings', label: 'Pengaturan' });
-    }
     return list;
-  }, [canLeader, canPa, canRoom, canSettings]);
+  }, [canPa, canRoom]);
 
-  const [activeSubTab, setActiveSubTab] = useState<HkSubTab>(() =>
-    canPa ? 'pa' : canRoom ? 'room' : 'settings'
+  const [activeSubTab, setActiveSubTab] = useState<HkMainTab>(() =>
+    canPa ? 'pa' : 'room'
+  );
+  const [paMode, setPaMode] = useState<PaMode>(() =>
+    canPa ? 'checklist' : canLeader ? 'approval' : 'report'
   );
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [activeShift, setActiveShift] = useState<HkShiftKey>(() =>
@@ -252,16 +262,47 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
 
   useEffect(() => {
     if (!requestedSubTab) return;
-    if (availableTabs.some((t) => t.id === requestedSubTab.tab)) {
-      setActiveSubTab(requestedSubTab.tab);
+    if (requestedSubTab.tab === 'room') {
+      if (canRoom) setActiveSubTab('room');
+      return;
     }
-  }, [availableTabs, requestedSubTab]);
+    if (requestedSubTab.tab === 'leader') {
+      if (canLeader && canPa) {
+        setActiveSubTab('pa');
+        setPaMode('approval');
+      }
+      return;
+    }
+    if (requestedSubTab.tab === 'report') {
+      if (canPa) {
+        setActiveSubTab('pa');
+        setPaMode('report');
+      }
+      return;
+    }
+    if (requestedSubTab.tab === 'settings') {
+      if (canSettings && canPa) {
+        setActiveSubTab('pa');
+        setPaMode('settings');
+      }
+      return;
+    }
+    if (canPa) {
+      setActiveSubTab('pa');
+      setPaMode('checklist');
+    }
+  }, [canLeader, canPa, canRoom, canSettings, requestedSubTab]);
 
   useEffect(() => {
     if (!availableTabs.some((t) => t.id === activeSubTab) && availableTabs[0]) {
       setActiveSubTab(availableTabs[0].id);
     }
   }, [activeSubTab, availableTabs]);
+
+  useEffect(() => {
+    if (paMode === 'approval' && !canLeader) setPaMode('checklist');
+    else if (paMode === 'settings' && !canSettings) setPaMode('checklist');
+  }, [canLeader, canSettings, paMode]);
 
   const loadState = useCallback(
     async (dateOverride?: string, silent = false) => {
@@ -758,9 +799,15 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       });
       setSnapshot(res.state);
       setNewQuestionByArea((prev) => ({ ...prev, [areaId]: '' }));
-      setNotice(
-        `Pertanyaan "${res.question.label}" (${formatHkQuestionShiftsLabel(res.question.shifts)}) ditambahkan.`
-      );
+      if (!isSameHkShifts(selectedShifts, res.question.shifts)) {
+        setError(
+          `Section "${formatHkQuestionShiftsLabel(selectedShifts)}" belum tersimpan oleh server (kembali ke ${formatHkQuestionShiftsLabel(res.question.shifts)}). Pastikan file backend server/hkStore.ts terbaru sudah di-deploy.`
+        );
+      } else {
+        setNotice(
+          `Pertanyaan "${res.question.label}" (${formatHkQuestionShiftsLabel(res.question.shifts)}) ditambahkan.`
+        );
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Gagal menambah pertanyaan.'
@@ -775,6 +822,9 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     setSettingsBusyId(editingQuestion.questionId);
     setError(null);
     try {
+      const requestedShifts = normalizeHkPaQuestionShifts(
+        editingQuestion.shifts
+      );
       const nextPhotoMode: HkPaPhotoMode =
         editingQuestion.type === 'text'
           ? isHkPhotoModeRequiredFlag(editingQuestion.photoMode)
@@ -792,12 +842,20 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
             : {}),
           photoRequired: isHkPhotoModeRequiredFlag(nextPhotoMode),
           photoMode: nextPhotoMode,
-          shifts: normalizeHkPaQuestionShifts(editingQuestion.shifts),
+          shifts: requestedShifts,
         }
       );
       setSnapshot(res.state);
       setEditingQuestion(null);
-      setNotice('Pertanyaan checklist diperbarui.');
+      if (!isSameHkShifts(requestedShifts, res.question.shifts)) {
+        setError(
+          `Section "${formatHkQuestionShiftsLabel(requestedShifts)}" belum tersimpan oleh server (kembali ke ${formatHkQuestionShiftsLabel(res.question.shifts)}). Pastikan file backend server/hkStore.ts terbaru sudah di-deploy.`
+        );
+      } else {
+        setNotice(
+          `Pertanyaan "${res.question.label}" (${formatHkQuestionShiftsLabel(res.question.shifts)}) diperbarui.`
+        );
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Gagal memperbarui pertanyaan.'
@@ -955,10 +1013,10 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
             </div>
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-bold text-white tracking-tight">
-                Housekeeping · Public Area (PA)
+                Housekeeping
               </h1>
               <p className="text-xs text-slate-300 mt-0.5">
-                Checklist area publik per shift Pagi, Sore, Malam · Submit partial per area · Approval HK Leader
+                Public Area (PA) & Room Inspection · Checklist, Approval Leader, Laporan & Pengaturan
               </p>
             </div>
           </div>
@@ -978,12 +1036,12 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Sub-menu Tabs */}
+        {/* Top HK Module Tabs: PA & Room Inspection */}
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#1E3A63]">
           {availableTabs.map((tab) => {
             const active = activeSubTab === tab.id;
             const badgeCount =
-              tab.id === 'leader'
+              tab.id === 'pa' && canLeader
                 ? pendingLeaderCount
                 : tab.id === 'room' && canRoomLeader
                   ? snapshot?.pendingRoomApprovalsCount ?? 0
@@ -1001,9 +1059,6 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
               >
                 {tab.id === 'pa' && <ClipboardCheck className="w-4 h-4" />}
                 {tab.id === 'room' && <BedDouble className="w-4 h-4" />}
-                {tab.id === 'leader' && <ShieldCheck className="w-4 h-4" />}
-                {tab.id === 'report' && <FileSpreadsheet className="w-4 h-4" />}
-                {tab.id === 'settings' && <Settings className="w-4 h-4" />}
                 <span>{tab.label}</span>
                 {typeof badgeCount === 'number' && badgeCount > 0 && (
                   <span
@@ -1076,9 +1131,99 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       )}
 
       {/* ==================================================================== */}
-      {/* SUB-MENU 1: PA CHECKLIST (PAGI / SORE / MALAM + PARTIAL SUBMIT)     */}
+      {/* SUB-MENU: PA · PUBLIC AREA (CHECKLIST / APPROVAL / LAPORAN / SETTING)*/}
       {/* ==================================================================== */}
-      {activeSubTab === 'pa' && snapshot && currentShiftSummary && (
+      {activeSubTab === 'pa' && canPa && snapshot && (
+        <div className="space-y-4">
+          {/* PA Mode Header (matches Room Inspection structure) */}
+          <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#D4A853]/15 border border-[#D4A853]/40 flex items-center justify-center">
+                  <ClipboardCheck className="w-4.5 h-4.5 text-[#E7C675]" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-white">
+                    PA · Public Area Check List
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    {areas.length} area · Shift Pagi, Sore, Malam · Submit partial per area · Approval HK Leader
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPaMode('checklist')}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    paMode === 'checklist'
+                      ? 'bg-[#D4A853] text-[#081428]'
+                      : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
+                  }`}
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  <span>Checklist PA</span>
+                </button>
+                {canLeader && (
+                  <button
+                    type="button"
+                    onClick={() => setPaMode('approval')}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      paMode === 'approval'
+                        ? 'bg-[#D4A853] text-[#081428]'
+                        : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Approval Leader</span>
+                    {pendingLeaderCount > 0 && (
+                      <span
+                        className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center ${
+                          paMode === 'approval'
+                            ? 'bg-[#081428] text-[#E7C675]'
+                            : 'bg-amber-400 text-[#081428]'
+                        }`}
+                      >
+                        {pendingLeaderCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPaMode('report')}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    paMode === 'report'
+                      ? 'bg-[#D4A853] text-[#081428]'
+                      : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Laporan</span>
+                </button>
+                {canSettings && (
+                  <button
+                    type="button"
+                    onClick={() => setPaMode('settings')}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      paMode === 'settings'
+                        ? 'bg-[#D4A853] text-[#081428]'
+                        : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
+                    }`}
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    <span>Pengaturan</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
+      {/* ==================================================================== */}
+      {/* PA MODE 1: CHECKLIST (PAGI / SORE / MALAM + PARTIAL SUBMIT)          */}
+      {/* ==================================================================== */}
+      {paMode === 'checklist' && currentShiftSummary && (
         <div className="space-y-4">
           {/* Date & Shift Section Selector */}
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
@@ -1225,7 +1370,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 {canLeader && (
                   <button
                     type="button"
-                    onClick={() => setActiveSubTab('leader')}
+                    onClick={() => setPaMode('approval')}
                     className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <ShieldCheck className="w-4 h-4" />
@@ -1780,9 +1925,9 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       )}
 
       {/* ==================================================================== */}
-      {/* SUB-MENU 2: LEADER APPROVAL QUEUE & VERIFICATION                      */}
+      {/* PA MODE 2: LEADER APPROVAL QUEUE & VERIFICATION                      */}
       {/* ==================================================================== */}
-      {activeSubTab === 'leader' && canLeader && snapshot && (
+      {paMode === 'approval' && canLeader && (
         <div className="space-y-4">
           {/* Pending & In-Progress Queue Across Dates */}
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
@@ -2182,9 +2327,9 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       )}
 
       {/* ==================================================================== */}
-      {/* SUB-MENU 3: BEAUTIFUL REPORT + EXCEL / PDF / GSHEET / PRINT          */}
+      {/* PA MODE 3: BEAUTIFUL REPORT + EXCEL / PDF / GSHEET / PRINT           */}
       {/* ==================================================================== */}
-      {activeSubTab === 'report' && snapshot && (
+      {paMode === 'report' && (
         <HkReportPrintView
           todayDate={snapshot.todayDate}
           reportDate={effectiveDate}
@@ -2196,9 +2341,9 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       )}
 
       {/* ==================================================================== */}
-      {/* SUB-MENU 4: PENGATURAN PERTANYAAN & AREA PA                          */}
+      {/* PA MODE 4: PENGATURAN PERTANYAAN & AREA PA                           */}
       {/* ==================================================================== */}
-      {activeSubTab === 'settings' && canSettings && snapshot && (
+      {paMode === 'settings' && canSettings && (
         <div className="space-y-4">
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
             <div>
@@ -2523,57 +2668,85 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                       className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-[#0E2242] border border-[#254578] p-1"
                                     >
                                       {(() => {
-                                        const allSelected = isHkAllShiftsSelected(
-                                          editingQuestion.shifts
-                                        );
+                                        const normalizedEditShifts =
+                                          normalizeHkPaQuestionShifts(
+                                            editingQuestion.shifts
+                                          );
+                                        const allSelected =
+                                          isHkAllShiftsSelected(
+                                            normalizedEditShifts
+                                          );
                                         return (
                                           <>
                                             <button
                                               type="button"
+                                              aria-pressed={allSelected}
                                               onClick={() =>
-                                                setEditingQuestion({
-                                                  ...editingQuestion,
-                                                  shifts: [...HK_SHIFT_KEYS],
-                                                })
+                                                setEditingQuestion((prev) =>
+                                                  prev
+                                                    ? {
+                                                        ...prev,
+                                                        shifts: [
+                                                          ...HK_SHIFT_KEYS,
+                                                        ],
+                                                      }
+                                                    : prev
+                                                )
                                               }
-                                              className={`min-h-[28px] px-2 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                                              className={`min-h-[28px] px-2 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
                                                 allSelected
                                                   ? 'bg-[#D4A853] text-[#081428]'
                                                   : 'text-slate-300 hover:bg-[#132B52] hover:text-white'
                                               }`}
                                             >
+                                              {allSelected && (
+                                                <Check className="w-3 h-3" />
+                                              )}
                                               Semua
                                             </button>
                                             {HK_SHIFTS.map((s) => {
                                               const active =
-                                                editingQuestion.shifts.includes(
+                                                !allSelected &&
+                                                normalizedEditShifts.includes(
                                                   s.key
                                                 );
                                               return (
                                                 <button
                                                   key={s.key}
                                                   type="button"
+                                                  aria-pressed={active}
                                                   onClick={() =>
-                                                    setEditingQuestion({
-                                                      ...editingQuestion,
-                                                      shifts: toggleShiftSelection(
-                                                        editingQuestion.shifts,
-                                                        s.key
-                                                      ),
-                                                    })
+                                                    setEditingQuestion((prev) =>
+                                                      prev
+                                                        ? {
+                                                            ...prev,
+                                                            shifts:
+                                                              toggleShiftSelection(
+                                                                prev.shifts,
+                                                                s.key
+                                                              ),
+                                                          }
+                                                        : prev
+                                                    )
                                                   }
-                                                  className={`min-h-[28px] px-2 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
-                                                    active && !allSelected
+                                                  className={`min-h-[28px] px-2 rounded-md text-[11px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                                                    active
                                                       ? 'bg-sky-500/25 border-sky-400/60 text-sky-100'
-                                                      : active
-                                                        ? 'bg-[#132B52] border-[#254578] text-slate-200 hover:border-sky-400/50'
-                                                        : 'border-transparent text-slate-400 hover:bg-[#132B52] hover:text-slate-200'
+                                                      : 'border-transparent text-slate-300 hover:bg-[#132B52] hover:text-white'
                                                   }`}
                                                 >
+                                                  {active && (
+                                                    <Check className="w-3 h-3" />
+                                                  )}
                                                   {s.shortLabel}
                                                 </button>
                                               );
                                             })}
+                                            <span className="px-1.5 text-[10px] font-semibold text-[#E7C675]">
+                                              {formatHkQuestionShiftsLabel(
+                                                normalizedEditShifts
+                                              )}
+                                            </span>
                                           </>
                                         );
                                       })()}
@@ -2862,26 +3035,33 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                 <>
                                   <button
                                     type="button"
+                                    aria-pressed={allSelected}
                                     onClick={() =>
                                       setNewQuestionShiftsByArea((prev) => ({
                                         ...prev,
                                         [area.id]: [...HK_SHIFT_KEYS],
                                       }))
                                     }
-                                    className={`min-h-[28px] px-2 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                                    className={`min-h-[28px] px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
                                       allSelected
                                         ? 'bg-[#D4A853] text-[#081428]'
                                         : 'text-slate-300 hover:bg-[#132B52] hover:text-white'
                                     }`}
                                   >
+                                    {allSelected && (
+                                      <Check className="w-3 h-3" />
+                                    )}
                                     Semua
                                   </button>
                                   {HK_SHIFTS.map((s) => {
-                                    const active = currentShifts.includes(s.key);
+                                    const active =
+                                      !allSelected &&
+                                      currentShifts.includes(s.key);
                                     return (
                                       <button
                                         key={s.key}
                                         type="button"
+                                        aria-pressed={active}
                                         onClick={() =>
                                           setNewQuestionShiftsByArea((prev) => ({
                                             ...prev,
@@ -2893,18 +3073,22 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                             ),
                                           }))
                                         }
-                                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                                          active && !allSelected
+                                        className={`min-h-[28px] px-2 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                                          active
                                             ? 'bg-sky-500/25 border-sky-400/60 text-sky-100'
-                                            : active
-                                              ? 'bg-[#132B52] border-[#254578] text-slate-200 hover:border-sky-400/50'
-                                              : 'border-transparent text-slate-400 hover:bg-[#132B52] hover:text-slate-200'
+                                            : 'border-transparent text-slate-300 hover:bg-[#132B52] hover:text-white'
                                         }`}
                                       >
+                                        {active && (
+                                          <Check className="w-3 h-3" />
+                                        )}
                                         {s.shortLabel}
                                       </button>
                                     );
                                   })}
+                                  <span className="px-1.5 text-[10px] font-semibold text-[#E7C675]">
+                                    {formatHkQuestionShiftsLabel(currentShifts)}
+                                  </span>
                                 </>
                               );
                             })()}
@@ -2950,6 +3134,8 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
             syncingNow={syncingSheets}
             pullingNow={pullingSheets}
           />
+        </div>
+      )}
         </div>
       )}
 

@@ -326,12 +326,15 @@ export async function deleteHkPaSubmission(
 
 export async function approveHkPaShift(payload: {
   reportDate: string;
+  targetDate?: string;
   shift: HkShiftKey;
   leaderNote?: string;
 }): Promise<{
   ok: boolean;
   approval: HkPaShiftApproval;
   shiftSummary: HkShiftSummary;
+  movedCount?: number;
+  skippedCount?: number;
   state: HkSnapshot;
 }> {
   const res = await authFetch('/api/hk/pa/approve', {
@@ -340,6 +343,31 @@ export async function approveHkPaShift(payload: {
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow(res, 'Gagal melakukan approval shift PA.');
+}
+
+export async function moveHkPaShiftDate(payload: {
+  sourceDate: string;
+  targetDate: string;
+  shift: HkShiftKey;
+  targetShift?: HkShiftKey;
+  submissionIds?: string[];
+  reason?: string;
+  focusDate?: string;
+}): Promise<{
+  ok: boolean;
+  movedCount: number;
+  skippedCount: number;
+  movedApproval: boolean;
+  sourceSummary: HkShiftSummary;
+  targetSummary: HkShiftSummary;
+  state: HkSnapshot;
+}> {
+  const res = await authFetch('/api/hk/pa/move-date', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res, 'Gagal memindahkan tanggal section PA.');
 }
 
 export async function reopenHkPaShift(payload: {

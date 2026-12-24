@@ -7131,6 +7131,7 @@ export class AstonHubDO implements DurableObject {
       try {
         const body = (await request.json().catch(() => ({}))) as {
           reportDate?: string;
+          targetDate?: string;
           shift?: unknown;
           leaderNote?: string;
         };
@@ -7138,7 +7139,8 @@ export class AstonHubDO implements DurableObject {
           String(body?.reportDate || '').trim(),
           body?.shift,
           actor,
-          typeof body?.leaderNote === 'string' ? body.leaderNote : undefined
+          typeof body?.leaderNote === 'string' ? body.leaderNote : undefined,
+          typeof body?.targetDate === 'string' ? body.targetDate.trim() : undefined
         );
         this.ctx.waitUntil(
           this.dispatchPushToUsers(
@@ -7156,13 +7158,27 @@ export class AstonHubDO implements DurableObject {
             actor.userKey
           )
         );
-        this.ctx.waitUntil(
-          this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
-        );
+        if (result.deletedOldIds.length > 0) {
+          this.ctx.waitUntil(
+            Promise.allSettled(
+              result.deletedOldIds.map((oldId) =>
+                this.hkStore.syncDeletionToSheetsIfEnabled(oldId)
+              )
+            ).then(() =>
+              this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+            )
+          );
+        } else {
+          this.ctx.waitUntil(
+            this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+          );
+        }
         return jsonResponse({
           ok: true,
           approval: result.approval,
           shiftSummary: result.shiftSummary,
+          movedCount: result.movedCount,
+          skippedCount: result.skippedCount,
           state: getScopedHkSnapshot(authUser, result.approval.reportDate),
         });
       } catch (err) {
@@ -7172,6 +7188,74 @@ export class AstonHubDO implements DurableObject {
               err instanceof Error
                 ? err.message
                 : 'Gagal melakukan approval laporan HK PA.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/hk/pa/move-date' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-leader');
+      if (errorResponse || !authUser) return errorResponse!;
+      const actor = toHkActor(authUser);
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          sourceDate?: string;
+          targetDate?: string;
+          shift?: unknown;
+          targetShift?: unknown;
+          submissionIds?: unknown[];
+          reason?: string;
+          focusDate?: string;
+        };
+        const submissionIds = Array.isArray(body?.submissionIds)
+          ? body.submissionIds.map((id) => String(id || '').trim()).filter(Boolean)
+          : undefined;
+        const result = this.hkStore.moveShiftDate({
+          sourceDate: String(body?.sourceDate || '').trim(),
+          targetDate: String(body?.targetDate || '').trim(),
+          shift: body?.shift,
+          targetShift: body?.targetShift,
+          submissionIds,
+          actor,
+          reason: typeof body?.reason === 'string' ? body.reason : undefined,
+        });
+        if (result.deletedOldIds.length > 0) {
+          this.ctx.waitUntil(
+            Promise.allSettled(
+              result.deletedOldIds.map((oldId) =>
+                this.hkStore.syncDeletionToSheetsIfEnabled(oldId)
+              )
+            ).then(() =>
+              this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+            )
+          );
+        } else {
+          this.ctx.waitUntil(
+            this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+          );
+        }
+        const focusDate =
+          typeof body?.focusDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.focusDate.trim())
+            ? body.focusDate.trim()
+            : result.targetSummary.reportDate;
+        return jsonResponse({
+          ok: true,
+          movedCount: result.movedCount,
+          skippedCount: result.skippedCount,
+          movedApproval: result.movedApproval,
+          sourceSummary: result.sourceSummary,
+          targetSummary: result.targetSummary,
+          state: getScopedHkSnapshot(authUser, focusDate),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memindahkan tanggal section HK PA.',
           },
           400
         );

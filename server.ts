@@ -4166,6 +4166,10 @@ async function startServer() {
       const actor = toHkActor(authUser);
       try {
         const reportDate = String(req.body?.reportDate || '').trim();
+        const targetDate =
+          typeof req.body?.targetDate === 'string'
+            ? req.body.targetDate.trim()
+            : undefined;
         const shift = req.body?.shift;
         const leaderNote =
           typeof req.body?.leaderNote === 'string'
@@ -4175,7 +4179,8 @@ async function startServer() {
           reportDate,
           shift,
           actor,
-          leaderNote
+          leaderNote,
+          targetDate
         );
         void dispatchPushToUsers(
           (u) => u.permissions.includes('hk-pa'),
@@ -4191,11 +4196,21 @@ async function startServer() {
           },
           actor.userKey
         );
-        void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        if (result.deletedOldIds.length > 0) {
+          void Promise.allSettled(
+            result.deletedOldIds.map((oldId) =>
+              hkStore.syncDeletionToSheetsIfEnabled(oldId)
+            )
+          ).then(() => hkStore.autoSyncToGoogleSheetsIfEnabled());
+        } else {
+          void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        }
         res.json({
           ok: true,
           approval: result.approval,
           shiftSummary: result.shiftSummary,
+          movedCount: result.movedCount,
+          skippedCount: result.skippedCount,
           state: getScopedHkSnapshot(authUser, result.approval.reportDate),
         });
       } catch (err) {
@@ -4204,6 +4219,66 @@ async function startServer() {
             err instanceof Error
               ? err.message
               : 'Gagal melakukan approval laporan HK PA.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hk/pa/move-date',
+    requireMenuPermission('hk-leader'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      const actor = toHkActor(authUser);
+      try {
+        const sourceDate = String(req.body?.sourceDate || '').trim();
+        const targetDate = String(req.body?.targetDate || '').trim();
+        const shift = req.body?.shift;
+        const targetShift = req.body?.targetShift;
+        const submissionIds = Array.isArray(req.body?.submissionIds)
+          ? req.body.submissionIds.map((id: unknown) => String(id || '').trim()).filter(Boolean)
+          : undefined;
+        const reason =
+          typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+        const result = hkStore.moveShiftDate({
+          sourceDate,
+          targetDate,
+          shift,
+          targetShift,
+          submissionIds,
+          actor,
+          reason,
+        });
+        if (result.deletedOldIds.length > 0) {
+          void Promise.allSettled(
+            result.deletedOldIds.map((oldId) =>
+              hkStore.syncDeletionToSheetsIfEnabled(oldId)
+            )
+          ).then(() => hkStore.autoSyncToGoogleSheetsIfEnabled());
+        } else {
+          void hkStore.autoSyncToGoogleSheetsIfEnabled();
+        }
+        const focusDate =
+          typeof req.body?.focusDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.focusDate.trim())
+            ? req.body.focusDate.trim()
+            : result.targetSummary.reportDate;
+        res.json({
+          ok: true,
+          movedCount: result.movedCount,
+          skippedCount: result.skippedCount,
+          movedApproval: result.movedApproval,
+          sourceSummary: result.sourceSummary,
+          targetSummary: result.targetSummary,
+          state: getScopedHkSnapshot(authUser, focusDate),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memindahkan tanggal section HK PA.',
         });
       }
     }

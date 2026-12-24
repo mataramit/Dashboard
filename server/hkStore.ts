@@ -1281,21 +1281,231 @@ export class HkStore {
     return { removed, deletedPhotoIds };
   }
 
+  private moveSubmissionsBetweenDates(opts: {
+    sourceDate: string;
+    sourceShift: HkShiftKey;
+    targetDate: string;
+    targetShift: HkShiftKey;
+    submissionIds?: string[];
+  }): {
+    movedCount: number;
+    skippedCount: number;
+    deletedOldIds: string[];
+  } {
+    const idFilter =
+      opts.submissionIds && opts.submissionIds.length > 0
+        ? new Set(opts.submissionIds.map((id) => String(id).trim()).filter(Boolean))
+        : null;
+
+    const existingIds = new Set(this.state.submissions.map((s) => s.id));
+    let movedCount = 0;
+    let skippedCount = 0;
+    const deletedOldIds: string[] = [];
+
+    for (const sub of this.state.submissions) {
+      if (sub.reportDate !== opts.sourceDate || sub.shift !== opts.sourceShift) {
+        continue;
+      }
+      if (idFilter && !idFilter.has(sub.id)) {
+        continue;
+      }
+      const oldId = sub.id;
+      const newId = `${opts.targetDate}__${opts.targetShift}__${sub.areaId}`;
+      if (newId === oldId) {
+        continue;
+      }
+      if (existingIds.has(newId)) {
+        skippedCount += 1;
+        continue;
+      }
+      existingIds.delete(oldId);
+      existingIds.add(newId);
+      sub.id = newId;
+      sub.reportDate = opts.targetDate;
+      sub.shift = opts.targetShift;
+      deletedOldIds.push(oldId);
+      movedCount += 1;
+    }
+
+    return { movedCount, skippedCount, deletedOldIds };
+  }
+
+  private refreshApprovalCounts(reportDate: string, shift: HkShiftKey): void {
+    const approvalId = `${reportDate}__${shift}`;
+    const approval = this.state.approvals.find((a) => a.id === approvalId);
+    if (!approval) return;
+    const summary = this.computeShiftSummary(reportDate, shift);
+    approval.submittedAreaCount = summary.submittedCount;
+    approval.totalAreaCount = summary.totalAreas;
+  }
+
+  moveShiftDate(payload: {
+    sourceDate: string;
+    targetDate: string;
+    shift: unknown;
+    targetShift?: unknown;
+    submissionIds?: string[];
+    actor: HkActorInfo;
+    reason?: string;
+  }): {
+    movedCount: number;
+    skippedCount: number;
+    movedApproval: boolean;
+    deletedOldIds: string[];
+    sourceSummary: HkShiftSummary;
+    targetSummary: HkShiftSummary;
+  } {
+    const sourceShift = sanitizeHkShift(payload.shift);
+    if (!sourceShift) {
+      throw new Error('Section shift asal tidak valid (Pagi, Sore, atau Malam).');
+    }
+    const targetShift =
+      payload.targetShift !== undefined && payload.targetShift !== null && payload.targetShift !== ''
+        ? sanitizeHkShift(payload.targetShift)
+        : sourceShift;
+    if (!targetShift) {
+      throw new Error('Section shift tujuan tidak valid (Pagi, Sore, atau Malam).');
+    }
+    const sourceDate = sanitizeDateString(payload.sourceDate, '');
+    const targetDate = sanitizeDateString(payload.targetDate, '');
+    if (!sourceDate || !/^\d{4}-\d{2}-\d{2}$/.test(sourceDate)) {
+      throw new Error('Tanggal section asal tidak valid (format YYYY-MM-DD).');
+    }
+    if (!targetDate || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+      throw new Error('Tanggal section tujuan tidak valid (format YYYY-MM-DD).');
+    }
+    if (sourceDate === targetDate && sourceShift === targetShift) {
+      throw new Error('Tanggal dan shift tujuan sama dengan asal.');
+    }
+
+    const isWholeShift =
+      !Array.isArray(payload.submissionIds) || payload.submissionIds.length === 0;
+
+    const { movedCount, skippedCount, deletedOldIds } =
+      this.moveSubmissionsBetweenDates({
+        sourceDate,
+        sourceShift,
+        targetDate,
+        targetShift,
+        submissionIds: isWholeShift ? undefined : payload.submissionIds,
+      });
+
+    let movedApproval = false;
+    const sourceApprovalId = `${sourceDate}__${sourceShift}`;
+    const targetApprovalId = `${targetDate}__${targetShift}`;
+    const sourceApprovalIdx = this.state.approvals.findIndex(
+      (a) => a.id === sourceApprovalId
+    );
+
+    if (isWholeShift && sourceApprovalIdx !== -1) {
+      const [sourceApproval] = this.state.approvals.splice(sourceApprovalIdx, 1);
+      const targetApprovalIdx = this.state.approvals.findIndex(
+        (a) => a.id === targetApprovalId
+      );
+      const targetSummaryAfter = this.computeShiftSummary(targetDate, targetShift);
+      if (targetApprovalIdx === -1) {
+        this.state.approvals.unshift({
+          ...sourceApproval,
+          id: targetApprovalId,
+          reportDate: targetDate,
+          shift: targetShift,
+          submittedAreaCount: targetSummaryAfter.submittedCount,
+          totalAreaCount: targetSummaryAfter.totalAreas,
+        });
+      } else {
+        this.state.approvals[targetApprovalIdx] = {
+          ...this.state.approvals[targetApprovalIdx],
+          submittedAreaCount: targetSummaryAfter.submittedCount,
+          totalAreaCount: targetSummaryAfter.totalAreas,
+        };
+      }
+      movedApproval = true;
+    } else {
+      this.refreshApprovalCounts(sourceDate, sourceShift);
+      this.refreshApprovalCounts(targetDate, targetShift);
+    }
+
+    if (movedCount === 0 && !movedApproval) {
+      if (skippedCount > 0) {
+        throw new Error(
+          `Tidak ada data yang dipindahkan karena ${skippedCount} area sudah ada di tanggal ${targetDate}.`
+        );
+      }
+      throw new Error('Tidak ada data submission atau approval yang bisa dipindahkan.');
+    }
+
+    const sourceSummary = this.computeShiftSummary(sourceDate, sourceShift);
+    const targetSummary = this.computeShiftSummary(targetDate, targetShift);
+    const skippedSuffix =
+      skippedCount > 0 ? ` (${skippedCount} area dilewati karena sudah ada di tujuan)` : '';
+    const approvalSuffix = movedApproval ? ' beserta status Approval' : '';
+
+    this.pushHistory({
+      category: 'pa_reopen',
+      action: `Pindah Tanggal PA · ${getHkShiftMeta(sourceShift).shortLabel}`,
+      summary: `${payload.actor.displayName} memindahkan ${movedCount} submission${approvalSuffix} dari ${sourceDate} (${getHkShiftMeta(sourceShift).shortLabel}) ke ${targetDate} (${getHkShiftMeta(targetShift).shortLabel})${skippedSuffix}`,
+      ...(payload.reason ? { reason: sanitizeShortText(payload.reason, 300) } : {}),
+      actorKey: payload.actor.userKey,
+      actorName: payload.actor.displayName,
+      actorDepartment: payload.actor.department || 'Housekeeping',
+      relatedId: targetApprovalId,
+    });
+
+    this.commit();
+    return {
+      movedCount,
+      skippedCount,
+      movedApproval,
+      deletedOldIds,
+      sourceSummary,
+      targetSummary,
+    };
+  }
+
   approveShift(
     reportDateParam: string,
     shiftRaw: unknown,
     actor: HkActorInfo,
-    leaderNote?: string
+    leaderNote?: string,
+    targetDateParam?: string
   ): {
     approval: HkPaShiftApproval;
     shiftSummary: HkShiftSummary;
+    movedCount: number;
+    skippedCount: number;
+    deletedOldIds: string[];
   } {
     const shift = sanitizeHkShift(shiftRaw);
     if (!shift) {
       throw new Error('Section shift tidak valid (Pagi, Sore, atau Malam).');
     }
     const now = getHkWitaDateAndTime();
-    const reportDate = sanitizeDateString(reportDateParam, now.hkDate);
+    const sourceDate = sanitizeDateString(reportDateParam, now.hkDate);
+    let reportDate = sourceDate;
+    let movedCount = 0;
+    let skippedCount = 0;
+    let deletedOldIds: string[] = [];
+
+    if (typeof targetDateParam === 'string' && targetDateParam.trim() !== '') {
+      const cleanedTarget = targetDateParam.trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanedTarget)) {
+        throw new Error('Tanggal section tujuan tidak valid (format YYYY-MM-DD).');
+      }
+      if (cleanedTarget !== sourceDate) {
+        const moved = this.moveSubmissionsBetweenDates({
+          sourceDate,
+          sourceShift: shift,
+          targetDate: cleanedTarget,
+          targetShift: shift,
+        });
+        movedCount = moved.movedCount;
+        skippedCount = moved.skippedCount;
+        deletedOldIds = moved.deletedOldIds;
+        this.refreshApprovalCounts(sourceDate, shift);
+        reportDate = cleanedTarget;
+      }
+    }
+
     const summaryBefore = this.computeShiftSummary(reportDate, shift);
     const pendingAreaCount = Math.max(
       0,
@@ -1331,11 +1541,17 @@ export class HkStore {
       pendingAreaCount > 0
         ? ` · ${pendingAreaCount} area Pending / Tidak Tuntas`
         : '';
+    const moveSuffix =
+      reportDate !== sourceDate
+        ? ` · dipindahkan dari ${sourceDate} (${movedCount} area${
+            skippedCount > 0 ? `, ${skippedCount} dilewati karena sudah ada` : ''
+          })`
+        : '';
 
     this.pushHistory({
       category: 'pa_approve',
       action: `Approve ${summaryBefore.shiftLabel}`,
-      summary: `${actor.displayName} menyetujui laporan PA ${summaryBefore.shiftShortLabel} tanggal ${reportDate} (${summaryBefore.submittedCount}/${summaryBefore.totalAreas} area${pendingSuffix} · ${now.hkTimeShort})`,
+      summary: `${actor.displayName} menyetujui laporan PA ${summaryBefore.shiftShortLabel} tanggal ${reportDate} (${summaryBefore.submittedCount}/${summaryBefore.totalAreas} area${pendingSuffix}${moveSuffix} · ${now.hkTimeShort})`,
       ...(cleanNote ? { reason: cleanNote } : {}),
       actorKey: actor.userKey,
       actorName: actor.displayName,
@@ -1344,7 +1560,7 @@ export class HkStore {
     });
 
     this.commit();
-    return { approval, shiftSummary };
+    return { approval, shiftSummary, movedCount, skippedCount, deletedOldIds };
   }
 
   reopenShift(

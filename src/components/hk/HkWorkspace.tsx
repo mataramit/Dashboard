@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   BedDouble,
+  Calendar,
   Camera,
   Check,
   CheckCircle2,
@@ -61,6 +62,7 @@ import {
   deleteHkPaSubmission,
   fetchHkState,
   moveHkPaQuestion,
+  moveHkPaShiftDate,
   pullHkFromSheets,
   reopenHkPaShift,
   submitHkPaArea,
@@ -101,6 +103,16 @@ function detectDefaultShiftByWita(): HkShiftKey {
   if (hour >= 7 && hour < 15) return 'pagi';
   if (hour >= 15 && hour < 23) return 'sore';
   return 'malam';
+}
+
+function getPreviousDateStr(dateStr: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d - 1));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
 }
 
 function toggleShiftSelection(
@@ -192,8 +204,10 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
 
   // Leader Approval state
   const [leaderNoteInput, setLeaderNoteInput] = useState<string>('');
+  const [approvalTargetDate, setApprovalTargetDate] = useState<string>('');
   const [approvingKey, setApprovingKey] = useState<string | null>(null);
   const [reopeningKey, setReopeningKey] = useState<string | null>(null);
+  const [movingDateKey, setMovingDateKey] = useState<string | null>(null);
   const [leaderInspectAreaId, setLeaderInspectAreaId] = useState<string | null>(
     null
   );
@@ -339,6 +353,13 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
   }, [user]);
 
   const effectiveDate = snapshot?.selectedDate || selectedDate || '';
+  const prevEffectiveDate = useMemo(
+    () => getPreviousDateStr(effectiveDate),
+    [effectiveDate]
+  );
+  useEffect(() => {
+    setApprovalTargetDate(effectiveDate);
+  }, [effectiveDate, activeShift]);
   const areas = useMemo(() => snapshot?.areas ?? [], [snapshot?.areas]);
   const areasForActiveShift = useMemo(
     () => getHkAreasForShift(areas, activeShift),
@@ -602,25 +623,39 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
 
   const handleApproveShift = async (date: string, shift: HkShiftKey) => {
     const k = `${date}__${shift}`;
+    const targetDate =
+      approvalTargetDate && /^\d{4}-\d{2}-\d{2}$/.test(approvalTargetDate)
+        ? approvalTargetDate
+        : date;
     setApprovingKey(k);
     setError(null);
     setNotice(null);
     try {
       const res = await approveHkPaShift({
         reportDate: date,
+        targetDate: targetDate !== date ? targetDate : undefined,
         shift,
         leaderNote: leaderNoteInput.trim() || undefined,
       });
       setSnapshot(res.state);
+      if (res.approval.reportDate !== date) {
+        setSelectedDate(res.approval.reportDate);
+      }
       setLeaderNoteInput('');
       const pendingCount = Math.max(
         0,
         res.approval.totalAreaCount - res.approval.submittedAreaCount
       );
+      const movedNote =
+        res.approval.reportDate !== date
+          ? ` Data dipindahkan dari ${date} (${res.movedCount ?? 0} area${
+              res.skippedCount ? `, ${res.skippedCount} dilewati karena sudah ada` : ''
+            }) sehingga tanggal ${date} kembali terbuka untuk input staf.`
+          : '';
       setNotice(
         pendingCount > 0
-          ? `${res.shiftSummary.shiftLabel} tanggal ${date} telah di-Approve oleh ${res.approval.approvedByName} pukul ${res.approval.approvedTimeWita} (${res.approval.submittedAreaCount}/${res.approval.totalAreaCount} area · ${pendingCount} Pending / Tidak Tuntas).`
-          : `${res.shiftSummary.shiftLabel} tanggal ${date} telah di-Approve (Done) oleh ${res.approval.approvedByName} pukul ${res.approval.approvedTimeWita}.`
+          ? `${res.shiftSummary.shiftLabel} tanggal ${res.approval.reportDate} telah di-Approve oleh ${res.approval.approvedByName} pukul ${res.approval.approvedTimeWita} (${res.approval.submittedAreaCount}/${res.approval.totalAreaCount} area · ${pendingCount} Pending / Tidak Tuntas).${movedNote}`
+          : `${res.shiftSummary.shiftLabel} tanggal ${res.approval.reportDate} telah di-Approve (Done) oleh ${res.approval.approvedByName} pukul ${res.approval.approvedTimeWita}.${movedNote}`
       );
     } catch (err) {
       setError(
@@ -628,6 +663,53 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       );
     } finally {
       setApprovingKey(null);
+    }
+  };
+
+  const handleMoveShiftDate = async (opts: {
+    sourceDate: string;
+    targetDate: string;
+    shift: HkShiftKey;
+    submissionIds?: string[];
+    label?: string;
+    stayOnSource?: boolean;
+  }) => {
+    const busyKey = opts.submissionIds?.length
+      ? opts.submissionIds[0]
+      : `shift:${opts.sourceDate}__${opts.shift}`;
+    setMovingDateKey(busyKey);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await moveHkPaShiftDate({
+        sourceDate: opts.sourceDate,
+        targetDate: opts.targetDate,
+        shift: opts.shift,
+        submissionIds: opts.submissionIds,
+        focusDate: opts.stayOnSource ? opts.sourceDate : opts.targetDate,
+      });
+      setSnapshot(res.state);
+      if (!opts.stayOnSource) {
+        setSelectedDate(opts.targetDate);
+      }
+      const skipNote =
+        res.skippedCount > 0
+          ? ` (${res.skippedCount} area dilewati karena sudah ada di tanggal tujuan)`
+          : '';
+      const subject = opts.label
+        ? opts.label
+        : `${res.movedCount} area${res.movedApproval ? ' beserta status Approval' : ''}`;
+      setNotice(
+        `Berhasil memindahkan ${subject} dari ${opts.sourceDate} ke ${opts.targetDate}${skipNote}. Tanggal ${opts.sourceDate} siap untuk input staf hari ini.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memindahkan tanggal section.'
+      );
+    } finally {
+      setMovingDateKey(null);
     }
   };
 
@@ -2148,78 +2230,187 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 {/* Approve / Reopen Controls */}
                 {currentShiftSummary.status === 'approved' &&
                 currentShiftSummary.approval ? (
-                  <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                    <div className="text-xs space-y-0.5 text-emerald-100">
-                      <p className="font-bold">
-                        Sudah Di-Approve oleh{' '}
-                        {currentShiftSummary.approval.approvedByName} (
-                        {currentShiftSummary.approval.approvedAtLabelWita})
-                      </p>
-                      {currentShiftSummary.approval.submittedAreaCount <
-                        currentShiftSummary.approval.totalAreaCount && (
-                        <p className="text-amber-200 font-semibold tabular-nums">
-                          {currentShiftSummary.approval.submittedAreaCount}/
-                          {currentShiftSummary.approval.totalAreaCount} area selesai ·{' '}
-                          {currentShiftSummary.approval.totalAreaCount -
-                            currentShiftSummary.approval.submittedAreaCount}{' '}
-                          area Pending / Tidak Tuntas
+                  <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs space-y-0.5 text-emerald-100">
+                        <p className="font-bold">
+                          Sudah Di-Approve oleh{' '}
+                          {currentShiftSummary.approval.approvedByName} (
+                          {currentShiftSummary.approval.approvedAtLabelWita})
                         </p>
-                      )}
-                      {currentShiftSummary.approval.leaderNote && (
-                        <p className="italic">
-                          Catatan: &ldquo;
-                          {currentShiftSummary.approval.leaderNote}&rdquo;
-                        </p>
-                      )}
+                        {currentShiftSummary.approval.submittedAreaCount <
+                          currentShiftSummary.approval.totalAreaCount && (
+                          <p className="text-amber-200 font-semibold tabular-nums">
+                            {currentShiftSummary.approval.submittedAreaCount}/
+                            {currentShiftSummary.approval.totalAreaCount} area selesai ·{' '}
+                            {currentShiftSummary.approval.totalAreaCount -
+                              currentShiftSummary.approval.submittedAreaCount}{' '}
+                            area Pending / Tidak Tuntas
+                          </p>
+                        )}
+                        {currentShiftSummary.approval.leaderNote && (
+                          <p className="italic">
+                            Catatan: &ldquo;
+                            {currentShiftSummary.approval.leaderNote}&rdquo;
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleReopenShift(effectiveDate, activeShift)
+                        }
+                        disabled={
+                          reopeningKey === `${effectiveDate}__${activeShift}`
+                        }
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-emerald-300/40 bg-emerald-950/60 hover:bg-emerald-900/60 text-xs font-semibold text-emerald-100 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Batalkan Approve (Reopen)</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleReopenShift(effectiveDate, activeShift)
-                      }
-                      disabled={
-                        reopeningKey === `${effectiveDate}__${activeShift}`
-                      }
-                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-emerald-300/40 bg-emerald-950/60 hover:bg-emerald-900/60 text-xs font-semibold text-emerald-100 inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Batalkan Approve (Reopen)</span>
-                    </button>
+
+                    <div className="pt-2.5 border-t border-emerald-400/25 flex flex-wrap items-center gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 text-emerald-100 font-semibold">
+                        <Calendar className="w-3.5 h-3.5 text-[#E7C675]" />
+                        <span>Pindahkan Tanggal Section:</span>
+                      </span>
+                      <input
+                        type="date"
+                        value={approvalTargetDate}
+                        onChange={(e) => setApprovalTargetDate(e.target.value)}
+                        className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setApprovalTargetDate(prevEffectiveDate)}
+                        className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-[11px] font-semibold text-[#E7C675] cursor-pointer"
+                      >
+                        Kemarin ({prevEffectiveDate})
+                      </button>
+                      {approvalTargetDate &&
+                        approvalTargetDate !== effectiveDate && (
+                          <button
+                            type="button"
+                            disabled={
+                              movingDateKey ===
+                              `shift:${effectiveDate}__${activeShift}`
+                            }
+                            onClick={() =>
+                              void handleMoveShiftDate({
+                                sourceDate: effectiveDate,
+                                targetDate: approvalTargetDate,
+                                shift: activeShift,
+                              })
+                            }
+                            className="min-h-[36px] px-3 py-1 rounded-lg bg-[#D4A853] hover:bg-[#E7C675] disabled:bg-slate-700 disabled:text-slate-400 text-[#081428] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {movingDateKey ===
+                            `shift:${effectiveDate}__${activeShift}` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Calendar className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              Pindahkan ke {approvalTargetDate}
+                            </span>
+                          </button>
+                        )}
+                    </div>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#1E3A63]">
-                    <input
-                      type="text"
-                      value={leaderNoteInput}
-                      onChange={(e) => setLeaderNoteInput(e.target.value)}
-                      placeholder="Catatan HK Leader saat approval (opsional)..."
-                      className="flex-1 min-w-[220px] min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0E2242] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-                    />
-                    <button
-                      type="button"
-                      disabled={
-                        approvingKey === `${effectiveDate}__${activeShift}`
-                      }
-                      onClick={() =>
-                        void handleApproveShift(effectiveDate, activeShift)
-                      }
-                      className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
-                    >
-                      {approvingKey === `${effectiveDate}__${activeShift}` ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <ShieldCheck className="w-4 h-4" />
-                      )}
-                      <span>
-                        {currentShiftSummary.status === 'pending_approval'
-                          ? 'Approve Laporan Shift (Done)'
-                          : `Approve Shift (${currentShiftSummary.submittedCount}/${currentShiftSummary.totalAreas} · ${Math.max(
-                              0,
-                              currentShiftSummary.totalAreas -
-                                currentShiftSummary.submittedCount
-                            )} Pending)`}
-                      </span>
-                    </button>
+                  <div className="space-y-3 pt-2 border-t border-[#1E3A63]">
+                    <div className="rounded-xl border border-[#254578] bg-[#0E2242] p-3 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-slate-200 font-semibold">
+                          <Calendar className="w-3.5 h-3.5 text-[#E7C675]" />
+                          <span>Tanggal Section yang Dikerjakan:</span>
+                        </span>
+                        <input
+                          type="date"
+                          value={approvalTargetDate}
+                          onChange={(e) =>
+                            setApprovalTargetDate(e.target.value)
+                          }
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setApprovalTargetDate(prevEffectiveDate)
+                          }
+                          className={`min-h-[36px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                            approvalTargetDate === prevEffectiveDate
+                              ? 'bg-[#D4A853] text-[#081428] border-[#D4A853]'
+                              : 'bg-[#132B52] hover:bg-[#193768] text-[#E7C675] border-[#254578]'
+                          }`}
+                        >
+                          Kemarin ({prevEffectiveDate})
+                        </button>
+                        {approvalTargetDate !== effectiveDate && (
+                          <button
+                            type="button"
+                            onClick={() => setApprovalTargetDate(effectiveDate)}
+                            className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-[11px] font-semibold text-slate-200 cursor-pointer"
+                          >
+                            Reset ({effectiveDate})
+                          </button>
+                        )}
+                      </div>
+                      {approvalTargetDate &&
+                        approvalTargetDate !== effectiveDate && (
+                          <p className="text-[11px] text-amber-200 leading-relaxed">
+                            Saat klik Approve, data shift ini akan dipindahkan ke
+                            tanggal{' '}
+                            <span className="font-bold tabular-nums">
+                              {approvalTargetDate}
+                            </span>{' '}
+                            dan tanggal{' '}
+                            <span className="font-bold tabular-nums">
+                              {effectiveDate}
+                            </span>{' '}
+                            kembali kosong untuk input staf.
+                          </p>
+                        )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <input
+                        type="text"
+                        value={leaderNoteInput}
+                        onChange={(e) => setLeaderNoteInput(e.target.value)}
+                        placeholder="Catatan HK Leader saat approval (opsional)..."
+                        className="flex-1 min-w-[220px] min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0E2242] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                      />
+                      <button
+                        type="button"
+                        disabled={
+                          approvingKey === `${effectiveDate}__${activeShift}`
+                        }
+                        onClick={() =>
+                          void handleApproveShift(effectiveDate, activeShift)
+                        }
+                        className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-[#081428] text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                      >
+                        {approvingKey === `${effectiveDate}__${activeShift}` ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="w-4 h-4" />
+                        )}
+                        <span>
+                          {approvalTargetDate &&
+                          approvalTargetDate !== effectiveDate
+                            ? `Pindahkan ke ${approvalTargetDate} & Approve`
+                            : currentShiftSummary.status === 'pending_approval'
+                              ? 'Approve Laporan Shift (Done)'
+                              : `Approve Shift (${currentShiftSummary.submittedCount}/${currentShiftSummary.totalAreas} · ${Math.max(
+                                  0,
+                                  currentShiftSummary.totalAreas -
+                                    currentShiftSummary.submittedCount
+                                )} Pending)`}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -2265,17 +2456,51 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                             </div>
 
                             {sub && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setLeaderInspectAreaId((prev) =>
-                                    prev === area.id ? null : area.id
-                                  )
-                                }
-                                className="min-h-[32px] px-2.5 rounded-lg bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-[11px] font-semibold text-[#E7C675] cursor-pointer"
-                              >
-                                {openArea ? 'Tutup Bukti' : 'Lihat Foto & Hasil'}
-                              </button>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={movingDateKey === sub.id}
+                                  onClick={() =>
+                                    void handleMoveShiftDate({
+                                      sourceDate: effectiveDate,
+                                      targetDate:
+                                        approvalTargetDate &&
+                                        approvalTargetDate !== effectiveDate
+                                          ? approvalTargetDate
+                                          : prevEffectiveDate,
+                                      shift: activeShift,
+                                      submissionIds: [sub.id],
+                                      label: `area ${area.title}`,
+                                      stayOnSource: true,
+                                    })
+                                  }
+                                  className="min-h-[32px] px-2.5 rounded-lg bg-[#0B1B36] hover:bg-[#193768] disabled:opacity-60 border border-[#254578] text-[11px] font-semibold text-amber-200 inline-flex items-center gap-1 cursor-pointer"
+                                  title="Pindahkan submission area ini ke tanggal lain (misal lembur lewat 00:00)"
+                                >
+                                  {movingDateKey === sub.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Calendar className="w-3 h-3" />
+                                  )}
+                                  <span>
+                                    {approvalTargetDate &&
+                                    approvalTargetDate !== effectiveDate
+                                      ? `Pindah ke ${approvalTargetDate}`
+                                      : 'Pindah ke Kemarin'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLeaderInspectAreaId((prev) =>
+                                      prev === area.id ? null : area.id
+                                    )
+                                  }
+                                  className="min-h-[32px] px-2.5 rounded-lg bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-[11px] font-semibold text-[#E7C675] cursor-pointer"
+                                >
+                                  {openArea ? 'Tutup Bukti' : 'Lihat Foto & Hasil'}
+                                </button>
+                              </div>
                             )}
                           </div>
 

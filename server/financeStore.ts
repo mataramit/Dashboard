@@ -96,6 +96,10 @@ const MAX_MOVEMENTS = 2000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = path.join(DATA_DIR, 'finance_db.json');
 
+const IS_CLOUDFLARE_RUNTIME =
+  typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined' ||
+  (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers');
+
 export const DEFAULT_FB_CATEGORIES = [
   'Food',
   'Beverage',
@@ -302,7 +306,7 @@ export class FinanceStore {
   private state: FinanceDatabaseState;
 
   constructor(options: FinanceStoreOptions = {}) {
-    this.skipDisk = Boolean(options.skipDisk);
+    this.skipDisk = Boolean(options.skipDisk) || IS_CLOUDFLARE_RUNTIME;
     this.onChange = options.onChange;
     if (options.initialState) {
       this.state = this.normalizeState(options.initialState);
@@ -1180,4 +1184,6 @@ export class FinanceStore {
   }
 }
 
-export const financeStore = new FinanceStore();
+export const financeStore = IS_CLOUDFLARE_RUNTIME
+  ? (undefined as unknown as FinanceStore)
+  : new FinanceStore();

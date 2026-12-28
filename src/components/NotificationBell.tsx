@@ -479,7 +479,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       if (document.visibilityState === 'visible') {
         void loadNotifications(false);
       }
-    }, 30_000);
+    }, 120_000);
 
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'hidden') return;

@@ -282,12 +282,14 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
     void loadState();
   }, [loadState]);
 
-  // Auto-refresh live board every 15s when Ibu Kantin or HR monitor is active
+  // Auto-refresh live board every 45s when Ibu Kantin monitor is active & visible
   useEffect(() => {
     if (subTab !== 'canteen') return;
     const timer = window.setInterval(() => {
-      void loadState(true);
-    }, 15000);
+      if (document.visibilityState === 'visible') {
+        void loadState(true);
+      }
+    }, 45_000);
     return () => window.clearInterval(timer);
   }, [loadState, subTab]);
 

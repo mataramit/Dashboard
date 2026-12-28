@@ -121,10 +121,10 @@ export function useSignageAdmin(enabled = true) {
     const startPollingFallback = () => {
       if (cancelled || pollTimer !== null) return;
       pollTimer = window.setInterval(() => {
-        if (!cancelled) {
+        if (!cancelled && document.visibilityState === 'visible') {
           void fetchState();
         }
-      }, 5000);
+      }, 30_000);
     };
 
     const connectSse = () => {

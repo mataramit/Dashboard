@@ -109,7 +109,7 @@ export function DashboardTvWorkspace({
         eventSource.close();
         if (active && pollTimer === null) {
           pollTimer = window.setInterval(() => {
-            if (!active) return;
+            if (!active || document.visibilityState !== 'visible') return;
             fleetApi
               .getFleet()
               .then((data) => {
@@ -122,7 +122,7 @@ export function DashboardTvWorkspace({
               .catch(() => {
                 // keep existing snapshot on transient poll errors
               });
-          }, 4000);
+          }, 30_000);
         }
       }
     };

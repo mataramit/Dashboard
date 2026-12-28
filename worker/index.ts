@@ -670,6 +670,21 @@ export default {
             ? `${err.name}: ${err.message}`.slice(0, 220)
             : 'Internal Durable Object error';
         console.error('[worker] AstonHubDO fetch failed:', message);
+        const lower = message.toLowerCase();
+        if (
+          lower.includes('exceeded allowed volume') ||
+          lower.includes('free tier') ||
+          lower.includes('durable objects')
+        ) {
+          return jsonResponse(
+            {
+              error:
+                'Kuota gratis Cloudflare Durable Objects (100.000 request/hari) sedang habis. Kuota akan reset otomatis pukul 08:00 WITA (00:00 UTC), atau upgrade ke Cloudflare Workers Paid ($5/bulan) agar langsung aktif kembali.',
+              code: 'DO_QUOTA_EXCEEDED',
+            },
+            429
+          );
+        }
         return jsonResponse(
           {
             error: `Backend Durable Object error (${message}).`,

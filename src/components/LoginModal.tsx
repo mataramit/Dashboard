@@ -7,12 +7,14 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
   Loader2,
   Lock,
   LogOut,
   Save,
   ShieldCheck,
+  Smartphone,
   Trash2,
   UserCheck,
   UserCog,
@@ -28,6 +30,17 @@ import {
   updateMyProfile,
   type SessionStatusResponse,
 } from '../services/authClient';
+import {
+  detectBiometricSupport,
+  fetchBiometricCredentials,
+  getStoredBiometricHint,
+  loginWithDeviceBiometric,
+  registerDeviceBiometric,
+  removeDeviceBiometric,
+  type BiometricDeviceRecord,
+  type BiometricSupportInfo,
+  type StoredBiometricHint,
+} from '../services/biometricClient';
 
 interface LoginModalProps {
   open: boolean;
@@ -134,6 +147,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [showNewPw, setShowNewPw] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
 
+  // Biometric / Fingerprint state
+  const [bioSupport, setBioSupport] = useState<BiometricSupportInfo>({
+    supported: false,
+    mode: null,
+    deviceLabel: 'Perangkat Ini',
+  });
+  const [bioHint, setBioHint] = useState<StoredBiometricHint | null>(null);
+  const [bioCreds, setBioCreds] = useState<BiometricDeviceRecord[]>([]);
+  const [bioLoading, setBioLoading] = useState(false);
+  const [bioBusy, setBioBusy] = useState(false);
+  const [bioConfirmDeleteId, setBioConfirmDeleteId] = useState<string | null>(null);
+
   const user = session?.user ?? null;
   const needsOwnerSetup = !user && Boolean(session?.ownerNeedsPasswordSetup);
 
@@ -188,6 +213,36 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     };
   }, [open, user?.isRegistered]);
 
+  useEffect(() => {
+    if (!open) {
+      setBioConfirmDeleteId(null);
+      return;
+    }
+    let active = true;
+    setBioHint(getStoredBiometricHint());
+    void detectBiometricSupport().then((info) => {
+      if (active) setBioSupport(info);
+    });
+    if (user?.isRegistered && user?.isActive) {
+      setBioLoading(true);
+      void fetchBiometricCredentials()
+        .then((list) => {
+          if (active) setBioCreds(list);
+        })
+        .catch(() => {
+          if (active) setBioCreds([]);
+        })
+        .finally(() => {
+          if (active) setBioLoading(false);
+        });
+    } else {
+      setBioCreds([]);
+    }
+    return () => {
+      active = false;
+    };
+  }, [open, user?.isRegistered, user?.isActive, user?.username, user?.email]);
+
   if (!open || typeof document === 'undefined') {
     return null;
   }
@@ -215,6 +270,70 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       );
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleBiometricLogin = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBioBusy(true);
+    try {
+      const updated = await loginWithDeviceBiometric();
+      onSessionChange(updated);
+      onLoginSuccess?.(updated);
+      onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Verifikasi sidik jari gagal. Gunakan username dan kata sandi.'
+      );
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleEnableBiometric = async () => {
+    if (!user) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBioBusy(true);
+    try {
+      const { credentials, hint } = await registerDeviceBiometric(user);
+      setBioCreds(credentials);
+      setBioHint(hint);
+      setSuccessMsg(
+        'Login sidik jari / biometrik berhasil diaktifkan di perangkat ini!'
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengaktifkan login biometrik.'
+      );
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleRemoveBiometric = async (credentialId: string) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBioBusy(true);
+    try {
+      const credentials = await removeDeviceBiometric(credentialId);
+      setBioCreds(credentials);
+      setBioHint(getStoredBiometricHint());
+      setBioConfirmDeleteId(null);
+      setSuccessMsg('Perangkat biometrik berhasil dihapus dari akun Anda.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menghapus perangkat biometrik.'
+      );
+    } finally {
+      setBioBusy(false);
     }
   };
 
@@ -514,6 +633,132 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {/* Biometric / Fingerprint Login Settings */}
+                  {user.isRegistered && user.isActive && (
+                    <div className="rounded-xl border border-[#254578] bg-[#132B52] p-3.5 space-y-3">
+                      <div className="flex items-start gap-3">
+                        <div className="w-9 h-9 rounded-lg bg-[#D4A853]/15 border border-[#D4A853]/40 text-[#E7C675] flex items-center justify-center shrink-0">
+                          <Fingerprint className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs sm:text-sm font-bold text-white leading-snug">
+                            Login Biometrik / Sidik Jari
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-slate-300 leading-relaxed">
+                            Aktifkan agar login berikutnya di perangkat ini cukup memakai sidik jari tanpa mengetik password.
+                          </p>
+                        </div>
+                      </div>
+
+                      {bioSupport.supported ? (
+                        <button
+                          type="button"
+                          onClick={handleEnableBiometric}
+                          disabled={bioBusy}
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                        >
+                          {bioBusy ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          ) : (
+                            <Fingerprint className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>
+                            {bioBusy
+                              ? 'Memverifikasi Sidik Jari...'
+                              : bioHint &&
+                                  bioCreds.some((c) => c.id === bioHint.credentialId)
+                                ? 'Perbarui Sidik Jari di HP Ini'
+                                : 'Aktifkan Sidik Jari di HP Ini'}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100 leading-snug">
+                          {bioSupport.reason ||
+                            'Sensor biometrik belum tersedia di perangkat ini.'}
+                        </div>
+                      )}
+
+                      {bioLoading ? (
+                        <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Memuat perangkat terdaftar...</span>
+                        </div>
+                      ) : bioCreds.length > 0 ? (
+                        <div className="space-y-2 pt-2 border-t border-[#1E3A63]">
+                          <p className="text-[11px] font-semibold text-slate-300">
+                            Perangkat Biometrik Aktif ({bioCreds.length})
+                          </p>
+                          <div className="space-y-1.5">
+                            {bioCreds.map((cred) => {
+                              const isThisDevice =
+                                bioHint?.credentialId === cred.id;
+                              const isConfirming =
+                                bioConfirmDeleteId === cred.id;
+                              return (
+                                <div
+                                  key={cred.id}
+                                  className="rounded-lg border border-[#1E3A63] bg-[#0B1B36] px-3 py-2 flex items-center gap-2.5"
+                                >
+                                  <Smartphone className="w-4 h-4 text-[#E7C675] shrink-0" />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-semibold text-white truncate">
+                                      {cred.deviceLabel}
+                                      {isThisDevice ? ' · HP Ini' : ''}
+                                    </p>
+                                    <p className="text-[10px] text-slate-400 truncate">
+                                      {cred.mode === 'android-native'
+                                        ? 'Android Sidik Jari'
+                                        : 'Passkey Browser'}
+                                      {cred.lastUsedAt
+                                        ? ` · Dipakai ${new Date(
+                                            cred.lastUsedAt
+                                          ).toLocaleDateString('id-ID')}`
+                                        : ''}
+                                    </p>
+                                  </div>
+                                  {isConfirming ? (
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleRemoveBiometric(cred.id)
+                                        }
+                                        disabled={bioBusy}
+                                        className="min-h-[30px] px-2 rounded-md bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold"
+                                      >
+                                        Hapus
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setBioConfirmDeleteId(null)
+                                        }
+                                        className="min-h-[30px] px-2 rounded-md border border-[#254578] text-slate-300 text-[10px]"
+                                      >
+                                        Batal
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setBioConfirmDeleteId(cred.id)
+                                      }
+                                      aria-label={`Hapus ${cred.deviceLabel}`}
+                                      className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-300 hover:bg-red-500/15 shrink-0"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
 
                   {/* Access status (shown only if pending/inactive) */}
                   {(!user.isRegistered || !user.isActive) && (
@@ -880,7 +1125,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isLoading}
+                  disabled={isLoading || bioBusy}
                   className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] font-bold text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                 >
                   {isLoading ? (
@@ -891,6 +1136,35 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   <span>{isLoading ? 'Memverifikasi...' : 'Masuk'}</span>
                 </button>
               </form>
+
+              {bioSupport.supported && (bioHint || bioSupport.mode === 'webauthn') && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center gap-2.5 text-[11px] text-slate-400">
+                    <span className="h-px flex-1 bg-[#1E3A63]" />
+                    <span>atau</span>
+                    <span className="h-px flex-1 bg-[#1E3A63]" />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleBiometricLogin}
+                    disabled={isLoading || bioBusy}
+                    className="w-full min-h-[48px] px-4 py-2.5 rounded-xl border border-[#D4A853]/55 bg-[#132B52] hover:bg-[#1A396B] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors"
+                  >
+                    {bioBusy ? (
+                      <Loader2 className="w-5 h-5 animate-spin text-[#E7C675] shrink-0" />
+                    ) : (
+                      <Fingerprint className="w-5 h-5 text-[#E7C675] shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {bioBusy
+                        ? 'Memverifikasi sidik jari...'
+                        : bioHint?.username
+                          ? `Masuk dengan Sidik Jari (@${bioHint.username})`
+                          : 'Masuk dengan Sidik Jari / Biometrik'}
+                    </span>
+                  </button>
+                </div>
+              )}
 
               {onOpenRequestAccess && (
                 <div className="pt-2 border-t border-[#1E3A63] flex items-center justify-between gap-2 text-xs">

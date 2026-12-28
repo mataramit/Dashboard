@@ -19,6 +19,7 @@ import {
 import type { SheetsSyncConfig } from '../services/foClient';
 import {
   generateDashboardAppsScriptCode,
+  generateFinanceAppsScriptCode,
   generateFoAppsScriptCode,
   generateHkAppsScriptCode,
   generateMealAppsScriptCode,
@@ -27,7 +28,7 @@ import {
 } from '../utils/googleAppsScripts';
 
 interface SpreadsheetSyncPanelProps {
-  mode: 'fo' | 'meal' | 'mod' | 'dashboard' | 'hk' | 'tv';
+  mode: 'fo' | 'meal' | 'mod' | 'dashboard' | 'hk' | 'tv' | 'finance';
   sectionNumber?: string;
   config?: SheetsSyncConfig | null;
   enabled: boolean;
@@ -117,6 +118,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
         ? generateHkAppsScriptCode()
         : mode === 'tv'
         ? generateTvAppsScriptCode()
+        : mode === 'finance'
+        ? generateFinanceAppsScriptCode()
         : generateDashboardAppsScriptCode(),
     [mode]
   );
@@ -126,6 +129,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
   const isDashboard = mode === 'dashboard';
   const isHk = mode === 'hk';
   const isTv = mode === 'tv';
+  const isFinance = mode === 'finance';
   const titlePrefix = sectionNumber ? `${sectionNumber}. ` : '';
   const heading = isFo
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu FO & Work Order)`
@@ -137,6 +141,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu HK Public Area)`
     : isTv
     ? `${titlePrefix}Backup & Sinkronisasi Google Spreadsheet (Menu TV / DisplayGrid)`
+    : isFinance
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Finance · FB Store)`
     : `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu Meal & Kantin)`;
 
   const subtitle = isFo
@@ -149,6 +155,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? 'Hubungkan ke Google Spreadsheet Database HK Public Area (sheet HkPaSubmissions, HkPaApprovals, HkPaAreas, HkHistory, dan HkMeta). Foto bukti kebersihan PA otomatis diarsipkan ke folder Google Drive "Aston Inn Mataram - HK PA Photos" per tanggal.'
     : isTv
     ? 'Backup & pulihkan data perangkat TV, grup, jadwal, alert, log, dan integrasi ke Google Spreadsheet khusus TV (sheet TvDevices, TvGroups, TvSchedules, TvAlerts, TvLogs, TvIntegrations, dan TvMeta). Auto-sync hanya berjalan pada perubahan data penting (tidak pada heartbeat rutin 5 detik).'
+    : isFinance
+    ? 'Gunakan 1 file Google Spreadsheet khusus Finance FB Store (sheet FbArticles, FbMovements, dan FbMeta) untuk artikel F&B, barang masuk, barang keluar, dan audit adjustment.'
     : 'Gunakan 1 file Google Spreadsheet terpisah khusus Meal & Kantin (sheet MealAttendances, MealSections, FeedbackCampaigns, FeedbackSubmissions, dan MealHistory) agar data ribuan absensi makan tetap ringan dan aman.';
 
   const scriptFilename = isFo
@@ -161,6 +169,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? 'hk-apps-script.gs'
     : isTv
     ? 'tv-apps-script.gs'
+    : isFinance
+    ? 'finance-apps-script.gs'
     : 'meal-apps-script.gs';
 
   const handleCopyScript = async () => {

@@ -202,6 +202,26 @@ const MENU_OPTIONS: Array<{
     desc: 'Lihat semua kunjungan Sales Call, notifikasi, hapus & ekspor laporan',
   },
   {
+    key: 'finance-fb-in',
+    label: 'Finance · FB Masuk',
+    desc: 'Catat barang masuk ke gudang FB Store & lihat stok FB',
+  },
+  {
+    key: 'finance-fb-out',
+    label: 'Finance · FB Keluar',
+    desc: 'Catat barang keluar dari gudang FB Store & lihat stok FB',
+  },
+  {
+    key: 'finance-fb-adjust',
+    label: 'Finance · FB Adjustment',
+    desc: 'Audit fisik & sesuaikan selisih stok barang FB Store (Accounting)',
+  },
+  {
+    key: 'finance-fb-settings',
+    label: 'Finance · FB Pengaturan',
+    desc: 'Tambah/ubah/hapus artikel FB, download/upload CSV & sync Google Sheets',
+  },
+  {
     key: 'signage',
     label: 'IT · Signage',
     desc: 'Kelola layar TV & promo media',

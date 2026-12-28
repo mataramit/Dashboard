@@ -14,6 +14,7 @@ export interface AppTranslation {
     mod: string;
     hk: string;
     sales: string;
+    finance: string;
     it: string;
     remote: string;
     users: string;
@@ -256,6 +257,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mod: 'MOD',
       hk: 'HK',
       sales: 'Sales',
+      finance: 'Finance',
       it: 'IT',
       remote: 'Remote',
       users: 'Pengguna',
@@ -502,6 +504,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mod: 'MOD',
       hk: 'HK',
       sales: 'Sales',
+      finance: 'Finance',
       it: 'IT',
       remote: 'Remote',
       users: 'Users',
@@ -748,6 +751,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mod: 'MOD',
       hk: 'HK',
       sales: 'Sales',
+      finance: 'Finance',
       it: 'IT',
       remote: 'リモート',
       users: 'ユーザー',
@@ -994,6 +998,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mod: 'MOD',
       hk: 'HK',
       sales: 'Sales',
+      finance: 'Finance',
       it: 'TI',
       remote: 'Remoto',
       users: 'Usuarios',
@@ -1240,6 +1245,7 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       mod: 'MOD',
       hk: 'HK',
       sales: 'Sales',
+      finance: 'Finance',
       it: 'IT',
       remote: 'Remote',
       users: 'Benutzer',

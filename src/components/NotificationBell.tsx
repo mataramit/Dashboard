@@ -46,6 +46,34 @@ interface NotificationBellProps {
 
 type FilterMode = 'all' | 'unread';
 
+interface AndroidNotificationBridge {
+  isNotificationSupported?: () => boolean;
+  hasNotificationPermission?: () => boolean;
+  isNotificationsEnabled?: () => boolean;
+  isBatteryOptimizationIgnored?: () => boolean;
+  requestNotificationPermission?: () => void;
+  openNotificationSettings?: () => void;
+  requestBatteryOptimizationExemption?: () => void;
+  setNotificationsEnabled?: (enabled: boolean) => void;
+  syncSeenNotificationIds?: (idsJson: string) => void;
+  showNativeNotification?: (
+    id: string,
+    title: string,
+    message: string,
+    targetTab: string,
+    targetSubTab: string,
+    severity: string
+  ) => boolean;
+}
+
+function getAndroidBridge(): AndroidNotificationBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (
+    window as Window & { AstonAndroidWifi?: AndroidNotificationBridge }
+  ).AstonAndroidWifi;
+  return bridge ?? null;
+}
+
 function playNotificationChime(): void {
   try {
     const AudioCtx =
@@ -232,14 +260,31 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hasLoadedOnceRef = useRef(false);
   const prevUnreadRef = useRef(0);
+  const seenIdsRef = useRef<Set<string>>(new Set());
+
+  // Native Android APK bridge vs Web Push support
+  const androidBridge = useMemo(() => getAndroidBridge(), []);
+  const isNativeApk = Boolean(androidBridge);
+  const hasNativeNotifSupport = Boolean(
+    androidBridge &&
+      typeof androidBridge.isNotificationSupported === 'function' &&
+      androidBridge.isNotificationSupported()
+  );
 
   // Mobile Push state
   const isPushSupported =
+    !hasNativeNotifSupport &&
     typeof window !== 'undefined' &&
     'Notification' in window &&
     'serviceWorker' in navigator &&
     'PushManager' in window;
-  const iosNeedsInstall = useMemo(() => detectIosNonStandalone(), []);
+  const iosNeedsInstall = useMemo(
+    () => !isNativeApk && detectIosNonStandalone(),
+    [isNativeApk]
+  );
+  const [nativePermissionOk, setNativePermissionOk] = useState(false);
+  const [nativeEnabled, setNativeEnabled] = useState(false);
+  const [nativeBatteryOk, setNativeBatteryOk] = useState(true);
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushPermission, setPushPermission] = useState<NotificationPermission>(
     typeof window !== 'undefined' && 'Notification' in window
@@ -266,6 +311,26 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     [onUnreadByTabChange]
   );
 
+  const syncNativeStatus = useCallback(() => {
+    if (!hasNativeNotifSupport || !androidBridge) return;
+    try {
+      const permOk = Boolean(androidBridge.hasNotificationPermission?.());
+      const enabled = Boolean(androidBridge.isNotificationsEnabled?.());
+      const batteryOk =
+        typeof androidBridge.isBatteryOptimizationIgnored === 'function'
+          ? Boolean(androidBridge.isBatteryOptimizationIgnored())
+          : true;
+      setNativePermissionOk(permOk);
+      setNativeEnabled(enabled);
+      setNativeBatteryOk(batteryOk);
+      setPushSubscribed(permOk && enabled);
+    } catch {
+      setNativePermissionOk(false);
+      setNativeEnabled(false);
+      setPushSubscribed(false);
+    }
+  }, [androidBridge, hasNativeNotifSupport]);
+
   const loadNotifications = useCallback(
     async (showSpinner = false) => {
       if (showSpinner) setLoading(true);
@@ -274,9 +339,55 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         setItems(data.notifications);
         setUnreadCount(data.unreadCount);
         publishUnreadCounts(data.notifications);
-        if (hasLoadedOnceRef.current && data.unreadCount > prevUnreadRef.current) {
-          playNotificationChime();
+
+        if (hasLoadedOnceRef.current) {
+          if (data.unreadCount > prevUnreadRef.current) {
+            playNotificationChime();
+          }
+          if (
+            hasNativeNotifSupport &&
+            androidBridge &&
+            androidBridge.hasNotificationPermission?.() &&
+            androidBridge.isNotificationsEnabled?.()
+          ) {
+            const newlyUnread = data.notifications.filter(
+              (item) => !item.isRead && !seenIdsRef.current.has(item.id)
+            );
+            newlyUnread
+              .slice(0, 3)
+              .reverse()
+              .forEach((item) => {
+                try {
+                  androidBridge.showNativeNotification?.(
+                    item.id,
+                    item.title,
+                    item.message,
+                    item.targetTab,
+                    item.targetSubTab || '',
+                    item.severity
+                  );
+                } catch {
+                  // Ignore single notification error
+                }
+              });
+          }
         }
+
+        const nextSeen = new Set(seenIdsRef.current);
+        for (const item of data.notifications) {
+          nextSeen.add(item.id);
+        }
+        seenIdsRef.current = nextSeen;
+        if (hasNativeNotifSupport && androidBridge?.syncSeenNotificationIds) {
+          try {
+            androidBridge.syncSeenNotificationIds(
+              JSON.stringify(data.notifications.map((n) => n.id))
+            );
+          } catch {
+            // Ignore bridge sync error
+          }
+        }
+
         prevUnreadRef.current = data.unreadCount;
         hasLoadedOnceRef.current = true;
         setError(null);
@@ -290,10 +401,14 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         if (showSpinner) setLoading(false);
       }
     },
-    [publishUnreadCounts]
+    [androidBridge, hasNativeNotifSupport, publishUnreadCounts]
   );
 
   const syncPushStatus = useCallback(async () => {
+    if (hasNativeNotifSupport) {
+      syncNativeStatus();
+      return;
+    }
     if (!isPushSupported) return;
     setPushPermission(Notification.permission);
     try {
@@ -335,6 +450,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   useEffect(() => {
     hasLoadedOnceRef.current = false;
     prevUnreadRef.current = 0;
+    seenIdsRef.current = new Set();
     setItems([]);
     setUnreadCount(0);
     onUnreadByTabChange?.({});
@@ -357,6 +473,27 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     window.addEventListener('focus', handleFocusOrVisible);
     document.addEventListener('visibilitychange', handleFocusOrVisible);
 
+    const handleNativePermissionEvent = () => {
+      syncNativeStatus();
+    };
+    window.addEventListener(
+      'aston-notification-permission',
+      handleNativePermissionEvent
+    );
+
+    const handleNativeNotifOpen = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          targetTab?: NotificationTargetTab;
+          targetSubTab?: NotificationTargetSubTab;
+        }>
+      ).detail;
+      if (detail?.targetTab) {
+        onNavigate(detail.targetTab, detail.targetSubTab);
+      }
+    };
+    window.addEventListener('aston-notification-open', handleNativeNotifOpen);
+
     const handleSwMessage = (event: MessageEvent) => {
       if (event.data && event.data.type === 'ASTON_PUSH_RECEIVED') {
         void loadNotifications(false);
@@ -371,11 +508,26 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       window.clearInterval(interval);
       window.removeEventListener('focus', handleFocusOrVisible);
       document.removeEventListener('visibilitychange', handleFocusOrVisible);
+      window.removeEventListener(
+        'aston-notification-permission',
+        handleNativePermissionEvent
+      );
+      window.removeEventListener(
+        'aston-notification-open',
+        handleNativeNotifOpen
+      );
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       }
     };
-  }, [loadNotifications, onUnreadByTabChange, syncPushStatus, userKey]);
+  }, [
+    loadNotifications,
+    onNavigate,
+    onUnreadByTabChange,
+    syncNativeStatus,
+    syncPushStatus,
+    userKey,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -413,7 +565,42 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   }, [filterMode, items]);
 
   const handleEnableMobilePush = async () => {
-    if (!isPushSupported || pushBusy) return;
+    if (pushBusy) return;
+    if (hasNativeNotifSupport && androidBridge) {
+      setPushBusy(true);
+      setPushFeedback(null);
+      try {
+        androidBridge.setNotificationsEnabled?.(true);
+        androidBridge.requestNotificationPermission?.();
+        window.setTimeout(() => {
+          syncNativeStatus();
+          const permNow = Boolean(androidBridge.hasNotificationPermission?.());
+          if (permNow) {
+            setPushFeedback({
+              type: 'ok',
+              text: 'Notifikasi HP native aktif! Notifikasi baru akan muncul dengan banner, suara & getar.',
+            });
+          } else {
+            setPushFeedback({
+              type: 'err',
+              text: 'Izinkan notifikasi Aston Inn Mataram di popup atau pengaturan Android.',
+            });
+          }
+          setPushBusy(false);
+        }, 400);
+      } catch (err) {
+        setPushBusy(false);
+        setPushFeedback({
+          type: 'err',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Gagal mengaktifkan notifikasi HP.',
+        });
+      }
+      return;
+    }
+    if (!isPushSupported) return;
     setPushBusy(true);
     setPushFeedback(null);
     try {
@@ -474,6 +661,15 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
   const handleDisableMobilePush = async () => {
     if (pushBusy) return;
+    if (hasNativeNotifSupport && androidBridge) {
+      androidBridge.setNotificationsEnabled?.(false);
+      syncNativeStatus();
+      setPushFeedback({
+        type: 'ok',
+        text: 'Notifikasi HP native untuk perangkat ini dimatikan.',
+      });
+      return;
+    }
     setPushBusy(true);
     setPushFeedback(null);
     try {
@@ -504,6 +700,36 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
   const handleTestMobilePush = async () => {
     if (pushTesting || !pushSubscribed) return;
+    if (hasNativeNotifSupport && androidBridge) {
+      setPushTesting(true);
+      setPushFeedback(null);
+      try {
+        const ok = Boolean(
+          androidBridge.showNativeNotification?.(
+            `test_${Date.now()}`,
+            'Tes Notifikasi Aston Inn Mataram',
+            'Notifikasi HP native berhasil aktif dengan banner, suara, dan getar.',
+            'dashboard',
+            '',
+            'info'
+          )
+        );
+        setPushFeedback(
+          ok
+            ? {
+                type: 'ok',
+                text: 'Tes notifikasi dikirim! Periksa bilah atas / layar kunci HP Anda.',
+              }
+            : {
+                type: 'err',
+                text: 'Izin notifikasi Android belum aktif. Ketuk Pengaturan untuk mengizinkan.',
+              }
+        );
+      } finally {
+        setPushTesting(false);
+      }
+      return;
+    }
     setPushTesting(true);
     setPushFeedback(null);
     try {
@@ -649,26 +875,51 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                 </span>
                 <div className="min-w-0">
                   <p className="text-[11px] font-semibold text-white truncate">
-                    Notifikasi Layar Kunci HP
+                    {hasNativeNotifSupport
+                      ? 'Notifikasi HP Native (APK)'
+                      : 'Notifikasi Layar Kunci HP'}
                   </p>
-                  <p className="text-[10px] text-slate-400 truncate">
-                    {iosNeedsInstall
-                      ? 'iPhone: buka di Safari → Add to Home Screen'
-                      : !isPushSupported
-                        ? 'Browser ini belum mendukung push'
-                        : pushSubscribed
-                          ? 'Aktif · Muncul & berbunyi saat terkunci'
-                          : pushPermission === 'denied'
-                            ? 'Diblokir di pengaturan browser HP'
-                            : 'Ketuk aktifkan agar masuk walau HP terkunci'}
+                  <p className="text-[10px] text-slate-400 leading-snug">
+                    {hasNativeNotifSupport
+                      ? pushSubscribed
+                        ? nativeBatteryOk
+                          ? 'Aktif · Muncul banner, suara & getar'
+                          : 'Aktif · Izinkan latar belakang agar lebih cepat'
+                        : !nativePermissionOk
+                          ? 'Ketuk Aktifkan untuk izin notifikasi Android'
+                          : !nativeEnabled
+                            ? 'Dimatikan di perangkat ini'
+                            : 'Ketuk Aktifkan untuk menyalakan notifikasi'
+                      : isNativeApk
+                        ? 'Update APK ke v1.1.0 agar notifikasi muncul di HP'
+                        : iosNeedsInstall
+                          ? 'iPhone: buka di Safari → Add to Home Screen'
+                          : !isPushSupported
+                            ? 'Browser ini belum mendukung push'
+                            : pushSubscribed
+                              ? 'Aktif · Muncul & berbunyi saat terkunci'
+                              : pushPermission === 'denied'
+                                ? 'Diblokir di pengaturan browser HP'
+                                : 'Ketuk aktifkan agar masuk walau HP terkunci'}
                   </p>
                 </div>
               </div>
 
-              {isPushSupported && !iosNeedsInstall && (
-                <div className="flex items-center gap-1.5 shrink-0">
+              {(hasNativeNotifSupport || (isPushSupported && !iosNeedsInstall)) && (
+                <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                   {pushSubscribed ? (
                     <>
+                      {hasNativeNotifSupport && !nativeBatteryOk && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            androidBridge?.requestBatteryOptimizationExemption?.()
+                          }
+                          className="inline-flex items-center min-h-[28px] px-2 rounded-lg border border-amber-400/35 bg-amber-500/15 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
+                        >
+                          Baterai
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => void handleTestMobilePush()}

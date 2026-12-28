@@ -17,6 +17,7 @@ import {
   UserCheck,
   UserPlus,
   Utensils,
+  Wallet,
   Wrench,
 } from 'lucide-react';
 import { RemoteDeskProvider } from './aston-remote/context/RemoteDeskContext';
@@ -25,6 +26,7 @@ import { DashboardOverview } from './components/DashboardOverview';
 import { TvKioskClient } from './components/displaygrid/TvKioskClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeatureManualButton } from './components/FeatureManualButton';
+import { FinanceWorkspace } from './components/finance/FinanceWorkspace';
 import { FoWorkspace, type FoSubTab } from './components/fo/FoWorkspace';
 import { HkWorkspace, type HkSubTab } from './components/hk/HkWorkspace';
 import { ItWorkspace, type ItSubTab } from './components/it/ItWorkspace';
@@ -65,6 +67,7 @@ type TabKey =
   | 'mod'
   | 'hk'
   | 'sales'
+  | 'finance'
   | 'it'
   | 'request-access';
 
@@ -80,6 +83,7 @@ const ALL_TAB_KEYS: readonly TabKey[] = [
   'mod',
   'hk',
   'sales',
+  'finance',
   'it',
   'request-access',
 ];
@@ -275,6 +279,11 @@ function AdminApp() {
     hasMenuAccess('hk-settings');
   const canSales =
     hasMenuAccess('sales-call') || hasMenuAccess('sales-admin');
+  const canFinance =
+    hasMenuAccess('finance-fb-in') ||
+    hasMenuAccess('finance-fb-out') ||
+    hasMenuAccess('finance-fb-adjust') ||
+    hasMenuAccess('finance-fb-settings');
   const canItSpeedtest = hasMenuAccess('it-speedtest');
   const canItWifi = hasMenuAccess('it-wifi');
   const canRemote = hasMenuAccess('remote');
@@ -390,6 +399,13 @@ function AdminApp() {
         badge: salesBadge > 0 ? salesBadge : undefined,
       });
     }
+    if (canFinance) {
+      tabs.push({
+        id: 'finance',
+        label: appT.nav.finance,
+        icon: Wallet,
+      });
+    }
     if (canIt) {
       const itBadge = Math.max(
         unreadByTab.it ?? 0,
@@ -412,6 +428,7 @@ function AdminApp() {
     return tabs;
   }, [
     appT.nav.dashboard,
+    appT.nav.finance,
     appT.nav.fo,
     appT.nav.hk,
     appT.nav.it,
@@ -420,6 +437,7 @@ function AdminApp() {
     appT.nav.requestAccess,
     appT.nav.sales,
     appT.nav.workorder,
+    canFinance,
     canFo,
     canHk,
     canIt,
@@ -1311,6 +1329,13 @@ function AdminApp() {
 
         {activeTab === 'sales' && canSales && (
           <SalesWorkspace
+            user={signedInUser}
+            locale={locale}
+          />
+        )}
+
+        {activeTab === 'finance' && canFinance && (
+          <FinanceWorkspace
             user={signedInUser}
             locale={locale}
           />

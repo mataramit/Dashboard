@@ -24,6 +24,10 @@ export type MenuPermissionKey =
   | 'hk-settings'
   | 'sales-call'
   | 'sales-admin'
+  | 'finance-fb-in'
+  | 'finance-fb-out'
+  | 'finance-fb-adjust'
+  | 'finance-fb-settings'
   | 'it-speedtest'
   | 'it-wifi'
   | 'remote'
@@ -106,6 +110,20 @@ let inMemoryDriveAccessToken: string | null = null;
 
 export function setInMemoryAuthToken(token: string | null): void {
   inMemoryBearerToken = token;
+  if (typeof window !== 'undefined') {
+    const bridge = (
+      window as Window & {
+        AstonAndroidWifi?: { setNotificationAuthToken?: (t: string) => void };
+      }
+    ).AstonAndroidWifi;
+    if (typeof bridge?.setNotificationAuthToken === 'function') {
+      try {
+        bridge.setNotificationAuthToken(token || '');
+      } catch {
+        // Ignore bridge sync errors on older APK builds
+      }
+    }
+  }
 }
 
 export function getInMemoryAuthToken(): string | null {
@@ -337,7 +355,11 @@ export async function clearClientCacheAndData(): Promise<void> {
   if (typeof window === 'undefined') return;
 
   try {
+    const savedBiometricHint = window.localStorage.getItem('aston_biometric_hint_v1');
     window.localStorage.clear();
+    if (savedBiometricHint) {
+      window.localStorage.setItem('aston_biometric_hint_v1', savedBiometricHint);
+    }
   } catch {
     // Ignore storage errors
   }

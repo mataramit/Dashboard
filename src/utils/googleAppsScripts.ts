@@ -2595,5 +2595,239 @@ function mapMetaRow(meta) {
 `;
 }
 
+export function generateFinanceAppsScriptCode(secretHint = ''): string {
+  const secretLine = secretHint.trim()
+    ? `const SCRIPT_SECRET = ${JSON.stringify(secretHint.trim())};`
+    : `const SCRIPT_SECRET = ''; // Opsional: samakan dengan Secret Key di Pengaturan Finance FB Store`;
+  return `/**
+ * ASTON INN MATARAM - DEDICATED GOOGLE APPS SCRIPT (FINANCE - FB STORE)
+ * =====================================================================
+ * Simpan database Artikel F&B, Barang Masuk, Barang Keluar, dan Audit Adjustment
+ * di Google Spreadsheet terpisah.
+ *
+ * Cara Pasang:
+ * 1. Buat Google Spreadsheet baru (mis. "Database Finance FB Store").
+ * 2. Klik Extensions -> Apps Script.
+ * 3. Hapus kode bawaan di Code.gs lalu tempel seluruh script ini.
+ * 4. Klik Deploy -> New deployment -> Web app (Execute as: Me, Who has access: Anyone).
+ * 5. Salin URL Web App (/exec) lalu tempel ke Finance -> FB Store -> Pengaturan.
+ */
+
+const FINANCE_SPREADSHEET_ID = '';
+${secretLine}
+
+const SHEET_SCHEMAS = {
+  FbArticles: [
+    'id', 'sku', 'name', 'category', 'unit',
+    'currentStock', 'minStock', 'unitCost', 'active',
+    'createdAt', 'updatedAt', 'updatedBy', '_rawJson'
+  ],
+  FbMovements: [
+    'id', 'movementDate', 'movementTimeWita', 'type',
+    'articleId', 'skuSnapshot', 'nameSnapshot', 'unitSnapshot',
+    'qty', 'beforeStock', 'afterStock',
+    'referenceNo', 'department', 'note',
+    'actorName', 'actorDepartment', 'createdAt', '_rawJson'
+  ],
+  FbMeta: [
+    'id', 'updatedAt', 'totalArticles', 'totalMovements',
+    'totalInCount', 'totalOutCount', 'totalAdjustments', '_rawJson'
+  ]
+};
+
+function getTargetSpreadsheet_() {
+  try {
+    const active = SpreadsheetApp.getActiveSpreadsheet();
+    if (active) return active;
+  } catch (e) {}
+  if (FINANCE_SPREADSHEET_ID) return SpreadsheetApp.openById(FINANCE_SPREADSHEET_ID);
+  throw new Error('Spreadsheet tidak ditemukan. Pasang dari Extensions -> Apps Script di Google Spreadsheet Finance.');
+}
+
+function doGet() {
+  try {
+    const ss = getTargetSpreadsheet_();
+    return jsonOut({
+      ok: true,
+      app: 'FINANCE_FB',
+      spreadsheetName: ss.getName(),
+      spreadsheetId: ss.getId(),
+      message: 'Aston Inn Mataram Finance FB Store Spreadsheet Web App aktif.'
+    });
+  } catch (err) {
+    return jsonOut({ ok: false, error: err && err.message ? err.message : String(err) });
+  }
+}
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    const req = JSON.parse(raw);
+    if (SCRIPT_SECRET && String(req.secret || '') !== SCRIPT_SECRET) {
+      return jsonOut({ ok: false, error: 'Secret key tidak cocok.' });
+    }
+    const ss = getTargetSpreadsheet_();
+    ensureAllSheets(ss);
+    const action = String(req.action || '').trim();
+    const payload = req.payload || {};
+
+    if (action === 'ping') {
+      return jsonOut({ ok: true, app: 'FINANCE_FB', spreadsheetName: ss.getName(), spreadsheetId: ss.getId() });
+    }
+    if (action === 'sync_all') {
+      const articles = Array.isArray(payload.articles) ? payload.articles : [];
+      const movements = Array.isArray(payload.movements) ? payload.movements : [];
+      const articlesCount = replaceAllRows(ss, 'FbArticles', articles, mapArticleRow);
+      const movementsCount = replaceAllRows(ss, 'FbMovements', movements.slice(0, 2000), mapMovementRow);
+      const metaCount = payload.meta ? upsertRowsById(ss, 'FbMeta', [payload.meta], mapMetaRow) : 0;
+      return jsonOut({ ok: true, app: 'FINANCE_FB', spreadsheetName: ss.getName(), counts: { articles: articlesCount, movements: movementsCount, meta: metaCount } });
+    }
+    if (action === 'pull_all') {
+      return jsonOut({
+        ok: true,
+        app: 'FINANCE_FB',
+        spreadsheetName: ss.getName(),
+        data: {
+          articles: readRowsAsObjects(ss, 'FbArticles'),
+          movements: readRowsAsObjects(ss, 'FbMovements')
+        }
+      });
+    }
+    if (action === 'delete_article') {
+      return jsonOut({ ok: true, deleted: deleteRowById(ss, 'FbArticles', String(payload.id || '')) });
+    }
+    if (action === 'delete_movement') {
+      return jsonOut({ ok: true, deleted: deleteRowById(ss, 'FbMovements', String(payload.id || '')) });
+    }
+    return jsonOut({ ok: false, error: 'Action tidak dikenal: ' + action });
+  } catch (err) {
+    return jsonOut({ ok: false, error: err && err.message ? err.message : String(err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function mapArticleRow(item) {
+  return [
+    safeStr(item.id), safeStr(item.sku), safeStr(item.name), safeStr(item.category), safeStr(item.unit),
+    safeNum(item.currentStock), safeNum(item.minStock), safeNum(item.unitCost),
+    item.active === false ? 'FALSE' : 'TRUE',
+    safeStr(item.createdAt), safeStr(item.updatedAt), safeStr(item.updatedBy), JSON.stringify(item)
+  ];
+}
+
+function mapMovementRow(item) {
+  return [
+    safeStr(item.id), safeStr(item.movementDate), safeStr(item.movementTimeWita), safeStr(item.type),
+    safeStr(item.articleId), safeStr(item.skuSnapshot), safeStr(item.nameSnapshot), safeStr(item.unitSnapshot),
+    safeNum(item.qty), safeNum(item.beforeStock), safeNum(item.afterStock),
+    safeStr(item.referenceNo), safeStr(item.department), safeStr(item.note),
+    safeStr(item.actorName), safeStr(item.actorDepartment), safeStr(item.createdAt), JSON.stringify(item)
+  ];
+}
+
+function mapMetaRow(item) {
+  return [
+    safeStr(item.id || 'finance-fb-meta'), safeStr(item.updatedAt),
+    safeNum(item.totalArticles), safeNum(item.totalMovements),
+    safeNum(item.totalInCount), safeNum(item.totalOutCount), safeNum(item.totalAdjustments), JSON.stringify(item)
+  ];
+}
+
+function ensureAllSheets(ss) {
+  Object.keys(SHEET_SCHEMAS).forEach(function (name) { ensureSheetWithHeader(ss, name, SHEET_SCHEMAS[name]); });
+}
+
+function ensureSheetWithHeader(ss, name, headers) {
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) sheet = ss.insertSheet(name);
+  const lastCol = Math.max(sheet.getLastColumn(), headers.length);
+  const firstRow = sheet.getLastRow() >= 1 ? sheet.getRange(1, 1, 1, lastCol).getValues()[0] : [];
+  if (!headers.every(function (h, i) { return String(firstRow[i] || '') === h; })) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function replaceAllRows(ss, sheetName, items, mapperFn) {
+  const headers = SHEET_SCHEMAS[sheetName];
+  const sheet = ensureSheetWithHeader(ss, sheetName, headers);
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).clearContent();
+  if (!items || !items.length) return 0;
+  const rows = items.map(mapperFn);
+  sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
+  return rows.length;
+}
+
+function upsertRowsById(ss, sheetName, items, mapperFn) {
+  const headers = SHEET_SCHEMAS[sheetName];
+  const sheet = ensureSheetWithHeader(ss, sheetName, headers);
+  const idToRow = {};
+  if (sheet.getLastRow() > 1) {
+    sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues().forEach(function (r, idx) {
+      const id = String(r[0] || '').trim();
+      if (id) idToRow[id] = idx + 2;
+    });
+  }
+  items.forEach(function (item) {
+    const row = mapperFn(item);
+    const id = String(row[0] || '').trim();
+    if (!id) return;
+    if (idToRow[id]) sheet.getRange(idToRow[id], 1, 1, headers.length).setValues([row]);
+    else { sheet.appendRow(row); idToRow[id] = sheet.getLastRow(); }
+  });
+  return items.length;
+}
+
+function deleteRowById(ss, sheetName, id) {
+  const target = String(id || '').trim();
+  if (!target) return false;
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() <= 1) return false;
+  const ids = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
+  for (let i = ids.length - 1; i >= 0; i--) {
+    if (String(ids[i][0] || '').trim() === target) { sheet.deleteRow(i + 2); return true; }
+  }
+  return false;
+}
+
+function readRowsAsObjects(ss, sheetName) {
+  const headers = SHEET_SCHEMAS[sheetName];
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() <= 1) return [];
+  const rawIdx = headers.indexOf('_rawJson');
+  const out = [];
+  sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).getValues().forEach(function (row) {
+    if (rawIdx >= 0 && row[rawIdx]) { try { out.push(JSON.parse(String(row[rawIdx]))); return; } catch (e) {} }
+    const id = String(row[0] || '').trim();
+    if (!id) return;
+    const obj = {};
+    headers.forEach(function (h, i) { if (h !== '_rawJson') obj[h] = row[i]; });
+    out.push(obj);
+  });
+  return out;
+}
+
+function safeStr(val) {
+  if (val === null || val === undefined) return '';
+  const s = String(val);
+  return /^[=+\\-@\\t\\r]/.test(s) ? "'" + s : s;
+}
+
+function safeNum(val) {
+  const n = Number(val);
+  return isFinite(n) ? n : 0;
+}
+
+function jsonOut(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+`;
+}
+
+
 
 

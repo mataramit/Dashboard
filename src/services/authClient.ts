@@ -202,12 +202,38 @@ export function formatFirebaseAuthError(err: unknown): string {
   return 'Gagal login.';
 }
 
+async function parseAuthJson<T>(res: Response, fallbackError: string): Promise<T> {
+  const raw = await res.text();
+  const trimmed = raw.trim();
+  const looksLikeHtml =
+    trimmed.startsWith('<!DOCTYPE') ||
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<html') ||
+    (res.headers.get('content-type') || '').toLowerCase().includes('text/html');
+  if (looksLikeHtml) {
+    throw new Error(
+      `Server mengembalikan halaman HTML (HTTP ${res.status}), bukan API JSON. Pastikan backend/Cloudflare Worker sudah ter-deploy (bukan static frontend saja) dan URL aplikasi benar.`
+    );
+  }
+  if (!trimmed) {
+    throw new Error(`${fallbackError} (HTTP ${res.status}).`);
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(`${fallbackError} (HTTP ${res.status}).`);
+  }
+}
+
 export async function fetchAuthSession(): Promise<SessionStatusResponse> {
   const res = await authFetch('/api/auth/session', { cache: 'no-store' });
   if (!res.ok) {
     throw new Error('Gagal memeriksa status login.');
   }
-  const data = (await res.json()) as SessionStatusResponse;
+  const data = await parseAuthJson<SessionStatusResponse>(
+    res,
+    'Gagal memeriksa status login.'
+  );
   if (data.authenticated && data.user) {
     if (typeof data.token === 'string' && data.token) {
       setInMemoryAuthToken(data.token);
@@ -236,7 +262,10 @@ export async function loginWithStaffCredentials(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: username.trim(), password }),
   });
-  const data = await res.json();
+  const data = await parseAuthJson<SessionStatusResponse & { error?: string }>(
+    res,
+    'Gagal memproses respons login.'
+  );
   if (!res.ok) {
     throw new Error(data.error || 'Username atau password salah.');
   }

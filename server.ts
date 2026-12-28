@@ -105,7 +105,6 @@ import {
   type WebPushMessagePayload,
   type WebPushSendResult,
 } from './server/webPush.ts';
-import { attachAstonRemote } from './server/astonRemoteServer.ts';
 import type { SignageMediaItem, SignageTransitionType } from './src/types';
 
 const execFileAsync = promisify(execFile);
@@ -816,30 +815,6 @@ function extractSessionAuth(req: express.Request): {
   return { payload: null, viaCookie: false };
 }
 
-async function verifyRemoteWsAuth(
-  req: http.IncomingMessage,
-  explicitToken?: string
-): Promise<boolean> {
-  const tryToken = (rawToken: string): boolean => {
-    const hmacPayload = verifySessionToken(rawToken);
-    if (!hmacPayload) return false;
-    const user = resolveSessionUser(hmacPayload);
-    return Boolean(
-      user.isRegistered && user.isActive && user.permissions.includes('remote')
-    );
-  };
-
-  if (explicitToken && tryToken(explicitToken)) {
-    return true;
-  }
-  const cookies = parseCookieHeader(req.headers.cookie);
-  const cookieToken = cookies[SESSION_COOKIE_NAME];
-  if (cookieToken && tryToken(cookieToken)) {
-    return true;
-  }
-  return false;
-}
-
 function isRequestHttps(req: express.Request): boolean {
   const proto = req.headers['x-forwarded-proto'];
   if (typeof proto === 'string') {
@@ -1044,33 +1019,6 @@ function requireAnyMenuPermission(permissions: MenuPermissionKey[]): express.Req
     next();
   };
 }
-
-const requireRemoteAdmin: express.RequestHandler = (req, res, next) => {
-  const { payload, viaCookie } = extractSessionAuth(req);
-  if (!payload) {
-    res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
-    return;
-  }
-  if (viaCookie && !passesCsrfCheck(req)) {
-    res.status(403).json({ error: 'Validasi keamanan permintaan gagal.' });
-    return;
-  }
-  const user = resolveSessionUser(payload);
-  const isAdmin = Boolean(
-    user.isRegistered &&
-      user.isActive &&
-      (user.isOwner ||
-        (user.permissions.includes('users') && user.permissions.includes('remote')))
-  );
-  if (!isAdmin) {
-    res.status(403).json({
-      error: 'Hanya Admin yang dapat mengatur Fix Password Admin.',
-    });
-    return;
-  }
-  (req as express.Request & { authUser?: ResolvedSessionUser }).authUser = user;
-  next();
-};
 
 async function startServer() {
   const dashboardBootSyncProvider = {
@@ -2430,6 +2378,7 @@ async function startServer() {
     'fo-car-log',
     'fo-car-checklist',
     'fo-offer-handle',
+    'fo-card',
     'fo-settings',
   ]);
   const foOfferGuard = requireAnyMenuPermission(['fo', 'fo-offer-handle']);
@@ -2440,6 +2389,7 @@ async function startServer() {
     'fo-car-log',
     'fo-car-checklist',
   ]);
+  const foCardGuard = requireAnyMenuPermission(['fo', 'fo-card', 'fo-settings']);
   const foSettingsGuard = requireAnyMenuPermission(['fo', 'fo-settings']);
 
   app.get('/api/fo/offers', foOfferGuard, (_req, res) => {
@@ -2630,6 +2580,81 @@ async function startServer() {
     }
     void foStore.autoSyncToGoogleSheetsIfEnabled();
     res.json({ ok: true, state: foStore.getSnapshot() });
+  });
+
+  app.post('/api/fo/card-logs', foCardGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const log = foStore.addCardInventoryLog(req.body ?? {}, toFoActor(authUser));
+      void foStore.autoSyncCardSheetsIfEnabled();
+      res.status(201).json({ ok: true, log, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan data kartu kamar.',
+      });
+    }
+  });
+
+  app.delete('/api/fo/card-logs/:id', foCardGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const removed = foStore.deleteCardInventoryLog(
+      String(req.params.id || '').trim(),
+      toFoActor(authUser)
+    );
+    if (!removed) {
+      res.status(404).json({ error: 'Data inventaris kartu tidak ditemukan.' });
+      return;
+    }
+    void foStore.autoSyncCardSheetsIfEnabled();
+    res.json({ ok: true, state: foStore.getSnapshot() });
+  });
+
+  app.put('/api/fo/card-config', foSettingsGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const cardConfig = foStore.updateCardConfig(req.body ?? {}, toFoActor(authUser));
+      void foStore.autoSyncCardSheetsIfEnabled();
+      res.json({ ok: true, cardConfig, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan FO Card.',
+      });
+    }
+  });
+
+  app.post('/api/fo/card-sheets/test', foSettingsGuard, async (_req, res) => {
+    try {
+      const result = await foStore.testCardSheetsConnection();
+      res.json({ ok: true, ...result, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menguji koneksi Spreadsheet FO Card.',
+      });
+    }
+  });
+
+  app.post('/api/fo/card-sheets/sync', foSettingsGuard, async (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const result = await foStore.syncCardSheetsNow(toFoActor(authUser));
+      res.json({ ok: true, ...result, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyinkronkan Spreadsheet FO Card.',
+      });
+    }
+  });
+
+  app.post('/api/fo/card-sheets/pull', foSettingsGuard, async (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const result = await foStore.pullCardSheetsFromGoogle(toFoActor(authUser));
+      res.json({ ok: true, ...result, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memulihkan data Spreadsheet FO Card.',
+      });
+    }
   });
 
   app.post('/api/fo/offers', foOfferGuard, (req, res) => {
@@ -7918,12 +7943,6 @@ async function startServer() {
   }, 4000);
 
   const httpServer = http.createServer(app);
-
-  attachAstonRemote(app, httpServer, {
-    requireRemoteMiddleware: requireMenuPermission('remote'),
-    requireRemoteAdminMiddleware: requireRemoteAdmin,
-    checkWsRemoteAuth: verifyRemoteWsAuth,
-  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

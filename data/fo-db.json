@@ -1,0 +1,124 @@
+{
+  "settings": {
+    "vehicles": [
+      {
+        "id": "veh-innova-ops",
+        "name": "Toyota Innova Reborn Ops",
+        "plateNumber": "DR 1001 AM",
+        "fuelTypeId": "fuel-dexlite",
+        "initialKm": 42500,
+        "lastKm": 42500,
+        "createdAt": "2026-12-28T05:35:36.280Z",
+        "updatedAt": "2026-12-28T05:35:36.280Z"
+      },
+      {
+        "id": "veh-avanza-shuttle",
+        "name": "Toyota Avanza Guest Shuttle",
+        "plateNumber": "DR 1002 AM",
+        "fuelTypeId": "fuel-pertamax",
+        "initialKm": 28100,
+        "lastKm": 28100,
+        "createdAt": "2026-12-28T05:35:36.280Z",
+        "updatedAt": "2026-12-28T05:35:36.280Z"
+      }
+    ],
+    "fuelTypes": [
+      {
+        "id": "fuel-pertalite",
+        "name": "Pertalite",
+        "pricePerLiter": 10000,
+        "updatedAt": "2026-12-28T05:35:36.280Z"
+      },
+      {
+        "id": "fuel-pertamax",
+        "name": "Pertamax",
+        "pricePerLiter": 12950,
+        "updatedAt": "2026-12-28T05:35:36.280Z"
+      },
+      {
+        "id": "fuel-dexlite",
+        "name": "Dexlite",
+        "pricePerLiter": 14550,
+        "updatedAt": "2026-12-28T05:35:36.280Z"
+      },
+      {
+        "id": "fuel-pertamina-dex",
+        "name": "Pertamina Dex",
+        "pricePerLiter": 15100,
+        "updatedAt": "2026-12-28T05:35:36.280Z"
+      },
+      {
+        "id": "fuel-biosolar",
+        "name": "Bio Solar",
+        "pricePerLiter": 6800,
+        "updatedAt": "2026-12-28T05:35:36.280Z"
+      }
+    ],
+    "offerCategories": [
+      "Housekeeping",
+      "Engineering",
+      "Room Service",
+      "Transport",
+      "Concierge",
+      "Complaint",
+      "Other"
+    ],
+    "departments": [
+      "Front Office",
+      "Finance",
+      "Engineering",
+      "Housekeeping",
+      "F&B",
+      "Sales & Marketing",
+      "HRD",
+      "IT",
+      "Security"
+    ],
+    "priorities": [
+      "Low",
+      "Normal",
+      "High",
+      "Urgent"
+    ],
+    "whatsappGateway": {
+      "enabled": false,
+      "provider": "none",
+      "apiUrl": "",
+      "apiToken": "",
+      "phoneNumberId": ""
+    },
+    "sheetsSync": {
+      "enabled": true,
+      "scriptUrl": "https://script.google.com/macros/s/AKfycbwFRu8APtoMHbN3yExz-TD1ggsun903O5rBB6I2Fiq3e-JxvWhsjsYrsEFF2DLJg7f_/exec",
+      "scriptSecret": ""
+    },
+    "updatedAt": "2026-12-28T05:35:36.280Z"
+  },
+  "fuelLogs": [],
+  "carLogs": [],
+  "carChecklists": [],
+  "offerHandles": [],
+  "workOrders": [],
+  "cardConfig": {
+    "totalBaselineCards": 300,
+    "sheetsSync": {
+      "enabled": true,
+      "scriptUrl": "https://script.google.com/macros/s/AKfycbzNuiqag69U3kaK3X8oeFqa_JnOWDd1exyoO-2_AhVTnIi2h-zFwik3Rlo0TNtrelM/exec",
+      "scriptSecret": ""
+    },
+    "updatedAt": "2026-12-28T08:05:07.254Z"
+  },
+  "cardLogs": [],
+  "history": [
+    {
+      "id": "hist-9759f82e",
+      "category": "card",
+      "action": "CARD_CONFIG_UPDATED",
+      "summary": "Pengaturan FO Card diperbarui (baseline 300 kartu).",
+      "actorKey": "staff:sasongko",
+      "actorName": "Titis Arie Sasongko",
+      "actorDepartment": "IT",
+      "timestamp": "2026-12-28T08:05:07.254Z"
+    }
+  ]
+}

@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   Fuel,
   History as HistoryIcon,
+  KeyRound,
   Loader2,
   Lock,
   MapPin,
@@ -43,10 +44,14 @@ import {
   getMataramCycleKey,
   hasUserAckedCycle,
   isOfferOverdueOrNewCycle,
-  saveFoSettings,
-  syncFoSheetsNow,
-  testFoSheetsConnection,
+  pullCardSheets,
   pullFoSheets,
+  saveCardConfig,
+  saveFoSettings,
+  syncCardSheetsNow,
+  syncFoSheetsNow,
+  testCardSheetsConnection,
+  testFoSheetsConnection,
   updateOfferHandleStatus,
   type CarLogDirection,
   type FoFuelType,
@@ -69,11 +74,13 @@ import {
 } from '../reports/OperationalReportPrintView';
 
 import { FoCarChecklistPanel } from './FoCarChecklistPanel';
+import { FoCardInventoryPanel } from './FoCardInventoryPanel';
 
 export type FoSubTab =
   | 'fuel'
   | 'car-log'
   | 'car-checklist'
+  | 'card'
   | 'offer-handle'
   | 'reports'
   | 'history'
@@ -144,6 +151,7 @@ const HISTORY_FILTER_OPTIONS: Array<{
   { key: 'fuel', label: 'Isi BBM' },
   { key: 'car_log', label: 'Car Log' },
   { key: 'car_checklist', label: 'Car Checklist' },
+  { key: 'card', label: 'Card' },
   { key: 'offer_handle', label: 'Offer Handle' },
   { key: 'settings', label: 'Pengaturan' },
 ];
@@ -247,6 +255,16 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
   const [testingSheets, setTestingSheets] = useState(false);
   const [syncingSheets, setSyncingSheets] = useState(false);
   const [pullingSheets, setPullingSheets] = useState(false);
+  const [cardBaselineInput, setCardBaselineInput] = useState('300');
+  const [savingCardBaseline, setSavingCardBaseline] = useState(false);
+  const [cardSheetsEnabled, setCardSheetsEnabled] = useState(false);
+  const [cardSheetsWebAppUrl, setCardSheetsWebAppUrl] = useState('');
+  const [cardSheetsSecretInput, setCardSheetsSecretInput] = useState('');
+  const [cardSheetsClearSecret, setCardSheetsClearSecret] = useState(false);
+  const [savingCardSheets, setSavingCardSheets] = useState(false);
+  const [testingCardSheets, setTestingCardSheets] = useState(false);
+  const [syncingCardSheets, setSyncingCardSheets] = useState(false);
+  const [pullingCardSheets, setPullingCardSheets] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
   const actorKey = useMemo(() => buildActorKeyFromSessionUser(user), [user]);
@@ -261,6 +279,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
     userPerms.includes('fo-car-checklist');
   const canOfferHandle = hasLegacyFo || userPerms.includes('fo-offer-handle');
   const canFoSettings = hasLegacyFo || userPerms.includes('fo-settings');
+  const canCard = hasLegacyFo || userPerms.includes('fo-card') || canFoSettings;
   const canWorkOrder = userPerms.includes('workorder');
   const canReports = canFuel || canCarLog || canCarChecklist || canOfferHandle;
 
@@ -298,6 +317,12 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
       setSheetsWebAppUrl(sh?.scriptUrl ?? '');
       setSheetsSecretInput('');
       setSheetsClearSecret(false);
+      setCardBaselineInput(String(Math.max(0, Math.round(Number(next.cardConfig?.totalBaselineCards ?? 300)))));
+      const cardSh = next.cardConfig?.sheetsSync;
+      setCardSheetsEnabled(Boolean(cardSh?.enabled));
+      setCardSheetsWebAppUrl(cardSh?.scriptUrl ?? '');
+      setCardSheetsSecretInput('');
+      setCardSheetsClearSecret(false);
       setError(null);
 
       // Initialize default selects if empty
@@ -1122,16 +1147,158 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
     }
   };
 
+  const handleSaveCardBaseline = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number(cardBaselineInput);
+    if (!Number.isFinite(num) || num < 0) {
+      setError('Total baseline kartu harus angka 0 atau lebih.');
+      return;
+    }
+    setSavingCardBaseline(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const nextState = await saveCardConfig({
+        totalBaselineCards: Math.round(num),
+      });
+      setState(nextState);
+      setDraftSettings(structuredClone(nextState.settings));
+      setCardBaselineInput(
+        String(Math.max(0, Math.round(Number(nextState.cardConfig?.totalBaselineCards ?? 300))))
+      );
+      setSuccessMsg(`Total baseline kartu diperbarui menjadi ${Math.round(num)} kartu.`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal menyimpan baseline kartu.'
+      );
+    } finally {
+      setSavingCardBaseline(false);
+    }
+  };
+
+  const handleSaveCardSheetsOnly = async () => {
+    setSavingCardSheets(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const nextState = await saveCardConfig({
+        sheetsSync: {
+          enabled: cardSheetsEnabled,
+          scriptUrl: cardSheetsWebAppUrl.trim(),
+          ...(cardSheetsSecretInput.trim()
+            ? { scriptSecret: cardSheetsSecretInput.trim() }
+            : {}),
+          ...(cardSheetsClearSecret ? { clearSecret: true } : {}),
+        },
+      });
+      setState(nextState);
+      setDraftSettings(structuredClone(nextState.settings));
+      const sh = nextState.cardConfig?.sheetsSync;
+      setCardSheetsEnabled(Boolean(sh?.enabled));
+      setCardSheetsWebAppUrl(sh?.scriptUrl ?? '');
+      setCardSheetsSecretInput('');
+      setCardSheetsClearSecret(false);
+      setSuccessMsg('Konfigurasi Google Spreadsheet FO Card berhasil disimpan.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan konfigurasi Google Spreadsheet FO Card.'
+      );
+    } finally {
+      setSavingCardSheets(false);
+    }
+  };
+
+  const handleTestCardSheets = async () => {
+    setTestingCardSheets(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await testCardSheetsConnection();
+      if (res.state) {
+        setState(res.state);
+        setDraftSettings(structuredClone(res.state.settings));
+      }
+      setSuccessMsg(
+        res.message ||
+          `Terhubung ke Google Spreadsheet "${res.spreadsheetName || 'FO Card'}".`
+      );
+    } catch (err) {
+      await loadState();
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menguji koneksi Spreadsheet FO Card.'
+      );
+    } finally {
+      setTestingCardSheets(false);
+    }
+  };
+
+  const handleSyncCardSheetsNow = async () => {
+    setSyncingCardSheets(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await syncCardSheetsNow();
+      if (res.state) {
+        setState(res.state);
+        setDraftSettings(structuredClone(res.state.settings));
+      }
+      setSuccessMsg(
+        res.message ||
+          `Data FO Card berhasil disinkronkan ke "${res.spreadsheetName || 'Spreadsheet FO Card'}".`
+      );
+    } catch (err) {
+      await loadState();
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyinkronkan data FO Card ke Spreadsheet.'
+      );
+    } finally {
+      setSyncingCardSheets(false);
+    }
+  };
+
+  const handlePullCardSheets = async () => {
+    setPullingCardSheets(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await pullCardSheets();
+      if (res.state) {
+        setState(res.state);
+        setDraftSettings(structuredClone(res.state.settings));
+      }
+      setSuccessMsg(
+        res.message ||
+          `Data FO Card berhasil dipulihkan dari "${res.spreadsheetName || 'Spreadsheet FO Card'}".`
+      );
+    } catch (err) {
+      await loadState();
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memulihkan data FO Card dari Spreadsheet.'
+      );
+    } finally {
+      setPullingCardSheets(false);
+    }
+  };
+
   const permittedHistoryCategories = useMemo(() => {
     const allowed = new Set<FoHistoryCategory>();
     if (canFuel) allowed.add('fuel');
     if (canCarLog) allowed.add('car_log');
     if (canCarChecklist) allowed.add('car_checklist');
+    if (canCard) allowed.add('card');
     if (canOfferHandle) allowed.add('offer_handle');
     if (canWorkOrder) allowed.add('work_order');
     if (canFoSettings) allowed.add('settings');
     return allowed;
-  }, [canCarChecklist, canCarLog, canFoSettings, canFuel, canOfferHandle, canWorkOrder]);
+  }, [canCarChecklist, canCarLog, canCard, canFoSettings, canFuel, canOfferHandle, canWorkOrder]);
 
   const visibleHistoryFilterOptions = useMemo(
     () =>
@@ -1179,7 +1346,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
       icon: typeof Fuel;
     }> = [];
     if (canFuel) {
-      tabs.push({ id: 'fuel', label: 'Isi Bahan Bakar', icon: Fuel });
+      tabs.push({ id: 'fuel', label: 'BBM / Petrol', icon: Fuel });
     }
     if (canCarLog) {
       tabs.push({ id: 'car-log', label: 'Car Log', icon: Car });
@@ -1189,6 +1356,13 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
         id: 'car-checklist',
         label: 'Car Checklist',
         icon: ClipboardCheck,
+      });
+    }
+    if (canCard) {
+      tabs.push({
+        id: 'card',
+        label: 'Card',
+        icon: KeyRound,
       });
     }
     if (canOfferHandle) {
@@ -1208,6 +1382,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
       canFuel ||
       canCarLog ||
       canCarChecklist ||
+      canCard ||
       canOfferHandle ||
       canFoSettings
     ) {
@@ -1221,6 +1396,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
   }, [
     canCarChecklist,
     canCarLog,
+    canCard,
     canFoSettings,
     canFuel,
     canOfferHandle,
@@ -1236,7 +1412,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
 
   const availableReportModules = useMemo<ReportModuleOption[]>(() => {
     const mods: ReportModuleOption[] = [];
-    if (canFuel) mods.push({ key: 'fuel', label: 'Isi Bahan Bakar (BBM)' });
+    if (canFuel) mods.push({ key: 'fuel', label: 'BBM / Petrol' });
     if (canCarLog) mods.push({ key: 'car_log', label: 'Car Log' });
     if (canCarChecklist)
       mods.push({ key: 'car_checklist', label: 'Car Checklist' });
@@ -1976,6 +2152,20 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
                 }
               : undefined
           }
+        />
+      )}
+
+      {/* TAB 2C: CARD (KEY CARD INVENTORY) */}
+      {subTab === 'card' && (
+        <FoCardInventoryPanel
+          actorName={user?.name || user?.username || 'User Login'}
+          cardConfig={state?.cardConfig}
+          cardLogs={state?.cardLogs ?? []}
+          cardDailyStats={state?.cardDailyStats}
+          onStateUpdated={(next) => {
+            setState(next);
+            setDraftSettings(structuredClone(next.settings));
+          }}
         />
       )}
 
@@ -2951,6 +3141,72 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
             pullingNow={pullingSheets}
           />
 
+          {/* 8. Baseline & Google Spreadsheet FO Card Inventory (Khusus Pengaturan FO) */}
+          <section className="space-y-4 rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 sm:p-6">
+            <form
+              onSubmit={handleSaveCardBaseline}
+              className="flex flex-col gap-3 border-b border-[#1E3A63] pb-4 sm:flex-row sm:items-end"
+            >
+              <div className="flex-1">
+                <h3 className="font-display text-sm sm:text-base font-bold text-[#E7C675] flex items-center gap-2">
+                  <KeyRound className="w-4 h-4" />
+                  <span>8. Pengaturan Baseline FO Card &amp; Google Sheet</span>
+                </h3>
+                <p className="mt-1 text-xs text-slate-300">
+                  Khusus admin Pengaturan FO. Baseline digunakan untuk menghitung selisih kartu hilang: Baseline − (Tamu + FO Desk + Spare FOM).
+                </p>
+                <div className="mt-3">
+                  <label className="block text-xs font-medium text-slate-300">
+                    Total Baseline Kartu Kamar (Standar Inventaris Hotel)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100000}
+                    value={cardBaselineInput}
+                    onChange={(e) => setCardBaselineInput(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-[#254578] bg-[#081428] px-3.5 py-2.5 font-mono text-sm tabular-nums text-white outline-none focus:border-[#D4A853] sm:max-w-xs"
+                    placeholder="300"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={savingCardBaseline}
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4A853] px-4 py-2 text-xs font-bold text-[#081428] transition hover:bg-[#E2BA6A] disabled:opacity-50"
+              >
+                {savingCardBaseline ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                <span>Simpan Baseline Card</span>
+              </button>
+            </form>
+
+            <SpreadsheetSyncPanel
+              mode="fo-card"
+              sectionNumber="8B"
+              config={state?.cardConfig?.sheetsSync ?? null}
+              enabled={cardSheetsEnabled}
+              webAppUrl={cardSheetsWebAppUrl}
+              secretInput={cardSheetsSecretInput}
+              clearSecret={cardSheetsClearSecret}
+              onEnabledChange={setCardSheetsEnabled}
+              onWebAppUrlChange={setCardSheetsWebAppUrl}
+              onSecretInputChange={setCardSheetsSecretInput}
+              onClearSecretChange={setCardSheetsClearSecret}
+              onSaveConfig={handleSaveCardSheetsOnly}
+              onTestConnection={handleTestCardSheets}
+              onSyncNow={handleSyncCardSheetsNow}
+              onPullFromSheets={handlePullCardSheets}
+              savingConfig={savingCardSheets}
+              testingConnection={testingCardSheets}
+              syncingNow={syncingCardSheets}
+              pullingNow={pullingCardSheets}
+            />
+          </section>
+
           <div className="flex justify-end">
             <button
               type="button"
@@ -2977,7 +3233,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
               Panduan Penggunaan Aplikasi Menu FO
             </h2>
             <p className="text-xs text-slate-300 mt-1">
-              Alur kerja lengkap Pengaturan, Isi Bahan Bakar, Car Log, Offer
+              Alur kerja lengkap Pengaturan, BBM / Petrol, Car Log, Offer
               Handle, dan History di Aston Inn Mataram.
             </p>
           </div>
@@ -2989,7 +3245,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
                 body: 'Daftarkan jenis bahan bakar beserta harga/liter terbaru, daftar kendaraan operasional berikut plat nomor & KM awal, kategori, departemen, prioritas Offer Handle, serta konfigurasi Gateway WhatsApp otomatis.',
               },
               {
-                title: '2. Isi Bahan Bakar + GPS + Google Drive',
+                title: '2. BBM / Petrol + GPS + Google Drive',
                 body: 'Pilih kendaraan maka KM terakhir, jenis BBM, dan harga/liter terisi otomatis. Masukkan ODO KM saat ini dan total rupiah agar jumlah liter otomatis dihitung. Tarik koordinat GPS dan unggah foto struk BBM langsung ke folder Google Drive.',
               },
               {

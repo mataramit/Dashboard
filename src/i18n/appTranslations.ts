@@ -16,7 +16,6 @@ export interface AppTranslation {
     sales: string;
     finance: string;
     it: string;
-    remote: string;
     users: string;
     requestAccess: string;
     manual: string;
@@ -259,7 +258,6 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       sales: 'Sales',
       finance: 'Finance',
       it: 'IT',
-      remote: 'Remote',
       users: 'Pengguna',
       requestAccess: 'Request Access',
       manual: 'Manual',
@@ -506,7 +504,6 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       sales: 'Sales',
       finance: 'Finance',
       it: 'IT',
-      remote: 'Remote',
       users: 'Users',
       requestAccess: 'Request Access',
       manual: 'Manual',
@@ -753,7 +750,6 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       sales: 'Sales',
       finance: 'Finance',
       it: 'IT',
-      remote: 'リモート',
       users: 'ユーザー',
       requestAccess: 'アクセス申請',
       manual: 'マニュアル',
@@ -1000,7 +996,6 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       sales: 'Sales',
       finance: 'Finance',
       it: 'TI',
-      remote: 'Remoto',
       users: 'Usuarios',
       requestAccess: 'Solicitar Acceso',
       manual: 'Manual',
@@ -1247,7 +1242,6 @@ export const appTranslations: Record<SupportedLocale, AppTranslation> = {
       sales: 'Sales',
       finance: 'Finance',
       it: 'IT',
-      remote: 'Remote',
       users: 'Benutzer',
       requestAccess: 'Zugriff anfragen',
       manual: 'Handbuch',

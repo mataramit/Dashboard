@@ -31,7 +31,6 @@ export type NotificationTargetTab =
 export type NotificationTargetSubTab =
   | 'signage'
   | 'dashboard-tv'
-  | 'remote'
   | 'users'
   | 'offer-handle'
   | 'pa'

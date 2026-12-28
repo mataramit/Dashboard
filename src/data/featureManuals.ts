@@ -4,7 +4,6 @@ import {
   Gauge,
   Languages,
   Monitor,
-  ScreenShare,
   ServerCog,
   ShieldCheck,
   Tv,
@@ -28,7 +27,6 @@ export type ManualFeatureKey =
   | 'meal'
   | 'mod'
   | 'sales'
-  | 'remote'
   | 'users';
 
 export interface FeatureManualStep {
@@ -67,11 +65,6 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
         detail:
           'Gunakan menu File ke PDF untuk menggabungkan gambar, Excel/CSV, atau DOCX menjadi 1 dokumen PDF langsung di perangkat.',
       },
-      {
-        heading: '4. Host Remote PC',
-        detail:
-          'Buka tab Remote PC untuk melihat 9-digit ID Perangkat dan kata sandi sementara, atau mengunduh Agent Kendali OS agar PC bisa dikendalikan oleh tim IT.',
-      },
     ],
     notes: [
       'Menu Speedtest dan WiFi Signal kini berada di dalam menu IT dengan izin akses terpisah.',
@@ -81,13 +74,13 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
   it: {
     key: 'it',
     title: 'Manual Menu IT',
-    subtitle: 'Pusat perangkat kerja IT: Signage, Google TV, Speedtest, WiFi Signal, Remote PC, dan Pengguna.',
+    subtitle: 'Pusat perangkat kerja IT: Signage, Google TV, Speedtest, WiFi Signal, dan Pengguna.',
     icon: ServerCog,
     steps: [
       {
         heading: '1. Hak Akses Khusus per Sub-Menu IT',
         detail:
-          'Setiap sub-menu di dalam IT (Signage, TV, Speedtest, WiFi Signal, Remote PC, dan Pengguna) memiliki izin masing-masing yang dapat diatur di menu Pengguna.',
+          'Setiap sub-menu di dalam IT (Signage, TV, Speedtest, WiFi Signal, dan Pengguna) memiliki izin masing-masing yang dapat diatur di menu Pengguna.',
       },
       {
         heading: '2. Signage & Manajemen Google TV',
@@ -100,9 +93,9 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
           'Uji kecepatan internet menuju Singapore atau server terdekat melalui Speedtest, serta ukur RSSI dBm dan kepadatan channel Wi-Fi melalui WiFi Signal.',
       },
       {
-        heading: '4. Kendali Jarak Jauh & Manajemen Akun',
+        heading: '4. Manajemen Akun & Hak Akses',
         detail:
-          'Gunakan Remote PC untuk membantu staf kantor dari jarak jauh dan Pengguna untuk mengatur departemen serta izin akses menu.',
+          'Gunakan menu Pengguna untuk mengatur departemen serta izin akses setiap menu operasional.',
       },
     ],
   },
@@ -222,7 +215,7 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
   fo: {
     key: 'fo',
     title: 'Manual Menu FO',
-    subtitle: 'Isi Bahan Bakar, Car Log, Car Checklist (28 Item), Offer Handle tim FO, Cetak Laporan & Spreadsheet.',
+    subtitle: 'BBM / Petrol, Car Log, Car Checklist (28 Item), Offer Handle tim FO, Cetak Laporan & Spreadsheet.',
     icon: ClipboardList,
     steps: [
       {
@@ -231,7 +224,7 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
           'Buka Pengaturan di menu FO untuk mendaftarkan jenis & harga BBM, kendaraan beserta Plat Number & KM awal, master data, Gateway WhatsApp, serta URL Google Apps Script Spreadsheet FO agar seluruh data FO termasuk Car Checklist tersimpan di Google Spreadsheet terpisah.',
       },
       {
-        heading: '2. Isi Bahan Bakar + GPS & Struk Google Drive',
+        heading: '2. BBM / Petrol + GPS & Struk Google Drive',
         detail:
           'Pilih kendaraan maka KM terakhir, jenis BBM, dan harga/liter terisi otomatis. Masukkan ODO saat ini & nominal beli agar liter terhitung otomatis, tarik koordinat GPS, lalu unggah foto struk ke Google Drive.',
       },
@@ -304,38 +297,6 @@ const MANUALS_ID: Record<ManualFeatureKey, FeatureManualContent> = {
     ],
     notes: [
       'Memperbarui QR Code di menu HR langsung menonaktifkan semua QR Code lama sehingga hanya 1 QR terbaru yang valid.',
-    ],
-  },
-  remote: {
-    key: 'remote',
-    title: 'Manual Remote PC (IT Control)',
-    subtitle: 'Kendali penuh mouse, klik kanan, drag, keyboard & shortcut Windows/Mac/Linux secara terenkripsi.',
-    icon: ScreenShare,
-    steps: [
-      {
-        heading: '1. Siapkan Agent Kendali OS di PC Tujuan',
-        detail:
-          'Agar sesi remote tidak hanya melihat layar (share screen) tetapi bisa menggerakkan kursor, klik kanan, mengetik ke semua aplikasi/CMD/Control Panel, unduh dan jalankan Aston-Remote-Control-Agent.bat (Windows) atau .mjs (Mac/Linux) sekali saja pada PC tujuan.',
-      },
-      {
-        heading: '2. Hubungkan ke PC atau Pilih dari Daftar Kantor',
-        detail:
-          'Masukkan 9-digit ID Perangkat dan kata sandi dari Dashboard PC tujuan, atau pilih langsung perangkat yang sedang online dari sub-menu Daftar Kantor.',
-      },
-      {
-        heading: '3. Kendali Mouse, Keyboard & Pintasan IT',
-        detail:
-          'Pastikan tombol Kendali Aktif (hijau) menyala dan indikator Kendali OS Aktif tampil. Klik di dalam layar video untuk langsung menggerakkan kursor, klik kanan, scroll, mengetik keyboard, atau gunakan bilah shortcut cepat (Start, Alt+Tab, Win+R, Task Mgr, Ctrl+C/V).',
-      },
-      {
-        heading: '4. Kualitas Stream, Clipboard & File Terenkripsi',
-        detail:
-          'Atur preset HD / Normal / Hemat Data sesuai koneksi jaringan, kirim/salin clipboard ke PC tujuan, kunci input layar lokal jika diperlukan, atau kirim file melalui kanal AES-256-GCM.',
-      },
-    ],
-    notes: [
-      'Jika PC tujuan belum menjalankan Agent Kendali OS, panel sesi otomatis menampilkan status "Hanya Lihat" dan kursor virtual tetap terlihat tanpa menggerakkan OS.',
-      'Agent lokal hanya mendengarkan koneksi loopback 127.0.0.1:47892 dan hanya meneruskan input setelah sesi WebRTC terotentikasi.',
     ],
   },
   mod: {
@@ -454,11 +415,6 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
         detail:
           'Use File to PDF to merge images, Excel/CSV, or DOCX into one PDF directly inside your browser.',
       },
-      {
-        heading: '4. Remote PC Host Card',
-        detail:
-          'Open the Remote PC tab to view your 9-digit Device ID and temporary passcode or download the OS Control Agent for IT support.',
-      },
     ],
     notes: [
       'Speedtest and WiFi Signal live inside the IT menu with separate per-tool access permissions.',
@@ -467,13 +423,13 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
   it: {
     key: 'it',
     title: 'IT Menu Manual',
-    subtitle: 'Centralized IT tools: Signage, Google TV, Speedtest, WiFi Signal, Remote PC, and User permissions.',
+    subtitle: 'Centralized IT tools: Signage, Google TV, Speedtest, WiFi Signal, and User permissions.',
     icon: ServerCog,
     steps: [
       {
         heading: '1. Granular Per-Tool Permissions',
         detail:
-          'Each sub-menu inside IT (Signage, TV, Speedtest, WiFi Signal, Remote PC, and Users) can be granted individually in the Users menu.',
+          'Each sub-menu inside IT (Signage, TV, Speedtest, WiFi Signal, and Users) can be granted individually in the Users menu.',
       },
       {
         heading: '2. Signage & Google TV Fleet',
@@ -486,9 +442,9 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
           'Benchmark internet throughput toward Singapore or the nearest server with Speedtest, and inspect RSSI dBm and channel congestion with WiFi Signal.',
       },
       {
-        heading: '4. Remote Support & Account Control',
+        heading: '4. Account & Permission Control',
         detail:
-          'Assist staff devices through Remote PC and manage departmental user roles in Users.',
+          'Manage departmental user roles and menu permissions in Users.',
       },
     ],
   },
@@ -685,37 +641,6 @@ const MANUALS_EN: Record<ManualFeatureKey, FeatureManualContent> = {
         detail:
           'Print attendance reports by date range or by individual staff. Feedback reports include charts and a 0–100 decision score: >= 80 Retain Canteen, 60–79 Improve Food Quality, < 60 Replace Canteen. All events are logged in History.',
       },
-    ],
-  },
-  remote: {
-    key: 'remote',
-    title: 'Remote PC Control Manual',
-    subtitle: 'Full OS-level mouse, right-click, drag, keyboard & IT shortcuts over encrypted WebRTC.',
-    icon: ScreenShare,
-    steps: [
-      {
-        heading: '1. Run the OS Control Agent on Target PC',
-        detail:
-          'To go beyond view-only screen sharing and actually move the mouse, right-click, and type into Windows/macOS/Linux apps, run Aston-Remote-Control-Agent.bat (Windows) or .mjs (Mac/Linux) once on the target PC.',
-      },
-      {
-        heading: '2. Connect by 9-Digit ID or Office Directory',
-        detail:
-          'Enter the 9-digit Device ID and passcode shown on the target Dashboard, or select an online unit directly from Office Directory.',
-      },
-      {
-        heading: '3. Mouse, Keyboard & IT Quick Shortcuts',
-        detail:
-          'Keep Control On enabled and verify OS Control Active is green. Click inside the remote desktop viewport to control cursor, right-click, scroll, type, or trigger Start / Alt+Tab / Win+R / Task Mgr / Ctrl+C / Ctrl+V.',
-      },
-      {
-        heading: '4. Stream Quality, Clipboard & Encrypted Files',
-        detail:
-          'Switch between HD / Balanced / Data Saver profiles, sync clipboard text, lock local input if needed, or send files over AES-256-GCM.',
-      },
-    ],
-    notes: [
-      'Without the local OS Agent running on the target PC, the session stays in View-Only mode with a virtual laser pointer.',
     ],
   },
   mod: {

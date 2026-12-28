@@ -38,16 +38,6 @@ export interface AstonSignageSnapshot {
   }>;
 }
 
-export interface AstonRemoteDirectoryEntry {
-  deskId: string;
-  deviceName: string;
-  osName: string;
-  online: boolean;
-  isHosting: boolean;
-  autoAccept: boolean;
-  lastSeen: number;
-}
-
 export interface AstonUsersSummarySnapshot {
   users: Array<{
     id: string;
@@ -75,7 +65,6 @@ export interface AstonStores {
   salesStore: SalesStore;
   fleetStore?: FleetStore;
   signageSnapshot?: AstonSignageSnapshot;
-  remoteDirectory?: AstonRemoteDirectoryEntry[];
   usersSummary?: AstonUsersSummarySnapshot;
 }
 
@@ -134,7 +123,6 @@ export interface AstonReportCard {
     | 'speedtest_live'
     | 'signal_live'
     | 'pms_status'
-    | 'remote_hosts'
     | 'users_access'
     | 'menu_link'
     | 'access_summary';
@@ -324,7 +312,6 @@ export function getUserAccessFlags(user: AstonUserContext) {
     canTv: has('dashboard-tv') || has('signage'),
     canSpeedtest: has('it-speedtest'),
     canWifi: has('it-wifi'),
-    canRemote: has('remote'),
     canUsers: has('users'),
   };
 }
@@ -348,7 +335,6 @@ export function buildAccessibleModuleLabels(user: AstonUserContext): string[] {
   if (f.canDashboardTv) labels.push('Dashboard TV');
   if (f.canSpeedtest) labels.push('Speed Test');
   if (f.canWifi) labels.push('Cek Kualitas Sinyal WiFi');
-  if (f.canRemote) labels.push('Remote Desk');
   if (f.canUsers) labels.push('Manajemen User');
   return labels;
 }
@@ -369,7 +355,6 @@ export function buildPersonalizedSuggestions(user: AstonUserContext): string[] {
   if (f.canSales) out.push('Lihat laporan Sales Call terbaru');
   if (f.canDashboardTv) out.push('Cek status TV kamar online');
   if (f.canSignage) out.push('Cek layar Digital Signage');
-  if (f.canRemote) out.push('Cek perangkat Remote Desk online');
   if (f.canUsers) out.push('Cek permintaan akses user baru');
   out.push('Cek status server PMS');
   return out.slice(0, 6);
@@ -419,7 +404,7 @@ function buildToolsForUser(user: AstonUserContext): ToolDeclaration[] {
           subTab: {
             type: 'string',
             description:
-              'Sub-menu opsional (fo: fuel/car-log/car-checklist/offer-handle/reports/history/settings; mod: checklist/report/history/settings; hk: pa/leader/report/settings; it: signage/dashboard-tv/it-speedtest/it-wifi/remote/users).',
+              'Sub-menu opsional (fo: fuel/car-log/car-checklist/offer-handle/card/reports/history/settings; mod: checklist/report/history/settings; hk: pa/leader/report/settings; it: signage/dashboard-tv/it-speedtest/it-wifi/users).',
           },
           label: {
             type: 'string',
@@ -742,18 +727,6 @@ function buildToolsForUser(user: AstonUserContext): ToolDeclaration[] {
     });
   }
 
-  if (f.canRemote) {
-    tools.push({
-      type: 'function',
-      name: 'get_remote_hosts_status',
-      description: 'Cek daftar komputer / perangkat Remote Desk beserta status online dan hosting.',
-      parameters: {
-        type: 'object',
-        properties: {},
-      },
-    });
-  }
-
   if (f.canUsers) {
     tools.push({
       type: 'function',
@@ -816,7 +789,7 @@ function buildSystemInstruction(user: AstonUserContext, stores: AstonStores, has
     `1. Jawab selalu dalam Bahasa Indonesia yang ramah, ringkas, jelas, dan profesional sebagai "Aston".`,
     `2. JANGAN PERNAH membocorkan, menebak, atau mengarang data dari modul yang TIDAK ada dalam daftar izin pengguna di atas. Jika pengguna meminta laporan atau input di luar akses akunnya, tolak dengan sopan dan sebutkan izin apa yang diperlukan (atau sarankan menghubungi Admin).`,
     `3. Untuk pertanyaan tanggal alami seperti "30 desember", "kemarin", "hari ini", "minggu lalu", konversikan selalu ke format YYYY-MM-DD menggunakan tahun aktif ${now.year} (kecuali user menyebut tahun lain).`,
-    `4. Saat user meminta laporan (contoh: "tunjukkan report MOD tanggal 30 desember", "lihat car checklist", "cek signage", "cek user baru", "cek remote desk"), SELALU panggil tool laporan yang sesuai agar kartu visual interaktif langsung muncul di layar chat user.`,
+    `4. Saat user meminta laporan (contoh: "tunjukkan report MOD tanggal 30 desember", "lihat car checklist", "cek signage", "cek user baru"), SELALU panggil tool laporan yang sesuai agar kartu visual interaktif langsung muncul di layar chat user.`,
     `5. Saat user meminta melakukan **speed test** / tes kecepatan internet, panggil tool run_speedtest agar kartu Speed Test langsung berjalan di dalam chat. Saat user meminta cek **kualitas signal / sinyal WiFi / analisis jaringan**, panggil tool check_signal_quality. Saat user meminta cek **status PMS**, panggil check_pms_status.`,
     `6. Saat user meminta membuka menu atau halaman tertentu (contoh: "buka menu settings FO", "buka halaman HK leader", "buka menu users"), panggil open_menu_page dengan tab dan subTab yang sesuai izin akunnya.`,
     `7. Saat user ingin INPUT data (seperti isi bahan bakar BBM, catat mobil keluar/masuk, buat offer handle, atau buat work order), SELALU panggil tool prepare_* yang sesuai untuk memunculkan kartu konfirmasi interaktif sebelum menyimpan ke database.`,
@@ -924,7 +897,7 @@ function executeAstonTool(
       mod: flags.canMod,
       hk: flags.canHk,
       sales: flags.canSales,
-      it: flags.canSignage || flags.canDashboardTv || flags.canSpeedtest || flags.canWifi || flags.canRemote || flags.canUsers,
+      it: flags.canSignage || flags.canDashboardTv || flags.canSpeedtest || flags.canWifi || flags.canUsers,
     };
     if (!allowedByPerm[rawTab]) {
       return {
@@ -1982,34 +1955,6 @@ function executeAstonTool(
       },
       card,
     };
-  }
-
-  if (callName === 'get_remote_hosts_status') {
-    if (!flags.canRemote) {
-      return { modelOutput: { error: 'Akses ditolak: akun tidak memiliki izin Remote Desk.' } };
-    }
-    const list = stores.remoteDirectory ?? [];
-    const online = list.filter((d) => d.online).length;
-    const hosting = list.filter((d) => d.isHosting).length;
-    const card: AstonReportCard = {
-      id: makeAstonId('card'),
-      kind: 'remote_hosts',
-      title: 'Status Perangkat Remote Desk',
-      subtitle: `${list.length} host terdaftar di direktori`,
-      kpis: [
-        { label: 'Online', value: String(online), tone: 'emerald' },
-        { label: 'Hosting', value: String(hosting), tone: 'sky' },
-      ],
-      rows: list.slice(0, 8).map((d) => ({
-        primary: d.deviceName || d.deskId,
-        secondary: `ID ${d.deskId} · ${d.osName || 'OS'}${d.autoAccept ? ' · Auto-Accept' : ''}`,
-        badge: d.isHosting ? 'Hosting' : d.online ? 'Online' : 'Offline',
-        badgeTone: d.isHosting ? 'sky' : d.online ? 'emerald' : 'default',
-      })),
-      emptyMessage: 'Belum ada perangkat Remote Desk yang online atau terdaftar.',
-      navTarget: { tab: 'it', subTab: 'remote', label: 'Buka Remote Desk' },
-    };
-    return { modelOutput: { total: list.length, online, hosting }, card };
   }
 
   if (callName === 'get_users_access_report') {

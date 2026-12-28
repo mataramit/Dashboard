@@ -22,13 +22,14 @@ import {
   generateFinanceAppsScriptCode,
   generateFoAppsScriptCode,
   generateHkAppsScriptCode,
+  generateFoCardAppsScriptCode,
   generateMealAppsScriptCode,
   generateModAppsScriptCode,
   generateTvAppsScriptCode,
 } from '../utils/googleAppsScripts';
 
 interface SpreadsheetSyncPanelProps {
-  mode: 'fo' | 'meal' | 'mod' | 'dashboard' | 'hk' | 'tv' | 'finance';
+  mode: 'fo' | 'fo-card' | 'meal' | 'mod' | 'dashboard' | 'hk' | 'tv' | 'finance';
   sectionNumber?: string;
   config?: SheetsSyncConfig | null;
   enabled: boolean;
@@ -110,6 +111,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     () =>
       mode === 'fo'
         ? generateFoAppsScriptCode()
+        : mode === 'fo-card'
+        ? generateFoCardAppsScriptCode()
         : mode === 'meal'
         ? generateMealAppsScriptCode()
         : mode === 'mod'
@@ -125,6 +128,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
   );
 
   const isFo = mode === 'fo';
+  const isFoCard = mode === 'fo-card';
   const isMod = mode === 'mod';
   const isDashboard = mode === 'dashboard';
   const isHk = mode === 'hk';
@@ -133,6 +137,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
   const titlePrefix = sectionNumber ? `${sectionNumber}. ` : '';
   const heading = isFo
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu FO & Work Order)`
+    : isFoCard
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (FO · Key Card Inventory)`
     : isMod
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu MOD Report)`
     : isDashboard
@@ -147,6 +153,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
 
   const subtitle = isFo
     ? 'Gunakan 1 file Google Spreadsheet khusus FO (sheet FuelLogs, CarLogs, CarChecklists, OfferHandles, WorkOrders, FoHistory, dan FoSettings) agar kapasitas penyimpanan tidak bercampur dengan Menu Meal atau MOD.'
+    : isFoCard
+    ? 'Gunakan 1 file Google Spreadsheet khusus FO Key Card Inventory (sheet FO_Card_Logs, FO_Card_Daily_7D, dan FO_Card_Meta) untuk mencatat inventaris kartu kamar per shift dan rekap kehilangan 7 hari.'
     : isMod
     ? 'Gunakan 1 file Google Spreadsheet terpisah khusus MOD Report (sheet ModSubmissions, ModTargets, ModHistory, dan ModMeta) agar laporan harian Manager on Duty tersimpan rapi tanpa memenuhi Spreadsheet lain.'
     : isDashboard
@@ -161,6 +169,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
 
   const scriptFilename = isFo
     ? 'fo-apps-script.gs'
+    : isFoCard
+    ? 'fo-card-apps-script.gs'
     : isMod
     ? 'mod-apps-script.gs'
     : isDashboard

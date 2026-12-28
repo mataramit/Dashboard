@@ -151,6 +151,7 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'fo-car-log',
   'fo-car-checklist',
   'fo-offer-handle',
+  'fo-card',
   'fo-settings',
   'workorder',
   'meal',
@@ -171,7 +172,6 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'finance-fb-settings',
   'it-speedtest',
   'it-wifi',
-  'remote',
   'users',
 ];
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -245,47 +245,6 @@ interface UsersDatabase {
 interface SignageDatabase {
   screens: SignageScreen[];
   events: SignageEvent[];
-}
-
-interface PersistedHostRecord {
-  deskId: string;
-  deviceName: string;
-  osName: string;
-  passcodeSalt: string;
-  passcodeHashHex: string;
-  autoAccept: boolean;
-  listedInDirectory: boolean;
-  updatedAt: number;
-}
-
-interface AdminRemoteConfig {
-  passcodeSalt: string;
-  passcodeHashHex: string;
-  updatedAt: number;
-}
-
-interface ActiveRemoteSession {
-  sessionId: string;
-  hostDeskId: string;
-  viewerDeskId: string;
-  status: 'pending' | 'active';
-  createdAt: number;
-}
-
-interface WsAttachment {
-  deskId: string | null;
-  remoteAuthorized: boolean;
-  deviceName: string;
-  osName: string;
-  passcodeSalt: string;
-  passcodeHashHex: string;
-  autoAccept: boolean;
-  isHosting: boolean;
-  useFixedProfile: boolean;
-  listedInDirectory: boolean;
-  failedAttempts: number;
-  lockedUntil: number;
-  lastSeen: number;
 }
 
 const VALID_TRANSITIONS = new Set<SignageTransitionType>([
@@ -574,9 +533,6 @@ export class AstonHubDO implements DurableObject {
   private hkStore!: HkStore;
   private financeStore!: FinanceStore;
   private salesStore!: SalesStore;
-  private persistedHosts = new Map<string, PersistedHostRecord>();
-  private adminRemoteConfig: AdminRemoteConfig | null = null;
-  private remoteSessions = new Map<string, ActiveRemoteSession>();
 
   private fleetSseClients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private signageSseClients = new Map<
@@ -656,38 +612,6 @@ export class AstonHubDO implements DurableObject {
       } else {
         this.signageDb = createSignageSeed();
         await this.ctx.storage.put('signageDb', this.signageDb);
-      }
-
-      const storedHosts =
-        await this.ctx.storage.get<PersistedHostRecord[]>('persistedHosts');
-      if (Array.isArray(storedHosts)) {
-        for (const rec of storedHosts) {
-          if (rec && typeof rec.deskId === 'string' && rec.deskId.length === 9) {
-            this.persistedHosts.set(rec.deskId, rec);
-          }
-        }
-      }
-
-      const storedAdminRemote =
-        await this.ctx.storage.get<AdminRemoteConfig>('adminRemoteConfig');
-      if (
-        storedAdminRemote &&
-        typeof storedAdminRemote.passcodeSalt === 'string' &&
-        typeof storedAdminRemote.passcodeHashHex === 'string' &&
-        storedAdminRemote.passcodeHashHex.length > 0
-      ) {
-        this.adminRemoteConfig = storedAdminRemote;
-      }
-
-      const storedSessions =
-        await this.ctx.storage.get<ActiveRemoteSession[]>('remoteSessions');
-      if (Array.isArray(storedSessions)) {
-        const cutoff = Date.now() - 12 * 60 * 60 * 1000;
-        for (const s of storedSessions) {
-          if (s && s.createdAt > cutoff) {
-            this.remoteSessions.set(s.sessionId, s);
-          }
-        }
       }
 
       this.initPhase = 'fleetStore';
@@ -2898,63 +2822,6 @@ export class AstonHubDO implements DurableObject {
     return { user };
   }
 
-  private async requireRemoteAdmin(
-    request: Request
-  ): Promise<{ user?: ResolvedSessionUser; errorResponse?: Response }> {
-    const { payload, viaCookie } = await this.extractSessionAuth(request);
-    if (!payload) {
-      return {
-        errorResponse: jsonResponse(
-          { error: 'Silakan login terlebih dahulu.' },
-          401
-        ),
-      };
-    }
-    if (viaCookie && !passesCsrfCheck(request)) {
-      return {
-        errorResponse: jsonResponse(
-          { error: 'Validasi keamanan permintaan gagal.' },
-          403
-        ),
-      };
-    }
-    const user = this.resolveSessionUser(payload);
-    const isAdmin = Boolean(
-      user.isRegistered &&
-        user.isActive &&
-        (user.isOwner ||
-          (user.permissions.includes('users') &&
-            user.permissions.includes('remote')))
-    );
-    if (!isAdmin) {
-      return {
-        errorResponse: jsonResponse(
-          { error: 'Hanya Admin yang dapat mengatur Fix Password Admin.' },
-          403
-        ),
-      };
-    }
-    return { user };
-  }
-
-  private async verifyAdminFixPasscode(candidate: string): Promise<boolean> {
-    if (!candidate) return false;
-    if (this.adminRemoteConfig) {
-      const candidateHash = await hashPasscodeWeb(
-        candidate,
-        this.adminRemoteConfig.passcodeSalt
-      );
-      if (candidateHash === this.adminRemoteConfig.passcodeHashHex) {
-        return true;
-      }
-    }
-    const envPass = (this.env.ADMIN_REMOTE_PASSCODE || '').trim();
-    if (envPass && envPass.length >= 4 && candidate === envPass) {
-      return true;
-    }
-    return false;
-  }
-
   // ============================================================================
   // Signage State & SSE Helpers
   // ============================================================================
@@ -3091,630 +2958,7 @@ export class AstonHubDO implements DurableObject {
   }
 
   // ============================================================================
-  // Remote PC WebSocket Hibernation & Signaling Helpers
-  // ============================================================================
-  private getAttachment(ws: WebSocket): WsAttachment {
-    const data = ws.deserializeAttachment() as WsAttachment | null;
-    return (
-      data ?? {
-        deskId: null,
-        remoteAuthorized: false,
-        deviceName: 'Web Client',
-        osName: 'Web',
-        passcodeSalt: '',
-        passcodeHashHex: '',
-        autoAccept: false,
-        isHosting: false,
-        useFixedProfile: false,
-        listedInDirectory: false,
-        failedAttempts: 0,
-        lockedUntil: 0,
-        lastSeen: Date.now(),
-      }
-    );
-  }
-
-  private setAttachment(ws: WebSocket, att: WsAttachment): void {
-    ws.serializeAttachment(att);
-  }
-
-  private sendWsJson(ws: WebSocket, payload: Record<string, unknown>): void {
-    try {
-      ws.send(JSON.stringify(payload));
-    } catch {
-      // Ignore closed socket
-    }
-  }
-
-  private findSocketByDeskId(
-    deskId: string,
-    excludeWs?: WebSocket
-  ): { ws: WebSocket; att: WsAttachment } | null {
-    for (const ws of this.ctx.getWebSockets()) {
-      if (excludeWs && ws === excludeWs) continue;
-      const att = this.getAttachment(ws);
-      if (att.deskId === deskId) {
-        return { ws, att };
-      }
-    }
-    return null;
-  }
-
-  private generateUniqueDeskId(): string {
-    const activeIds = new Set<string>();
-    for (const ws of this.ctx.getWebSockets()) {
-      const id = this.getAttachment(ws).deskId;
-      if (id) activeIds.add(id);
-    }
-    for (let i = 0; i < 30; i++) {
-      const candidate = String(randomIntBetween(100000000, 999999999));
-      if (!activeIds.has(candidate) && !this.persistedHosts.has(candidate)) {
-        return candidate;
-      }
-    }
-    return String(randomIntBetween(100000000, 999999999));
-  }
-
-  private savePersistedHosts(): void {
-    void this.ctx.storage.put(
-      'persistedHosts',
-      Array.from(this.persistedHosts.values())
-    );
-  }
-
-  private saveRemoteSessions(): void {
-    void this.ctx.storage.put(
-      'remoteSessions',
-      Array.from(this.remoteSessions.values())
-    );
-  }
-
-  private buildDirectorySnapshot() {
-    const entries = new Map<
-      string,
-      {
-        deskId: string;
-        deviceName: string;
-        osName: string;
-        online: boolean;
-        isHosting: boolean;
-        autoAccept: boolean;
-        lastSeen: number;
-      }
-    >();
-
-    for (const rec of this.persistedHosts.values()) {
-      if (!rec.listedInDirectory) continue;
-      entries.set(rec.deskId, {
-        deskId: rec.deskId,
-        deviceName: rec.deviceName,
-        osName: rec.osName,
-        online: false,
-        isHosting: false,
-        autoAccept: rec.autoAccept,
-        lastSeen: rec.updatedAt,
-      });
-    }
-
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = this.getAttachment(ws);
-      if (!att.deskId || !att.listedInDirectory) continue;
-      entries.set(att.deskId, {
-        deskId: att.deskId,
-        deviceName: att.deviceName,
-        osName: att.osName,
-        online: true,
-        isHosting: att.isHosting,
-        autoAccept: att.autoAccept,
-        lastSeen: att.lastSeen,
-      });
-    }
-
-    return Array.from(entries.values()).sort((a, b) => {
-      if (a.isHosting !== b.isHosting) return a.isHosting ? -1 : 1;
-      if (a.online !== b.online) return a.online ? -1 : 1;
-      return a.deviceName.localeCompare(b.deviceName);
-    });
-  }
-
-  private broadcastDirectoryToAuthorized(): void {
-    const snapshot = this.buildDirectorySnapshot();
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = this.getAttachment(ws);
-      if (att.remoteAuthorized) {
-        this.sendWsJson(ws, { type: 'directory-list', devices: snapshot });
-      }
-    }
-  }
-
-  private async checkWsTokenAuthorized(rawToken: string): Promise<boolean> {
-    if (!rawToken) return false;
-    const secret = this.getSessionSecret();
-    const hmac = await verifySessionToken(rawToken, secret);
-    if (!hmac) return false;
-    const user = this.resolveSessionUser(hmac);
-    return Boolean(
-      user.isRegistered && user.isActive && user.permissions.includes('remote')
-    );
-  }
-
-  private terminateRemoteSession(
-    sessionId: string,
-    reason: string,
-    initiatorDeskId?: string
-  ): void {
-    const session = this.remoteSessions.get(sessionId);
-    if (!session) return;
-    this.remoteSessions.delete(sessionId);
-    this.saveRemoteSessions();
-
-    if (session.hostDeskId !== initiatorDeskId) {
-      const host = this.findSocketByDeskId(session.hostDeskId);
-      if (host) {
-        this.sendWsJson(host.ws, {
-          type: 'session-ended',
-          sessionId,
-          reason,
-        });
-      }
-    }
-    if (session.viewerDeskId !== initiatorDeskId) {
-      const viewer = this.findSocketByDeskId(session.viewerDeskId);
-      if (viewer) {
-        this.sendWsJson(viewer.ws, {
-          type: 'session-ended',
-          sessionId,
-          reason,
-        });
-      }
-    }
-  }
-
-  async webSocketMessage(
-    ws: WebSocket,
-    raw: string | ArrayBuffer
-  ): Promise<void> {
-    await this.ensureInitialized();
-    const text =
-      typeof raw === 'string'
-        ? raw
-        : new TextDecoder().decode(new Uint8Array(raw));
-
-    let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      this.sendWsJson(ws, {
-        type: 'error',
-        message: 'Format pesan sinyal tidak valid.',
-      });
-      return;
-    }
-
-    const type = typeof msg.type === 'string' ? msg.type : '';
-    const att = this.getAttachment(ws);
-
-    if (type === 'ping') {
-      if (att.deskId) {
-        att.lastSeen = Date.now();
-        this.setAttachment(ws, att);
-      }
-      this.sendWsJson(ws, { type: 'pong' });
-      return;
-    }
-
-    if (type === 'auth') {
-      const token = typeof msg.token === 'string' ? msg.token.trim() : '';
-      if (token) {
-        att.remoteAuthorized = await this.checkWsTokenAuthorized(token);
-        this.setAttachment(ws, att);
-      }
-      if (att.remoteAuthorized) {
-        this.sendWsJson(ws, {
-          type: 'directory-list',
-          devices: this.buildDirectorySnapshot(),
-        });
-      }
-      return;
-    }
-
-    if (type === 'register') {
-      const requestedId = normalizeDeskId(msg.deskId);
-      const deviceName =
-        typeof msg.deviceName === 'string' && msg.deviceName.trim()
-          ? msg.deviceName.trim().slice(0, 48)
-          : 'Komputer Desktop';
-      const osName =
-        typeof msg.osName === 'string' && msg.osName.trim()
-          ? msg.osName.trim().slice(0, 32)
-          : 'Web Client';
-      const passcode =
-        typeof msg.passcode === 'string' ? msg.passcode.trim() : '';
-      const autoAccept = Boolean(msg.autoAccept);
-      const isHosting = Boolean(msg.isHosting);
-      const useFixedProfile = Boolean(msg.useFixedProfile);
-      const listedInDirectory = Boolean(msg.listedInDirectory);
-
-      if (passcode.length < 4 || passcode.length > 32) {
-        this.sendWsJson(ws, {
-          type: 'error',
-          message: 'Kata sandi sesi harus 4-32 karakter.',
-        });
-        return;
-      }
-
-      const prevDeskId = att.deskId;
-      let assignedId = requestedId;
-      const activeOwner = assignedId
-        ? this.findSocketByDeskId(assignedId, ws)
-        : null;
-      const persistedOwner = assignedId
-        ? this.persistedHosts.get(assignedId)
-        : undefined;
-
-      if (!assignedId || assignedId.length !== 9) {
-        assignedId = this.generateUniqueDeskId();
-      } else if (activeOwner) {
-        assignedId = this.generateUniqueDeskId();
-      } else if (persistedOwner && prevDeskId !== assignedId) {
-        const expectedHash = await hashPasscodeWeb(
-          passcode,
-          persistedOwner.passcodeSalt
-        );
-        if (expectedHash !== persistedOwner.passcodeHashHex) {
-          this.sendWsJson(ws, {
-            type: 'fixed-id-claim-failed',
-            message: 'Kata sandi tetap tidak cocok untuk ID ini.',
-          });
-          assignedId = this.generateUniqueDeskId();
-        }
-      }
-
-      const salt = randomHex(16);
-      const hashHex = await hashPasscodeWeb(passcode, salt);
-
-      att.deskId = assignedId;
-      att.deviceName = deviceName;
-      att.osName = osName;
-      att.passcodeSalt = salt;
-      att.passcodeHashHex = hashHex;
-      att.autoAccept = autoAccept;
-      att.isHosting = isHosting;
-      att.useFixedProfile = useFixedProfile;
-      att.listedInDirectory = listedInDirectory;
-      att.failedAttempts = 0;
-      att.lockedUntil = 0;
-      att.lastSeen = Date.now();
-      this.setAttachment(ws, att);
-
-      if (useFixedProfile) {
-        this.persistedHosts.set(assignedId, {
-          deskId: assignedId,
-          deviceName,
-          osName,
-          passcodeSalt: salt,
-          passcodeHashHex: hashHex,
-          autoAccept,
-          listedInDirectory,
-          updatedAt: Date.now(),
-        });
-        this.savePersistedHosts();
-      }
-
-      this.sendWsJson(ws, {
-        type: 'registered',
-        deskId: assignedId,
-        deviceName,
-        osName,
-        isHosting,
-        autoAccept,
-        useFixedProfile,
-        listedInDirectory,
-      });
-      this.broadcastDirectoryToAuthorized();
-      return;
-    }
-
-    if (!att.deskId) {
-      this.sendWsJson(ws, {
-        type: 'error',
-        message: 'Perangkat belum terdaftar.',
-      });
-      return;
-    }
-    att.lastSeen = Date.now();
-
-    if (type === 'update-host-state') {
-      if (typeof msg.isHosting === 'boolean') att.isHosting = msg.isHosting;
-      if (typeof msg.autoAccept === 'boolean') att.autoAccept = msg.autoAccept;
-      if (typeof msg.useFixedProfile === 'boolean') {
-        att.useFixedProfile = msg.useFixedProfile;
-      }
-      if (typeof msg.listedInDirectory === 'boolean') {
-        att.listedInDirectory = msg.listedInDirectory;
-      }
-      if (typeof msg.deviceName === 'string' && msg.deviceName.trim()) {
-        att.deviceName = msg.deviceName.trim().slice(0, 48);
-      }
-      if (
-        typeof msg.passcode === 'string' &&
-        msg.passcode.trim().length >= 4 &&
-        msg.passcode.trim().length <= 32
-      ) {
-        const salt = randomHex(16);
-        att.passcodeSalt = salt;
-        att.passcodeHashHex = await hashPasscodeWeb(msg.passcode.trim(), salt);
-      }
-      this.setAttachment(ws, att);
-
-      if (att.useFixedProfile) {
-        this.persistedHosts.set(att.deskId, {
-          deskId: att.deskId,
-          deviceName: att.deviceName,
-          osName: att.osName,
-          passcodeSalt: att.passcodeSalt,
-          passcodeHashHex: att.passcodeHashHex,
-          autoAccept: att.autoAccept,
-          listedInDirectory: att.listedInDirectory,
-          updatedAt: Date.now(),
-        });
-        this.savePersistedHosts();
-      } else if (this.persistedHosts.has(att.deskId)) {
-        this.persistedHosts.delete(att.deskId);
-        this.savePersistedHosts();
-      }
-
-      this.sendWsJson(ws, {
-        type: 'host-state-updated',
-        deskId: att.deskId,
-        isHosting: att.isHosting,
-        autoAccept: att.autoAccept,
-        deviceName: att.deviceName,
-        useFixedProfile: att.useFixedProfile,
-        listedInDirectory: att.listedInDirectory,
-      });
-      this.broadcastDirectoryToAuthorized();
-      return;
-    }
-
-    this.setAttachment(ws, att);
-
-    if (type === 'list-directory') {
-      if (!att.remoteAuthorized) {
-        this.sendWsJson(ws, { type: 'directory-list', devices: [] });
-        return;
-      }
-      this.sendWsJson(ws, {
-        type: 'directory-list',
-        devices: this.buildDirectorySnapshot(),
-      });
-      return;
-    }
-
-    if (type === 'lookup-peer') {
-      if (!att.remoteAuthorized) {
-        this.sendWsJson(ws, {
-          type: 'peer-status',
-          targetDeskId: '',
-          online: false,
-          isHosting: false,
-          deviceName: null,
-          osName: null,
-        });
-        return;
-      }
-      const targetId = normalizeDeskId(msg.targetDeskId);
-      const target = targetId ? this.findSocketByDeskId(targetId) : null;
-      const persisted = targetId ? this.persistedHosts.get(targetId) : undefined;
-      this.sendWsJson(ws, {
-        type: 'peer-status',
-        targetDeskId: targetId,
-        online: Boolean(target),
-        isHosting: Boolean(target?.att.isHosting),
-        deviceName: target?.att.deviceName ?? persisted?.deviceName ?? null,
-        osName: target?.att.osName ?? persisted?.osName ?? null,
-      });
-      return;
-    }
-
-    if (type === 'connect-request') {
-      if (!att.remoteAuthorized) {
-        this.sendWsJson(ws, {
-          type: 'connect-rejected',
-          reason: 'Akses remote memerlukan login dengan izin menu Remote.',
-        });
-        return;
-      }
-      const targetId = normalizeDeskId(msg.targetDeskId);
-      const passcode =
-        typeof msg.passcode === 'string' ? msg.passcode.trim() : '';
-      if (!targetId || targetId === att.deskId) {
-        this.sendWsJson(ws, {
-          type: 'connect-rejected',
-          reason: 'ID tujuan tidak valid.',
-        });
-        return;
-      }
-      const target = this.findSocketByDeskId(targetId);
-      if (!target) {
-        this.sendWsJson(ws, {
-          type: 'connect-rejected',
-          reason: 'Perangkat tujuan sedang offline.',
-        });
-        return;
-      }
-      if (!target.att.isHosting) {
-        this.sendWsJson(ws, {
-          type: 'connect-rejected',
-          reason: 'Perangkat tujuan belum membagikan layar.',
-        });
-        return;
-      }
-      const now = Date.now();
-      if (target.att.lockedUntil > now) {
-        this.sendWsJson(ws, {
-          type: 'connect-rejected',
-          reason: 'Terlalu banyak percobaan gagal.',
-        });
-        return;
-      }
-      const candidateHash = passcode
-        ? await hashPasscodeWeb(passcode, target.att.passcodeSalt)
-        : '';
-      const matchesHostPass =
-        Boolean(passcode) && candidateHash === target.att.passcodeHashHex;
-      const matchesAdminFix =
-        Boolean(passcode) && (await this.verifyAdminFixPasscode(passcode));
-
-      if (!matchesHostPass && !matchesAdminFix) {
-        target.att.failedAttempts += 1;
-        if (target.att.failedAttempts >= 5) {
-          target.att.lockedUntil = now + 30000;
-          target.att.failedAttempts = 0;
-        }
-        this.setAttachment(target.ws, target.att);
-        this.sendWsJson(ws, {
-          type: 'connect-rejected',
-          reason: 'Kata sandi tidak cocok.',
-        });
-        return;
-      }
-      target.att.failedAttempts = 0;
-      this.setAttachment(target.ws, target.att);
-
-      const sessionId = crypto.randomUUID();
-      this.remoteSessions.set(sessionId, {
-        sessionId,
-        hostDeskId: targetId,
-        viewerDeskId: att.deskId,
-        status: 'pending',
-        createdAt: now,
-      });
-      this.saveRemoteSessions();
-
-      this.sendWsJson(ws, {
-        type: 'connect-pending',
-        sessionId,
-        hostDeskId: targetId,
-        hostName: target.att.deviceName,
-        hostOs: target.att.osName,
-      });
-      this.sendWsJson(target.ws, {
-        type: 'incoming-connection',
-        sessionId,
-        viewerDeskId: att.deskId,
-        viewerName: att.deviceName || 'Pengendali',
-        viewerOs: att.osName || 'Web',
-        viewerPublicKeyJwk: msg.publicKeyJwk ?? null,
-        autoAccept: target.att.autoAccept,
-      });
-      return;
-    }
-
-    if (type === 'connect-response') {
-      const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : '';
-      const session = this.remoteSessions.get(sessionId);
-      if (!session || session.hostDeskId !== att.deskId) return;
-      const viewer = this.findSocketByDeskId(session.viewerDeskId);
-      if (!msg.accepted) {
-        this.remoteSessions.delete(sessionId);
-        this.saveRemoteSessions();
-        if (viewer) {
-          this.sendWsJson(viewer.ws, {
-            type: 'connect-rejected',
-            sessionId,
-            reason: 'Koneksi ditolak.',
-          });
-        }
-        return;
-      }
-      session.status = 'active';
-      this.saveRemoteSessions();
-      if (viewer) {
-        this.sendWsJson(viewer.ws, {
-          type: 'connect-accepted',
-          sessionId,
-          hostDeskId: session.hostDeskId,
-          hostName: att.deviceName || 'Host',
-          hostOs: att.osName || 'Desktop',
-          hostPublicKeyJwk: msg.publicKeyJwk ?? null,
-        });
-      }
-      return;
-    }
-
-    if (type === 'rtc-signal' || type === 'relay-packet') {
-      const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : '';
-      const session = this.remoteSessions.get(sessionId);
-      if (!session || session.status !== 'active') return;
-      if (
-        att.deskId !== session.hostDeskId &&
-        att.deskId !== session.viewerDeskId
-      ) {
-        return;
-      }
-      const recipientId =
-        att.deskId === session.hostDeskId
-          ? session.viewerDeskId
-          : session.hostDeskId;
-      const recipient = this.findSocketByDeskId(recipientId);
-      if (!recipient) return;
-      if (type === 'rtc-signal') {
-        this.sendWsJson(recipient.ws, {
-          type: 'rtc-signal',
-          sessionId,
-          signalType: msg.signalType,
-          data: msg.data,
-        });
-      } else {
-        this.sendWsJson(recipient.ws, {
-          type: 'relay-packet',
-          sessionId,
-          payload: msg.payload,
-        });
-      }
-      return;
-    }
-
-    if (type === 'end-session') {
-      const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : '';
-      const session = this.remoteSessions.get(sessionId);
-      if (
-        !session ||
-        (att.deskId !== session.hostDeskId &&
-          att.deskId !== session.viewerDeskId)
-      ) {
-        return;
-      }
-      this.terminateRemoteSession(sessionId, 'Sesi diakhiri.', att.deskId);
-    }
-  }
-
-  private handleWsDisconnect(ws: WebSocket): void {
-    const att = this.getAttachment(ws);
-    if (!att.deskId) return;
-    const deskId = att.deskId;
-
-    for (const [sessionId, session] of this.remoteSessions.entries()) {
-      if (session.hostDeskId === deskId || session.viewerDeskId === deskId) {
-        this.terminateRemoteSession(sessionId, 'Koneksi terputus.', deskId);
-      }
-    }
-    this.broadcastDirectoryToAuthorized();
-  }
-
-  async webSocketClose(ws: WebSocket): Promise<void> {
-    await this.ensureInitialized();
-    this.handleWsDisconnect(ws);
-  }
-
-  async webSocketError(ws: WebSocket): Promise<void> {
-    await this.ensureInitialized();
-    this.handleWsDisconnect(ws);
-  }
-
-  // ============================================================================
-  // Main Durable Object HTTP / WebSocket / SSE Router
+  // Main Durable Object HTTP / SSE Router
   // ============================================================================
   async fetch(request: Request): Promise<Response> {
     try {
@@ -3737,45 +2981,6 @@ export class AstonHubDO implements DurableObject {
     const url = new URL(request.url);
     const pathname = url.pathname;
     const method = request.method.toUpperCase();
-
-    // ------------------------------------------------------------------------
-    // Remote PC WebSocket Signaling Upgrade
-    // ------------------------------------------------------------------------
-    if (pathname === '/ws' || pathname === '/ws/') {
-      if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
-        return new Response('Expected WebSocket upgrade', { status: 426 });
-      }
-      const pair = new WebSocketPair();
-      const [client, server] = Object.values(pair);
-
-      let initialAuthorized = false;
-      const cookies = parseCookieHeader(request.headers.get('cookie'));
-      const cookieToken = cookies[SESSION_COOKIE_NAME];
-      if (cookieToken) {
-        initialAuthorized = await this.checkWsTokenAuthorized(cookieToken).catch(
-          () => false
-        );
-      }
-
-      this.ctx.acceptWebSocket(server);
-      this.setAttachment(server, {
-        deskId: null,
-        remoteAuthorized: initialAuthorized,
-        deviceName: 'Web Client',
-        osName: 'Web',
-        passcodeSalt: '',
-        passcodeHashHex: '',
-        autoAccept: false,
-        isHosting: false,
-        useFixedProfile: false,
-        listedInDirectory: false,
-        failedAttempts: 0,
-        lockedUntil: 0,
-        lastSeen: Date.now(),
-      });
-
-      return new Response(null, { status: 101, webSocket: client });
-    }
 
     // Internal permission guard for worker/index.ts (e.g., R2 upload)
     if (pathname === '/_internal/auth/check' && method === 'GET') {
@@ -5115,6 +4320,7 @@ export class AstonHubDO implements DurableObject {
         'fo-car-log',
         'fo-car-checklist',
         'fo-offer-handle',
+        'fo-card',
         'fo-settings',
       ]);
       if (errorResponse) return errorResponse;
@@ -5370,6 +4576,129 @@ export class AstonHubDO implements DurableObject {
       }
       this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
       return jsonResponse({ ok: true, state: this.foStore.getSnapshot() });
+    }
+
+    if (pathname === '/api/fo/card-logs' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-card', 'fo-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const log = this.foStore.addCardInventoryLog(
+          body as Parameters<FoStore['addCardInventoryLog']>[0],
+          this.toFoActor(authUser)
+        );
+        this.ctx.waitUntil(this.foStore.autoSyncCardSheetsIfEnabled());
+        return jsonResponse(
+          { ok: true, log, state: this.foStore.getSnapshot() },
+          201
+        );
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Gagal menyimpan data kartu kamar.' },
+          400
+        );
+      }
+    }
+
+    if (pathname.startsWith('/api/fo/card-logs/') && method === 'DELETE') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-card', 'fo-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      const id = decodeURIComponent(
+        pathname.slice('/api/fo/card-logs/'.length)
+      ).trim();
+      const removed = this.foStore.deleteCardInventoryLog(
+        id,
+        this.toFoActor(authUser)
+      );
+      if (!removed) {
+        return jsonResponse({ error: 'Data inventaris kartu tidak ditemukan.' }, 404);
+      }
+      this.ctx.waitUntil(this.foStore.autoSyncCardSheetsIfEnabled());
+      return jsonResponse({ ok: true, state: this.foStore.getSnapshot() });
+    }
+
+    if (pathname === '/api/fo/card-config' && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const cardConfig = this.foStore.updateCardConfig(
+          body as Parameters<FoStore['updateCardConfig']>[0],
+          this.toFoActor(authUser)
+        );
+        this.ctx.waitUntil(this.foStore.autoSyncCardSheetsIfEnabled());
+        return jsonResponse({ ok: true, cardConfig, state: this.foStore.getSnapshot() });
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan FO Card.' },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/card-sheets/test' && method === 'POST') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'fo',
+        'fo-settings',
+      ]);
+      if (errorResponse) return errorResponse;
+      try {
+        const result = await this.foStore.testCardSheetsConnection();
+        return jsonResponse({ ok: true, ...result, state: this.foStore.getSnapshot() });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menguji koneksi Spreadsheet FO Card.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/card-sheets/sync' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const result = await this.foStore.syncCardSheetsNow(this.toFoActor(authUser));
+        return jsonResponse({ ok: true, ...result, state: this.foStore.getSnapshot() });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyinkronkan Spreadsheet FO Card.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/card-sheets/pull' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo', 'fo-settings']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const result = await this.foStore.pullCardSheetsFromGoogle(this.toFoActor(authUser));
+        return jsonResponse({ ok: true, ...result, state: this.foStore.getSnapshot() });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memulihkan data Spreadsheet FO Card.',
+          },
+          400
+        );
+      }
     }
 
     if (pathname === '/api/fo/offers' && method === 'POST') {
@@ -8471,10 +7800,6 @@ export class AstonHubDO implements DurableObject {
                     })),
                   }
                 : undefined,
-            remoteDirectory:
-              authUser.isOwner || authUser.permissions.includes('remote')
-                ? this.buildDirectorySnapshot()
-                : undefined,
             usersSummary:
               authUser.isOwner || authUser.permissions.includes('users')
                 ? {
@@ -9794,76 +9119,6 @@ export class AstonHubDO implements DurableObject {
           );
         }
       }
-    }
-
-    // ------------------------------------------------------------------------
-    // Remote PC Directory Endpoint
-    // ------------------------------------------------------------------------
-    if (pathname === '/api/directory' && method === 'GET') {
-      const { errorResponse } = await this.requireMenuPermission(
-        request,
-        'remote'
-      );
-      if (errorResponse) return errorResponse;
-      return jsonResponse({ devices: this.buildDirectorySnapshot() });
-    }
-
-    if (pathname === '/api/remote/admin-password/status' && method === 'GET') {
-      const { errorResponse } = await this.requireRemoteAdmin(request);
-      if (errorResponse) return errorResponse;
-      const envConfigured = Boolean(
-        (this.env.ADMIN_REMOTE_PASSCODE || '').trim().length >= 4
-      );
-      return jsonResponse({
-        configured: Boolean(this.adminRemoteConfig) || envConfigured,
-        updatedAt: this.adminRemoteConfig?.updatedAt ?? null,
-        viaEnv: envConfigured && !this.adminRemoteConfig,
-      });
-    }
-
-    if (pathname === '/api/remote/admin-password' && method === 'PUT') {
-      const { errorResponse } = await this.requireRemoteAdmin(request);
-      if (errorResponse) return errorResponse;
-      const body = (await request.json().catch(() => ({}))) as {
-        fixPassword?: unknown;
-      };
-      const raw =
-        typeof body.fixPassword === 'string' ? body.fixPassword.trim() : '';
-      if (raw.length < 4 || raw.length > 32) {
-        return jsonResponse(
-          { error: 'Fix Password Admin harus 4–32 karakter.' },
-          400
-        );
-      }
-      const salt = randomHex(16);
-      const hashHex = await hashPasscodeWeb(raw, salt);
-      const next: AdminRemoteConfig = {
-        passcodeSalt: salt,
-        passcodeHashHex: hashHex,
-        updatedAt: Date.now(),
-      };
-      this.adminRemoteConfig = next;
-      await this.ctx.storage.put('adminRemoteConfig', next);
-      return jsonResponse({
-        ok: true,
-        configured: true,
-        updatedAt: next.updatedAt,
-      });
-    }
-
-    if (pathname === '/api/remote/admin-password' && method === 'DELETE') {
-      const { errorResponse } = await this.requireRemoteAdmin(request);
-      if (errorResponse) return errorResponse;
-      this.adminRemoteConfig = null;
-      await this.ctx.storage.delete('adminRemoteConfig');
-      const envConfigured = Boolean(
-        (this.env.ADMIN_REMOTE_PASSCODE || '').trim().length >= 4
-      );
-      return jsonResponse({
-        ok: true,
-        configured: envConfigured,
-        updatedAt: null,
-      });
     }
 
     // ------------------------------------------------------------------------

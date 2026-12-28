@@ -1,13 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Monitor,
-  ScreenShare,
   ShieldCheck,
   Tv,
   Users,
   Wifi,
 } from 'lucide-react';
-import AstonRemoteDesk from '../../aston-remote/AstonRemoteDesk';
 import type { AppTranslation } from '../../i18n/appTranslations';
 import type { useSignageAdmin } from '../../hooks/useSignageAdmin';
 import type { SupportedLocale } from '../../types/fleet';
@@ -23,7 +21,6 @@ export type ItSubTab =
   | 'dashboard-tv'
   | 'it-speedtest'
   | 'it-wifi'
-  | 'remote'
   | 'users';
 
 interface ItWorkspaceProps {
@@ -31,14 +28,12 @@ interface ItWorkspaceProps {
   canDashboardTv: boolean;
   canItSpeedtest: boolean;
   canItWifi: boolean;
-  canRemote: boolean;
   canUsers: boolean;
   signage: ReturnType<typeof useSignageAdmin>;
   onPreviewScreen: (slug: string) => void;
   appT: AppTranslation;
   locale: SupportedLocale;
   onChangeLocale: (next: SupportedLocale) => void;
-  onNavigateDashboard: () => void;
   currentUserEmail?: string;
   onUsersChanged: () => void;
   pendingAccessCount?: number;
@@ -50,14 +45,12 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
   canDashboardTv,
   canItSpeedtest,
   canItWifi,
-  canRemote,
   canUsers,
   signage,
   onPreviewScreen,
   appT,
   locale,
   onChangeLocale,
-  onNavigateDashboard,
   currentUserEmail,
   onUsersChanged,
   pendingAccessCount = 0,
@@ -87,9 +80,6 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
         icon: Wifi,
       });
     }
-    if (canRemote) {
-      list.push({ id: 'remote', label: appT.nav.remote, icon: ScreenShare });
-    }
     if (canUsers) {
       list.push({
         id: 'users',
@@ -101,13 +91,11 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
     return list;
   }, [
     appT.nav.dashboardTv,
-    appT.nav.remote,
     appT.nav.signage,
     appT.nav.users,
     canDashboardTv,
     canItSpeedtest,
     canItWifi,
-    canRemote,
     canSignage,
     canUsers,
     pendingAccessCount,
@@ -117,7 +105,6 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
     if (canSignage) return 'signage';
     if (canDashboardTv) return 'dashboard-tv';
     if (canItWifi || canItSpeedtest) return 'it-wifi';
-    if (canRemote) return 'remote';
     return 'users';
   });
 
@@ -247,13 +234,6 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
           <SpeedtestPanel locale={locale} embedded />
           <WifiAnalyzerPanel locale={locale} embedded />
         </section>
-      )}
-
-      {subTab === 'remote' && canRemote && (
-        <AstonRemoteDesk
-          onNavigateDashboard={onNavigateDashboard}
-          locale={locale}
-        />
       )}
 
       {subTab === 'users' && canUsers && (

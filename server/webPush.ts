@@ -52,7 +52,6 @@ export interface WebPushMessagePayload {
   targetSubTab?:
     | 'signage'
     | 'dashboard-tv'
-    | 'remote'
     | 'users'
     | 'offer-handle'
     | 'pa'

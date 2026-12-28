@@ -22,6 +22,7 @@ import {
   cloneDefaultHkRoomSections,
   type HkRoomInspectionSubmission,
   type HkRoomItemAnswer,
+  type HkRoomItemPhoto,
   type HkRoomQuestionTemplate,
   type HkRoomSectionTemplate,
 } from '../src/data/hkRoomTemplate.ts';
@@ -623,12 +624,13 @@ export class HkStore {
         MAX_ROOM_INSPECTIONS
       );
       for (const rm of removedRooms) {
-        if (
-          !this.skipDisk &&
-          rm.photoId &&
-          !this.isPhotoReferencedElsewhere(rm.photoId, rm.id)
-        ) {
-          this.deleteDiskPhoto(rm.photoId);
+        if (!this.skipDisk) {
+          const roomPhotoIds = this.collectRoomPhotoIds(rm);
+          for (const pid of roomPhotoIds) {
+            if (!this.isPhotoReferencedElsewhere(pid, rm.id)) {
+              this.deleteDiskPhoto(pid);
+            }
+          }
         }
       }
     }
@@ -694,6 +696,22 @@ export class HkStore {
     }
   }
 
+  private collectRoomPhotoIds(rm: HkRoomInspectionSubmission): string[] {
+    const ids = new Set<string>();
+    if (rm?.photoId) ids.add(rm.photoId);
+    const items = Array.isArray(rm?.orderedItems) && rm.orderedItems.length > 0
+      ? rm.orderedItems
+      : Object.values(rm?.answers || {});
+    for (const it of items) {
+      if (Array.isArray(it?.photos)) {
+        for (const ph of it.photos) {
+          if (ph?.photoId) ids.add(ph.photoId);
+        }
+      }
+    }
+    return Array.from(ids);
+  }
+
   private isPhotoReferencedElsewhere(
     photoId: string,
     excludeSubmissionId?: string
@@ -707,6 +725,14 @@ export class HkStore {
     for (const rm of this.state.roomInspections || []) {
       if (excludeSubmissionId && rm.id === excludeSubmissionId) continue;
       if (rm?.photoId === photoId) return true;
+      const items = Array.isArray(rm?.orderedItems) && rm.orderedItems.length > 0
+        ? rm.orderedItems
+        : Object.values(rm?.answers || {});
+      for (const it of items) {
+        if (Array.isArray(it?.photos) && it.photos.some((p) => p?.photoId === photoId)) {
+          return true;
+        }
+      }
     }
     return false;
   }
@@ -1985,6 +2011,7 @@ export class HkStore {
         {
           status?: unknown;
           remark?: unknown;
+          photos?: unknown;
         }
       >;
       photoDataUrl?: unknown;
@@ -1995,6 +2022,7 @@ export class HkStore {
     inspection: HkRoomInspectionSubmission;
     photosToSave: HkPendingPhotoUpload[];
   } {
+    const MAX_PHOTOS_PER_ITEM = 3;
     const sections = this.ensureRoomSections();
     const activeSections = sections.filter((s) => s.questions.length > 0);
     if (activeSections.length === 0) {
@@ -2012,6 +2040,8 @@ export class HkStore {
         : {};
     const answers: Record<string, HkRoomItemAnswer> = {};
     const orderedItems: HkRoomItemAnswer[] = [];
+    const photosToSave: HkPendingPhotoUpload[] = [];
+    let totalItemPhotos = 0;
     let yesCount = 0;
     let noCount = 0;
 
@@ -2030,6 +2060,43 @@ export class HkStore {
             `Remark wajib diisi untuk item "${q.label}" (${sec.title}) karena status No / tidak centang.`
           );
         }
+
+        const rawPhotos = Array.isArray(inc?.photos) ? inc.photos : [];
+        if (rawPhotos.length > MAX_PHOTOS_PER_ITEM) {
+          throw new Error(
+            `Maksimal ${MAX_PHOTOS_PER_ITEM} foto untuk item "${q.label}" (${sec.title}).`
+          );
+        }
+
+        const itemPhotos: HkRoomItemPhoto[] = [];
+        for (const ph of rawPhotos) {
+          if (!ph || typeof ph !== 'object') continue;
+          const phObj = ph as { dataUrl?: unknown; fileName?: unknown };
+          const dataUrl =
+            typeof phObj.dataUrl === 'string' ? phObj.dataUrl.trim() : '';
+          if (!dataUrl) continue;
+          const decoded = decodeBase64HkPhotoDataUrl(dataUrl);
+          const itemPhotoId = randomId('hkriimg');
+          const fileName = sanitizeShortText(phObj.fileName, 140);
+          photosToSave.push({
+            photoId: itemPhotoId,
+            bytes: decoded.bytes,
+            base64: decoded.base64,
+            mimeType: decoded.mimeType,
+          });
+          itemPhotos.push({
+            photoId: itemPhotoId,
+            ...(fileName ? { fileName } : {}),
+          });
+          totalItemPhotos += 1;
+        }
+
+        if (statusRaw === 'no' && itemPhotos.length === 0) {
+          throw new Error(
+            `Foto wajib diunggah (minimal 1, maks. ${MAX_PHOTOS_PER_ITEM}) untuk item "${q.label}" (${sec.title}) karena status No.`
+          );
+        }
+
         if (statusRaw === 'yes') yesCount += 1;
         else noCount += 1;
         const entry: HkRoomItemAnswer = {
@@ -2040,13 +2107,13 @@ export class HkStore {
           questionLabelSnapshot: q.label,
           status: statusRaw,
           ...(remark ? { remark } : {}),
+          ...(itemPhotos.length > 0 ? { photos: itemPhotos } : {}),
         };
         answers[q.id] = entry;
         orderedItems.push(entry);
       }
     }
 
-    const photosToSave: HkPendingPhotoUpload[] = [];
     let photoId = '';
     const photoFileName = sanitizeShortText(payload.photoFileName, 140);
     const photoDataUrl =
@@ -2095,11 +2162,12 @@ export class HkStore {
 
     const list = this.ensureRoomInspections();
     list.unshift(inspection);
+    const totalPhotosAll = totalItemPhotos + (photoId ? 1 : 0);
 
     this.pushHistory({
       category: 'room_submit',
       action: `Submit Room Inspection · Kamar ${roomNumber}`,
-      summary: `${actor.displayName} mengisi Room Inspection kamar ${roomNumber} (✓ ${yesCount} · No ${noCount}${photoId ? ' · +Foto' : ''} · ${now.hkTimeShort})`,
+      summary: `${actor.displayName} mengisi Room Inspection kamar ${roomNumber} (✓ ${yesCount} · No ${noCount}${totalPhotosAll > 0 ? ` · ${totalPhotosAll} Foto` : ''} · ${now.hkTimeShort})`,
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department || 'Housekeeping',
@@ -2221,13 +2289,12 @@ export class HkStore {
 
     const [removed] = list.splice(idx, 1);
     const deletedPhotoIds: string[] = [];
-    if (
-      removed.photoId &&
-      !this.isPhotoReferencedElsewhere(removed.photoId, removed.id)
-    ) {
-      deletedPhotoIds.push(removed.photoId);
-      if (!this.skipDisk) {
-        this.deleteDiskPhoto(removed.photoId);
+    for (const pid of this.collectRoomPhotoIds(removed)) {
+      if (!this.isPhotoReferencedElsewhere(pid, removed.id)) {
+        deletedPhotoIds.push(pid);
+        if (!this.skipDisk) {
+          this.deleteDiskPhoto(pid);
+        }
       }
     }
 
@@ -2668,6 +2735,23 @@ export class HkStore {
           queuedCount += 1;
         }
       }
+      const items = Array.isArray(ri.orderedItems) && ri.orderedItems.length > 0
+        ? ri.orderedItems
+        : Object.values(ri.answers || {});
+      for (const it of items) {
+        if (queuedCount >= MAX_PHOTOS_PER_SYNC) break;
+        if (!Array.isArray(it?.photos)) continue;
+        for (const ph of it.photos) {
+          if (queuedCount >= MAX_PHOTOS_PER_SYNC) break;
+          if (ph?.photoId && !ph.driveFileId && !photosById[ph.photoId]) {
+            const b64 = await resolvePhotoBase64(ph.photoId);
+            if (b64) {
+              photosById[ph.photoId] = b64;
+              queuedCount += 1;
+            }
+          }
+        }
+      }
     }
 
     return {
@@ -2721,14 +2805,35 @@ export class HkStore {
       }
     }
     for (const ri of this.ensureRoomInspections()) {
-      if (!ri.photoId) continue;
-      const meta = uploaded[ri.photoId];
-      if (meta?.driveFileId && ri.driveFileId !== meta.driveFileId) {
-        ri.driveFileId = String(meta.driveFileId);
-        if (meta.driveUrl) {
-          ri.driveUrl = String(meta.driveUrl);
+      if (ri.photoId) {
+        const meta = uploaded[ri.photoId];
+        if (meta?.driveFileId && ri.driveFileId !== meta.driveFileId) {
+          ri.driveFileId = String(meta.driveFileId);
+          if (meta.driveUrl) {
+            ri.driveUrl = String(meta.driveUrl);
+          }
+          mutated = true;
         }
-        mutated = true;
+      }
+      const applyItemPhotos = (it?: HkRoomItemAnswer) => {
+        if (!it || !Array.isArray(it.photos)) return;
+        for (const ph of it.photos) {
+          if (!ph?.photoId) continue;
+          const meta = uploaded[ph.photoId];
+          if (meta?.driveFileId && ph.driveFileId !== meta.driveFileId) {
+            ph.driveFileId = String(meta.driveFileId);
+            if (meta.driveUrl) {
+              ph.driveUrl = String(meta.driveUrl);
+            }
+            mutated = true;
+          }
+        }
+      };
+      for (const it of Object.values(ri.answers || {})) {
+        applyItemPhotos(it);
+      }
+      for (const it of ri.orderedItems || []) {
+        applyItemPhotos(it);
       }
     }
     if (mutated) {

@@ -198,7 +198,6 @@ function getUserAccessibleSummary(user: AuthUserSession | null): string[] {
   if (has('signage')) out.push('Digital Signage');
   if (has('it-speedtest')) out.push('Speed Test');
   if (has('it-wifi')) out.push('Cek Sinyal WiFi');
-  if (has('remote')) out.push('Remote Desk');
   if (has('users')) out.push('Manajemen User');
   return out;
 }
@@ -761,7 +760,7 @@ export const AstonAssistantWidget: React.FC<AstonAssistantWidgetProps> = ({
     return {
       id: 'aston-welcome',
       role: 'assistant',
-      text: `Halo **${firstName}**! Saya **Aston**, Asisten AI **Aston Inn Mataram**.\n\nSaya bekerja sesuai hak akses akun Anda (**${modText}**). Anda bisa mengetik, memakai **suara**, atau **mengirim foto** untuk:\n- Menampilkan laporan semua menu (MOD, HK PA, FO, Car Checklist, WO, Meal, Sales, TV/Signage, Remote Desk, User)\n- Menjalankan **Speed Test**, **Cek Kualitas Sinyal WiFi**, dan **Status PMS** langsung di chat\n- Mencatat data seperti **isi BBM sambil upload foto struk**, Car Log, Offer Handle, atau Work Order.`,
+      text: `Halo **${firstName}**! Saya **Aston**, Asisten AI **Aston Inn Mataram**.\n\nSaya bekerja sesuai hak akses akun Anda (**${modText}**). Anda bisa mengetik, memakai **suara**, atau **mengirim foto** untuk:\n- Menampilkan laporan semua menu (MOD, HK PA, FO, Card, Car Checklist, WO, Meal, Sales, TV/Signage, User)\n- Menjalankan **Speed Test**, **Cek Kualitas Sinyal WiFi**, dan **Status PMS** langsung di chat\n- Mencatat data seperti **isi BBM sambil upload foto struk**, Car Log, Offer Handle, atau Work Order.`,
       timestamp: formatTimeShort(),
     };
   }, [accessibleModules, user?.name, user?.username]);

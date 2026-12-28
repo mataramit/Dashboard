@@ -12,5 +12,5 @@
     "noEmit": true,
     "strict": true
   },
-  "include": ["./**/*.ts", "../server/fleetStore.ts", "../server/remoteControlAgentGenerator.ts"]
+  "include": ["./**/*.ts", "../server/fleetStore.ts"]
 }

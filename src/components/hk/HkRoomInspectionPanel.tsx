@@ -68,9 +68,31 @@ interface HkRoomInspectionPanelProps {
   onError: (msg: string | null) => void;
 }
 
+const MAX_PHOTOS_PER_ITEM = 3;
+
+interface RoomAnswerPhotoDraft {
+  dataUrl: string;
+  fileName: string;
+}
+
 interface RoomAnswerDraft {
   status: 'yes' | 'no' | null;
   remark: string;
+  photos: RoomAnswerPhotoDraft[];
+}
+
+function countInspectionPhotos(item: HkRoomInspectionSubmission): number {
+  const ordered =
+    Array.isArray(item.orderedItems) && item.orderedItems.length > 0
+      ? item.orderedItems
+      : Object.values(item.answers || {});
+  let total = item.photoId ? 1 : 0;
+  for (const it of ordered) {
+    if (Array.isArray(it?.photos)) {
+      total += it.photos.length;
+    }
+  }
+  return total;
 }
 
 function formatDateDisplay(yyyyMmDd?: string): string {
@@ -161,9 +183,12 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   // Form State
   const [roomNumber, setRoomNumber] = useState('');
   const [drafts, setDrafts] = useState<Record<string, RoomAnswerDraft>>({});
-  const [photoDataUrl, setPhotoDataUrl] = useState<string>('');
-  const [photoFileName, setPhotoFileName] = useState<string>('');
-  const [compressingPhoto, setCompressingPhoto] = useState(false);
+  const [sectionToggle, setSectionToggle] = useState<
+    Record<string, 'check' | 'cross' | null>
+  >({});
+  const [compressingQuestionId, setCompressingQuestionId] = useState<
+    string | null
+  >(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
@@ -221,17 +246,29 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
     let yes = 0;
     let no = 0;
     let missingRemark = 0;
+    let missingPhoto = 0;
+    let totalPhotos = 0;
     for (const sec of sections) {
       for (const q of sec.questions) {
         const d = drafts[q.id];
+        const photoCount = d?.photos?.length ?? 0;
+        totalPhotos += photoCount;
         if (d?.status === 'yes') yes += 1;
         else if (d?.status === 'no') {
           no += 1;
           if (!d.remark.trim()) missingRemark += 1;
+          if (photoCount === 0) missingPhoto += 1;
         }
       }
     }
-    return { yes, no, answered: yes + no, missingRemark };
+    return {
+      yes,
+      no,
+      answered: yes + no,
+      missingRemark,
+      missingPhoto,
+      totalPhotos,
+    };
   }, [drafts, sections]);
 
   const handleSetStatus = (questionId: string, status: 'yes' | 'no') => {
@@ -241,6 +278,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
       [questionId]: {
         status,
         remark: prev[questionId]?.remark ?? '',
+        photos: prev[questionId]?.photos ?? [],
       },
     }));
   };
@@ -252,49 +290,129 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
       [questionId]: {
         status: prev[questionId]?.status ?? null,
         remark,
+        photos: prev[questionId]?.photos ?? [],
       },
     }));
   };
 
-  const handleMarkAllYes = () => {
-    const next: Record<string, RoomAnswerDraft> = {};
-    for (const sec of sections) {
+  const handleSectionCheck = (sec: HkRoomSectionTemplate) => {
+    setFormError(null);
+    setSectionToggle((prev) => ({ ...prev, [sec.id]: 'check' }));
+    setDrafts((prev) => {
+      const next = { ...prev };
       for (const q of sec.questions) {
         next[q.id] = {
           status: 'yes',
+          remark: prev[q.id]?.remark ?? '',
+          photos: prev[q.id]?.photos ?? [],
+        };
+      }
+      return next;
+    });
+  };
+
+  const handleSectionCross = (sec: HkRoomSectionTemplate) => {
+    setFormError(null);
+    setSectionToggle((prev) => ({ ...prev, [sec.id]: 'cross' }));
+  };
+
+  const handleMarkAllYes = () => {
+    const nextDrafts: Record<string, RoomAnswerDraft> = {};
+    const nextToggle: Record<string, 'check' | 'cross' | null> = {};
+    for (const sec of sections) {
+      nextToggle[sec.id] = 'check';
+      for (const q of sec.questions) {
+        nextDrafts[q.id] = {
+          status: 'yes',
           remark: drafts[q.id]?.remark ?? '',
+          photos: drafts[q.id]?.photos ?? [],
         };
       }
     }
-    setDrafts(next);
+    setDrafts(nextDrafts);
+    setSectionToggle(nextToggle);
     setFormError(null);
   };
 
   const handleResetForm = () => {
     setRoomNumber('');
     setDrafts({});
-    setPhotoDataUrl('');
-    setPhotoFileName('');
+    setSectionToggle({});
+    setCompressingQuestionId(null);
     setFormError(null);
   };
 
-  const handlePickPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handlePickItemPhotos = async (
+    questionId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!file) return;
-    setCompressingPhoto(true);
-    setFormError(null);
+    if (files.length === 0) return;
+
+    const existingCount = drafts[questionId]?.photos?.length ?? 0;
+    const remaining = MAX_PHOTOS_PER_ITEM - existingCount;
+    if (remaining <= 0) {
+      setFormError(`Maksimal ${MAX_PHOTOS_PER_ITEM} foto per pertanyaan.`);
+      return;
+    }
+
+    const picked = files.slice(0, remaining);
+    if (files.length > remaining) {
+      setFormError(
+        `Maksimal ${MAX_PHOTOS_PER_ITEM} foto per pertanyaan. Hanya ${remaining} file pertama yang ditambahkan.`
+      );
+    } else {
+      setFormError(null);
+    }
+
+    setCompressingQuestionId(questionId);
     try {
-      const dataUrl = await compressHkPhotoToDataUrl(file);
-      setPhotoDataUrl(dataUrl);
-      setPhotoFileName(file.name || 'room-inspection.jpg');
+      const processed: RoomAnswerPhotoDraft[] = [];
+      for (const file of picked) {
+        const dataUrl = await compressHkPhotoToDataUrl(file);
+        processed.push({
+          dataUrl,
+          fileName: file.name || `room-${questionId}.jpg`,
+        });
+      }
+      setDrafts((prev) => {
+        const cur = prev[questionId];
+        const merged = [...(cur?.photos ?? []), ...processed].slice(
+          0,
+          MAX_PHOTOS_PER_ITEM
+        );
+        return {
+          ...prev,
+          [questionId]: {
+            status: cur?.status ?? null,
+            remark: cur?.remark ?? '',
+            photos: merged,
+          },
+        };
+      });
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'Gagal memproses foto.'
       );
     } finally {
-      setCompressingPhoto(false);
+      setCompressingQuestionId(null);
     }
+  };
+
+  const handleRemoveItemPhoto = (questionId: string, index: number) => {
+    setFormError(null);
+    setDrafts((prev) => {
+      const cur = prev[questionId];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [questionId]: {
+          ...cur,
+          photos: cur.photos.filter((_, i) => i !== index),
+        },
+      };
+    });
   };
 
   const handleSubmitInspection = async () => {
@@ -308,27 +426,51 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
       return;
     }
 
-    const answersPayload: Record<string, { status: 'yes' | 'no'; remark?: string }> = {};
+    const answersPayload: Record<
+      string,
+      {
+        status: 'yes' | 'no';
+        remark?: string;
+        photos?: Array<{ dataUrl: string; fileName?: string }>;
+      }
+    > = {};
     const missingItems: string[] = [];
     const missingRemarks: string[] = [];
+    const missingPhotos: string[] = [];
+    const sectionsToExpand: string[] = [];
 
     for (const sec of sections) {
       for (const q of sec.questions) {
         const d = drafts[q.id];
         if (!d || (d.status !== 'yes' && d.status !== 'no')) {
           missingItems.push(`${sec.title}: ${q.label}`);
+          sectionsToExpand.push(sec.id);
           continue;
         }
         const remark = d.remark.trim();
+        const photos = d.photos ?? [];
         if (d.status === 'no' && !remark) {
           missingRemarks.push(`${sec.title}: ${q.label}`);
-          continue;
+          sectionsToExpand.push(sec.id);
+        }
+        if (d.status === 'no' && photos.length === 0) {
+          missingPhotos.push(`${sec.title}: ${q.label}`);
+          sectionsToExpand.push(sec.id);
         }
         answersPayload[q.id] = {
           status: d.status,
           ...(remark ? { remark } : {}),
+          ...(photos.length > 0 ? { photos: photos.slice(0, MAX_PHOTOS_PER_ITEM) } : {}),
         };
       }
+    }
+
+    if (sectionsToExpand.length > 0) {
+      setSectionToggle((prev) => {
+        const next = { ...prev };
+        for (const sid of sectionsToExpand) next[sid] = 'cross';
+        return next;
+      });
     }
 
     if (missingItems.length > 0) {
@@ -343,13 +485,18 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
       );
       return;
     }
+    if (missingPhotos.length > 0) {
+      setFormError(
+        `Foto wajib diunggah (minimal 1, maks. ${MAX_PHOTOS_PER_ITEM}) untuk ${missingPhotos.length} item berstatus No (-). Contoh: "${missingPhotos[0]}".`
+      );
+      return;
+    }
 
     setSubmitting(true);
     try {
       const res = await submitHkRoomInspection({
         roomNumber: cleanRoom,
         answers: answersPayload,
-        ...(photoDataUrl ? { photoDataUrl, photoFileName } : {}),
       });
       onSnapshotUpdate(res.state);
       const msg = `Room Inspection kamar ${res.inspection.roomNumber} berhasil disubmit (${res.inspection.submittedTimeWita}) dan menunggu approval HK Leader.`;
@@ -460,25 +607,29 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   }, [filteredInspections]);
 
   const buildReportExportPayload = useCallback((): ReportExportPayload => {
-    const summaryRows: (string | number)[][] = filteredInspections.map((r) => [
-      r.reportDate,
-      r.submittedTimeWita,
-      r.roomNumber,
-      r.checkedByName,
-      r.yesCount,
-      r.noCount,
-      r.status === 'approved' ? 'Approved' : 'Pending Approval',
-      r.approvedDate ? `${r.approvedDate} ${r.approvedTimeWita || ''}` : '-',
-      r.approvedByName || '-',
-      r.leaderNote || '-',
-      r.photoId ? 'Ada Foto' : '-',
-    ]);
+    const summaryRows: (string | number)[][] = filteredInspections.map((r) => {
+      const photoTotal = countInspectionPhotos(r);
+      return [
+        r.reportDate,
+        r.submittedTimeWita,
+        r.roomNumber,
+        r.checkedByName,
+        r.yesCount,
+        r.noCount,
+        r.status === 'approved' ? 'Approved' : 'Pending Approval',
+        r.approvedDate ? `${r.approvedDate} ${r.approvedTimeWita || ''}` : '-',
+        r.approvedByName || '-',
+        r.leaderNote || '-',
+        photoTotal > 0 ? `${photoTotal} Foto` : '-',
+      ];
+    });
 
     const detailRows: (string | number)[][] = [];
     for (const r of filteredInspections) {
       const groups = groupAnswersBySection(r);
       for (const g of groups) {
         for (const it of g.items) {
+          const itemPhotoCount = Array.isArray(it.photos) ? it.photos.length : 0;
           detailRows.push([
             r.reportDate,
             r.roomNumber,
@@ -487,6 +638,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
             it.questionLabelSnapshot,
             it.status === 'yes' ? 'V' : '-',
             it.remark || '',
+            itemPhotoCount > 0 ? `${itemPhotoCount} Foto` : '-',
             r.status === 'approved' ? 'Approved' : 'Pending Approval',
             r.approvedByName || '-',
           ]);
@@ -543,6 +695,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
             'Description',
             'Status',
             'Remarks',
+            'Foto',
             'Approval',
             'Approved By',
           ],
@@ -589,7 +742,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
             bodyRows.push([
               {
                 content: sanitizePdfText(`${g.sectionNo}. ${g.sectionTitle}`),
-                colSpan: 3,
+                colSpan: 4,
                 styles: {
                   fillColor: [219, 234, 254],
                   textColor: [11, 27, 54],
@@ -598,6 +751,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
               },
             ]);
             for (const it of g.items) {
+              const itemPhotoCount = Array.isArray(it.photos) ? it.photos.length : 0;
               bodyRows.push([
                 sanitizePdfText(it.questionLabelSnapshot),
                 {
@@ -610,13 +764,17 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                   },
                 },
                 sanitizePdfText(it.remark || ''),
+                {
+                  content: itemPhotoCount > 0 ? `${itemPhotoCount} Foto` : '-',
+                  styles: { halign: 'center' },
+                },
               ]);
             }
           }
 
           autoTable(doc, {
             startY: 46,
-            head: [['Description', 'Status (V / -)', 'Remarks']],
+            head: [['Description', 'Status (V / -)', 'Remarks', 'Foto']],
             body: bodyRows,
             theme: 'grid',
             styles: {
@@ -632,9 +790,10 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
               fontStyle: 'bold',
             },
             columnStyles: {
-              0: { cellWidth: 92 },
-              1: { cellWidth: 26, halign: 'center' },
+              0: { cellWidth: 74 },
+              1: { cellWidth: 24, halign: 'center' },
               2: { cellWidth: 'auto' },
+              3: { cellWidth: 24, halign: 'center' },
             },
             margin: { left: 14, right: 14, bottom: 20 },
           });
@@ -664,10 +823,11 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
               footerY + 11
             );
           }
-          if (rec.photoId) {
+          const totalPdfPhotos = countInspectionPhotos(rec);
+          if (totalPdfPhotos > 0) {
             doc.setFont('helvetica', 'italic');
             doc.text(
-              `Lampiran Foto : Tersedia di sistem (${rec.photoFileName || rec.photoId})`,
+              `Lampiran Foto : ${totalPdfPhotos} foto tersedia di sistem`,
               14,
               footerY + (rec.leaderNote ? 16.5 : 11)
             );
@@ -883,16 +1043,21 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-xs border-collapse">
+          <table className="w-full min-w-[600px] text-xs border-collapse">
             <thead>
               <tr className="bg-[#DCE8F7] text-[#0B1B36] border-b border-slate-300">
-                <th className="text-left px-3 py-2 font-bold border-r border-slate-300 w-1/2">
+                <th className="text-left px-3 py-2 font-bold border-r border-slate-300 w-[40%]">
                   Description
                 </th>
                 <th className="text-center px-2 py-2 font-bold border-r border-slate-300 w-24">
                   Status (✓ / -)
                 </th>
-                <th className="text-left px-3 py-2 font-bold">Remarks</th>
+                <th className="text-left px-3 py-2 font-bold border-r border-slate-300">
+                  Remarks
+                </th>
+                <th className="text-center px-2 py-2 font-bold w-36">
+                  Foto
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -900,40 +1065,64 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                 <React.Fragment key={g.sectionId || g.sectionTitle}>
                   <tr className="bg-slate-100 border-b border-slate-300">
                     <td
-                      colSpan={3}
+                      colSpan={4}
                       className="px-3 py-1.5 font-bold text-[#0B1B36]"
                     >
                       {g.sectionNo}. {g.sectionTitle}
                     </td>
                   </tr>
-                  {g.items.map((it) => (
-                    <tr
-                      key={`${item.id}-${it.questionId}`}
-                      className={`border-b border-slate-200 ${
-                        it.status === 'no' ? 'bg-red-50/70' : ''
-                      }`}
-                    >
-                      <td className="px-3 py-1.5 border-r border-slate-200">
-                        {it.questionLabelSnapshot}
-                      </td>
-                      <td className="px-2 py-1.5 text-center border-r border-slate-200 font-bold">
-                        {it.status === 'yes' ? (
-                          <span className="text-emerald-700">✓</span>
-                        ) : (
-                          <span className="text-red-700">- (No)</span>
-                        )}
-                      </td>
-                      <td
-                        className={`px-3 py-1.5 ${
-                          it.status === 'no'
-                            ? 'text-red-800 font-medium'
-                            : 'text-slate-600'
+                  {g.items.map((it) => {
+                    const itemPhotos = Array.isArray(it.photos) ? it.photos : [];
+                    return (
+                      <tr
+                        key={`${item.id}-${it.questionId}`}
+                        className={`border-b border-slate-200 align-top ${
+                          it.status === 'no' ? 'bg-red-50/70' : ''
                         }`}
                       >
-                        {it.remark || ''}
-                      </td>
-                    </tr>
-                  ))}
+                        <td className="px-3 py-1.5 border-r border-slate-200">
+                          {it.questionLabelSnapshot}
+                        </td>
+                        <td className="px-2 py-1.5 text-center border-r border-slate-200 font-bold">
+                          {it.status === 'yes' ? (
+                            <span className="text-emerald-700">✓</span>
+                          ) : (
+                            <span className="text-red-700">- (No)</span>
+                          )}
+                        </td>
+                        <td
+                          className={`px-3 py-1.5 border-r border-slate-200 ${
+                            it.status === 'no'
+                              ? 'text-red-800 font-medium'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {it.remark || ''}
+                        </td>
+                        <td className="px-2 py-1.5 text-center">
+                          {itemPhotos.length > 0 ? (
+                            <div className="flex flex-wrap items-center justify-center gap-1">
+                              {itemPhotos.map((ph, pIdx) => (
+                                <HkPhotoThumb
+                                  key={ph.photoId}
+                                  photoId={ph.photoId}
+                                  alt={`${it.questionLabelSnapshot} #${pIdx + 1}`}
+                                  onPreview={(src) =>
+                                    onPreviewPhoto({
+                                      src,
+                                      caption: `Kamar ${item.roomNumber} · ${it.questionLabelSnapshot} (${pIdx + 1}/${itemPhotos.length})`,
+                                    })
+                                  }
+                                />
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">-</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </React.Fragment>
               ))}
             </tbody>
@@ -1000,7 +1189,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                 Room Inspection Check List
               </h3>
               <p className="text-[11px] text-slate-300">
-                {sections.length} kategori · {totalQuestions} item · Remark wajib bila No / tidak centang · Database tergabung dengan Google Sheet HK
+                {sections.length} kategori · {totalQuestions} item · Remark &amp; Foto wajib bila No (maks. {MAX_PHOTOS_PER_ITEM} foto/item) · Database tergabung dengan Google Sheet HK
               </p>
             </div>
           </div>
@@ -1159,6 +1348,17 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                   Remark wajib kosong: {answeredStats.missingRemark}
                 </span>
               )}
+              {answeredStats.missingPhoto > 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-400/40 text-red-200 font-semibold tabular-nums">
+                  Foto wajib kosong: {answeredStats.missingPhoto}
+                </span>
+              )}
+              {answeredStats.totalPhotos > 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-400/30 text-sky-200 font-semibold tabular-nums inline-flex items-center gap-1">
+                  <Camera className="w-3 h-3" />
+                  <span>{answeredStats.totalPhotos} Foto</span>
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -1181,170 +1381,241 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
             </div>
           </div>
 
-          {/* Checklist Sections */}
+          {/* Checklist Sections with ✓ / ✕ Toggle */}
           <div className="space-y-3">
-            {sections.map((sec) => (
-              <div
-                key={sec.id}
-                className="rounded-xl border border-[#254578] bg-[#0B1B36] overflow-hidden"
-              >
-                <div className="px-3.5 py-2.5 bg-[#132B52] border-b border-[#254578] flex items-center justify-between gap-2">
-                  <h4 className="text-xs sm:text-sm font-bold text-[#E7C675]">
-                    {sec.no}. {sec.title}
-                  </h4>
-                  <span className="text-[11px] text-slate-300 tabular-nums">
-                    {sec.questions.length} item
-                  </span>
-                </div>
-                <div className="divide-y divide-[#1E3A63]">
-                  {sec.questions.map((q) => {
-                    const d = drafts[q.id];
-                    const status = d?.status ?? null;
-                    const remark = d?.remark ?? '';
-                    const isNoMissingRemark =
-                      status === 'no' && !remark.trim();
-                    return (
-                      <div
-                        key={q.id}
-                        className={`p-3 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-start ${
-                          isNoMissingRemark ? 'bg-red-500/10' : ''
+            {sections.map((sec) => {
+              const toggleState = sectionToggle[sec.id] ?? null;
+              let secYes = 0;
+              let secNo = 0;
+              for (const q of sec.questions) {
+                const st = drafts[q.id]?.status;
+                if (st === 'yes') secYes += 1;
+                else if (st === 'no') secNo += 1;
+              }
+              const isExpanded = toggleState === 'cross' || secNo > 0;
+
+              return (
+                <div
+                  key={sec.id}
+                  className="rounded-xl border border-[#254578] bg-[#0B1B36] overflow-hidden"
+                >
+                  <div className="px-3.5 py-2.5 bg-[#132B52] border-b border-[#254578] flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <h4 className="text-xs sm:text-sm font-bold text-[#E7C675]">
+                        {sec.no}. {sec.title}
+                      </h4>
+                      <p className="text-[11px] text-slate-300 tabular-nums mt-0.5">
+                        {toggleState === 'check' && secNo === 0
+                          ? `Otomatis centang semua (${secYes}/${sec.questions.length} ✓)`
+                          : isExpanded
+                            ? `${secYes + secNo}/${sec.questions.length} terisi${secNo > 0 ? ` · ${secNo} No` : ''}`
+                            : `${sec.questions.length} sub-pertanyaan · Pilih ✓ (semua baik) atau ✕ (buka detail)`}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleSectionCheck(sec)}
+                        title="Centang semua sub-pertanyaan"
+                        className={`min-h-[36px] min-w-[44px] px-2.5 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                          toggleState === 'check' && secNo === 0
+                            ? 'bg-emerald-500 border-emerald-400 text-[#081428]'
+                            : 'bg-[#0B1B36] border-[#254578] text-emerald-200 hover:bg-emerald-500/20 hover:border-emerald-400/50'
                         }`}
                       >
-                        <div className="md:col-span-5 text-xs sm:text-sm text-slate-100 leading-snug pt-1">
-                          {q.label}
-                        </div>
+                        <Check className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSectionCross(sec)}
+                        title="Tampilkan sub-pertanyaan untuk diperiksa satu per satu"
+                        className={`min-h-[36px] min-w-[44px] px-2.5 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                          isExpanded
+                            ? 'bg-red-500 border-red-400 text-white'
+                            : 'bg-[#0B1B36] border-[#254578] text-red-200 hover:bg-red-500/20 hover:border-red-400/50'
+                        }`}
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
 
-                        <div className="md:col-span-3 flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleSetStatus(q.id, 'yes')}
-                            className={`flex-1 min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                              status === 'yes'
-                                ? 'bg-emerald-500 border-emerald-400 text-[#081428]'
-                                : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768]'
+                  {isExpanded && (
+                    <div className="divide-y divide-[#1E3A63]">
+                      {sec.questions.map((q) => {
+                        const d = drafts[q.id];
+                        const status = d?.status ?? null;
+                        const remark = d?.remark ?? '';
+                        const photos = d?.photos ?? [];
+                        const isNoMissingRemark =
+                          status === 'no' && !remark.trim();
+                        const isNoMissingPhoto =
+                          status === 'no' && photos.length === 0;
+                        const isCompressingThis =
+                          compressingQuestionId === q.id;
+                        const canAddMorePhoto =
+                          photos.length < MAX_PHOTOS_PER_ITEM;
+
+                        return (
+                          <div
+                            key={q.id}
+                            className={`p-3 space-y-2.5 ${
+                              isNoMissingRemark || isNoMissingPhoto
+                                ? 'bg-red-500/10'
+                                : ''
                             }`}
                           >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>✓</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSetStatus(q.id, 'no')}
-                            className={`flex-1 min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                              status === 'no'
-                                ? 'bg-red-500 border-red-400 text-white'
-                                : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768]'
-                            }`}
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            <span>No</span>
-                          </button>
-                        </div>
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-start">
+                              <div className="lg:col-span-4 text-xs sm:text-sm text-slate-100 leading-snug pt-1">
+                                {q.label}
+                              </div>
 
-                        <div className="md:col-span-4">
-                          <input
-                            type="text"
-                            value={remark}
-                            onChange={(e) =>
-                              handleSetRemark(q.id, e.target.value)
-                            }
-                            placeholder={
-                              status === 'no'
-                                ? 'WAJIB diisi karena status No...'
-                                : 'Remarks (opsional)...'
-                            }
-                            maxLength={400}
-                            className={`w-full min-h-[38px] px-3 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none ${
-                              isNoMissingRemark
-                                ? 'bg-red-950/50 border border-red-400 focus:border-red-300'
-                                : 'bg-[#132B52] border border-[#254578] focus:border-[#D4A853]'
-                            }`}
-                          />
-                          {isNoMissingRemark && (
-                            <p className="text-[10px] text-red-300 font-semibold mt-1">
-                              Wajib diisi saat status No / tidak centang.
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
+                              <div className="lg:col-span-2 flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetStatus(q.id, 'yes')}
+                                  className={`flex-1 min-h-[38px] px-2 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                                    status === 'yes'
+                                      ? 'bg-emerald-500 border-emerald-400 text-[#081428]'
+                                      : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768]'
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>✓</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetStatus(q.id, 'no')}
+                                  className={`flex-1 min-h-[38px] px-2 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                                    status === 'no'
+                                      ? 'bg-red-500 border-red-400 text-white'
+                                      : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768]'
+                                  }`}
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>No</span>
+                                </button>
+                              </div>
 
-          {/* Optional Photo Upload at the Bottom */}
-          <div className="rounded-xl border border-[#254578] bg-[#0B1B36] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h4 className="text-xs sm:text-sm font-bold text-white flex items-center gap-2">
-                  <Camera className="w-4 h-4 text-[#E7C675]" />
-                  <span>Upload Foto (Opsional)</span>
-                </h4>
-                <p className="text-[11px] text-slate-300 mt-0.5">
-                  Tambahkan dokumentasi foto kamar bila diperlukan. Foto otomatis disinkronkan ke Google Drive HK.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <label className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-xs font-semibold text-slate-100 inline-flex items-center gap-1.5 cursor-pointer">
-                  {compressingPhoto ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#E7C675]" />
-                  ) : (
-                    <Camera className="w-4 h-4 text-[#E7C675]" />
+                              <div className="lg:col-span-4">
+                                <input
+                                  type="text"
+                                  value={remark}
+                                  onChange={(e) =>
+                                    handleSetRemark(q.id, e.target.value)
+                                  }
+                                  placeholder={
+                                    status === 'no'
+                                      ? 'Remarks WAJIB diisi...'
+                                      : 'Remarks (opsional)...'
+                                  }
+                                  maxLength={400}
+                                  className={`w-full min-h-[38px] px-3 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none ${
+                                    isNoMissingRemark
+                                      ? 'bg-red-950/50 border border-red-400 focus:border-red-300'
+                                      : 'bg-[#132B52] border border-[#254578] focus:border-[#D4A853]'
+                                  }`}
+                                />
+                                {isNoMissingRemark && (
+                                  <p className="text-[10px] text-red-300 font-semibold mt-1">
+                                    Remarks wajib diisi saat status No.
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="lg:col-span-2">
+                                <label
+                                  className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1.5 transition-colors ${
+                                    !canAddMorePhoto || isCompressingThis
+                                      ? 'bg-[#0E2242] border-[#1E3A63] text-slate-500 cursor-not-allowed'
+                                      : isNoMissingPhoto
+                                        ? 'bg-red-950/60 border-red-400 text-red-200 hover:bg-red-900/60 cursor-pointer'
+                                        : 'bg-[#132B52] border-[#254578] text-slate-100 hover:bg-[#193768] cursor-pointer'
+                                  }`}
+                                >
+                                  {isCompressingThis ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E7C675]" />
+                                  ) : (
+                                    <Camera
+                                      className={`w-3.5 h-3.5 ${
+                                        isNoMissingPhoto
+                                          ? 'text-red-300'
+                                          : 'text-[#E7C675]'
+                                      }`}
+                                    />
+                                  )}
+                                  <span className="tabular-nums">
+                                    {isNoMissingPhoto
+                                      ? `Foto* (${photos.length}/${MAX_PHOTOS_PER_ITEM})`
+                                      : `Foto (${photos.length}/${MAX_PHOTOS_PER_ITEM})`}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    multiple
+                                    onChange={(e) =>
+                                      void handlePickItemPhotos(q.id, e)
+                                    }
+                                    className="hidden"
+                                    disabled={
+                                      !canAddMorePhoto || isCompressingThis
+                                    }
+                                  />
+                                </label>
+                                {isNoMissingPhoto && (
+                                  <p className="text-[10px] text-red-300 font-semibold mt-1">
+                                    Wajib upload min. 1 foto (maks. {MAX_PHOTOS_PER_ITEM}).
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {photos.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1 lg:pl-1">
+                                {photos.map((ph, pIdx) => (
+                                  <div
+                                    key={`${q.id}-ph-${pIdx}`}
+                                    className="relative group"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onPreviewPhoto({
+                                          src: ph.dataUrl,
+                                          caption: `Kamar ${roomNumber || '-'} · ${q.label} (${pIdx + 1}/${photos.length})`,
+                                        })
+                                      }
+                                      className="block rounded-lg overflow-hidden border border-[#254578] hover:border-[#D4A853] cursor-pointer"
+                                    >
+                                      <img
+                                        src={ph.dataUrl}
+                                        alt={ph.fileName}
+                                        className="h-16 w-16 object-cover"
+                                      />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleRemoveItemPhoto(q.id, pIdx)
+                                      }
+                                      title="Hapus foto"
+                                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center shadow cursor-pointer"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
-                  <span>{photoDataUrl ? 'Ganti Foto' : 'Pilih / Ambil Foto'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handlePickPhoto}
-                    className="hidden"
-                    disabled={compressingPhoto}
-                  />
-                </label>
-                {photoDataUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPhotoDataUrl('');
-                      setPhotoFileName('');
-                    }}
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-400/40 text-red-200 text-xs font-semibold cursor-pointer"
-                  >
-                    Hapus
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {photoDataUrl && (
-              <div className="flex items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onPreviewPhoto({
-                      src: photoDataUrl,
-                      caption: `Lampiran Room Inspection ${roomNumber || ''}`,
-                    })
-                  }
-                  className="rounded-xl overflow-hidden border border-[#254578] hover:border-[#D4A853] cursor-pointer"
-                >
-                  <img
-                    src={photoDataUrl}
-                    alt="Preview lampiran kamar"
-                    className="h-24 w-24 object-cover"
-                  />
-                </button>
-                <div className="text-xs text-slate-300">
-                  <p className="font-semibold text-white truncate max-w-[220px]">
-                    {photoFileName || 'room-inspection.jpg'}
-                  </p>
-                  <p className="text-[11px] text-emerald-300 mt-0.5">
-                    Siap diunggah saat submit
-                  </p>
                 </div>
-              </div>
-            )}
+              );
+            })}
           </div>
 
           {formError && (
@@ -1358,7 +1629,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
             <button
               type="button"
               onClick={() => void handleSubmitInspection()}
-              disabled={submitting || compressingPhoto}
+              disabled={submitting || Boolean(compressingQuestionId)}
               className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-sm font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               {submitting ? (
@@ -1424,7 +1695,9 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                           <p className="text-[11px] text-slate-300">
                             {item.reportDate} · {item.submittedTimeWita} · ✓{' '}
                             {item.yesCount} · No {item.noCount}
-                            {item.photoId ? ' · Ada Foto' : ''}
+                            {countInspectionPhotos(item) > 0
+                              ? ` · ${countInspectionPhotos(item)} Foto`
+                              : ''}
                           </p>
                         </div>
                       </div>
@@ -1606,6 +1879,9 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                           <p className="text-[11px] text-slate-300">
                             {item.reportDate} · {item.submittedTimeWita} · ✓{' '}
                             {item.yesCount} · No {item.noCount}
+                            {countInspectionPhotos(item) > 0
+                              ? ` · ${countInspectionPhotos(item)} Foto`
+                              : ''}
                             {item.approvedByName
                               ? ` · Approved: ${item.approvedByName}`
                               : ''}

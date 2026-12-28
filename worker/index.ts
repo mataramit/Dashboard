@@ -1,8 +1,4 @@
 import { proxyGoogleDriveMedia } from '../server/gdriveMediaProxy';
-import {
-  buildCrossPlatformAgentMjs,
-  buildWindowsAgentBat,
-} from '../server/remoteControlAgentGenerator';
 import type { SignageMediaItem } from '../src/types';
 import { AstonHubDO } from './hubDo';
 import {
@@ -517,43 +513,7 @@ export default {
       return handleTts(url);
     }
 
-    // 3. Edge Stateless Remote PC Agents & WebRTC ICE Config
-    if (pathname === '/api/ice-config' && method === 'GET') {
-      const iceServers: Array<Record<string, unknown>> = [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-      ];
-      if (env.TURN_URL && env.TURN_USERNAME && env.TURN_CREDENTIAL) {
-        iceServers.push({
-          urls: env.TURN_URL,
-          username: env.TURN_USERNAME,
-          credential: env.TURN_CREDENTIAL,
-        });
-      }
-      return jsonResponse({ iceServers });
-    }
-
-    if (pathname === '/api/remote-agent/windows' && method === 'GET') {
-      return new Response(buildWindowsAgentBat(), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'Content-Disposition':
-            'attachment; filename="Aston-Remote-Control-Agent.bat"',
-        },
-      });
-    }
-
-    if (pathname === '/api/remote-agent/node' && method === 'GET') {
-      return new Response(buildCrossPlatformAgentMjs(), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/javascript; charset=utf-8',
-          'Content-Disposition':
-            'attachment; filename="aston-remote-agent.mjs"',
-        },
-      });
-    }
+    // 3. Edge Stateless DisplayGrid TV Provisioning Scripts
 
     if (pathname === '/api/agent/download/provision-script' && method === 'GET') {
       return new Response(PROVISION_SCRIPT, {
@@ -656,12 +616,8 @@ export default {
       return handleUploadsGet(routedRequest, env, pathname);
     }
 
-    // 5. Stateful Hubs routed to AstonHubDO (WebSocket /ws, SSE, Fleet, Signage, Auth, Users)
-    if (
-      pathname === '/ws' ||
-      pathname === '/ws/' ||
-      pathname.startsWith('/api/')
-    ) {
+    // 5. Stateful Hubs routed to AstonHubDO (SSE, Fleet, Signage, Auth, Users)
+    if (pathname.startsWith('/api/')) {
       try {
         return await getHubStub(env).fetch(routedRequest);
       } catch (err) {

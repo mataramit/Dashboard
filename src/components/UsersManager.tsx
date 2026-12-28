@@ -66,6 +66,7 @@ const FO_SUB_PERMISSIONS: MenuPermissionKey[] = [
   'fo-car-log',
   'fo-car-checklist',
   'fo-offer-handle',
+  'fo-card',
   'fo-settings',
 ];
 
@@ -130,6 +131,11 @@ const MENU_OPTIONS: Array<{
     key: 'fo-offer-handle',
     label: 'FO · Offer Handle',
     desc: 'Permintaan tamu internal FO',
+  },
+  {
+    key: 'fo-card',
+    label: 'FO · Card',
+    desc: 'Inventory kartu kamar per shift & statistik 7 hari',
   },
   {
     key: 'fo-settings',
@@ -240,11 +246,6 @@ const MENU_OPTIONS: Array<{
     key: 'it-wifi',
     label: 'IT · WiFi Signal',
     desc: 'Scan kekuatan sinyal dBm & channel WiFi',
-  },
-  {
-    key: 'remote',
-    label: 'IT · Remote',
-    desc: 'Akses remote layar & transfer file',
   },
   {
     key: 'users',

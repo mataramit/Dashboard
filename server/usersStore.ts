@@ -35,6 +35,7 @@ export type MenuPermissionKey =
   | 'fo-car-log'
   | 'fo-car-checklist'
   | 'fo-offer-handle'
+  | 'fo-card'
   | 'fo-settings'
   | 'workorder'
   | 'meal'
@@ -55,7 +56,6 @@ export type MenuPermissionKey =
   | 'finance-fb-settings'
   | 'it-speedtest'
   | 'it-wifi'
-  | 'remote'
   | 'users';
 
 export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
@@ -66,6 +66,7 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'fo-car-log',
   'fo-car-checklist',
   'fo-offer-handle',
+  'fo-card',
   'fo-settings',
   'workorder',
   'meal',
@@ -86,7 +87,6 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'finance-fb-settings',
   'it-speedtest',
   'it-wifi',
-  'remote',
   'users',
 ];
 

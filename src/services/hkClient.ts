@@ -570,7 +570,14 @@ export async function pullHkFromSheets(): Promise<{
 
 export async function submitHkRoomInspection(payload: {
   roomNumber: string;
-  answers: Record<string, { status: 'yes' | 'no'; remark?: string }>;
+  answers: Record<
+    string,
+    {
+      status: 'yes' | 'no';
+      remark?: string;
+      photos?: Array<{ dataUrl: string; fileName?: string }>;
+    }
+  >;
   photoDataUrl?: string;
   photoFileName?: string;
 }): Promise<{

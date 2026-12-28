@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   FileText,
   Languages,
-  Monitor,
   Quote,
   Smile,
   Sparkles,
@@ -10,7 +9,6 @@ import {
 import { getDailyInspiration } from '../data/dailyInspiration';
 import { appTranslations, type AppTranslation } from '../i18n/appTranslations';
 import type { SupportedLocale } from '../types/fleet';
-import { DashboardRemoteHostCard } from '../aston-remote/components/DashboardRemoteHostCard';
 import { FileToPdfConverter } from './FileToPdfConverter';
 import { TranslatorPanel } from './TranslatorPanel';
 
@@ -19,7 +17,7 @@ interface DashboardOverviewProps {
   locale?: SupportedLocale;
 }
 
-type DashboardToolTab = 'translator' | 'pdf' | 'remote';
+type DashboardToolTab = 'translator' | 'pdf';
 
 export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   t = appTranslations.id,
@@ -50,11 +48,6 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       key: 'pdf',
       label: isId ? 'File ke PDF' : 'File to PDF',
       icon: FileText,
-    },
-    {
-      key: 'remote',
-      label: isId ? 'Remote PC' : 'Remote Host',
-      icon: Monitor,
     },
   ];
 
@@ -90,7 +83,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
       <nav
         aria-label={isId ? 'Menu Alat Dashboard' : 'Dashboard Tool Menu'}
-        className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-1.5 grid grid-cols-3 sm:inline-flex gap-1.5 w-full sm:w-auto"
+        className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-1.5 grid grid-cols-2 sm:inline-flex gap-1.5 w-full sm:w-auto"
       >
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -119,8 +112,6 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       )}
 
       {activeTool === 'pdf' && <FileToPdfConverter locale={locale} />}
-
-      {activeTool === 'remote' && <DashboardRemoteHostCard />}
     </div>
   );
 };

@@ -20,7 +20,6 @@ import {
   Wallet,
   Wrench,
 } from 'lucide-react';
-import { RemoteDeskProvider } from './aston-remote/context/RemoteDeskContext';
 import { AstonAssistantWidget } from './components/aston/AstonAssistantWidget';
 import { DashboardOverview } from './components/DashboardOverview';
 import { TvKioskClient } from './components/displaygrid/TvKioskClient';
@@ -155,9 +154,6 @@ function AdminApp() {
     null
   );
   const [authInitialized, setAuthInitialized] = useState(false);
-  const [wsAuthToken, setWsAuthToken] = useState<string | null>(() =>
-    getInMemoryAuthToken()
-  );
   const [itRequestedSubTab, setItRequestedSubTab] = useState<{
     tab: ItSubTab;
     nonce: number;
@@ -204,7 +200,6 @@ function AdminApp() {
   const refreshAuthSession = useCallback(async () => {
     try {
       const next = await fetchAuthSession();
-      setWsAuthToken(getInMemoryAuthToken());
       setAuthSession(next);
       setAuthInitialized(true);
     } catch {
@@ -219,7 +214,6 @@ function AdminApp() {
     void fetchAuthSession()
       .then((cookieSession) => {
         if (!active) return;
-        setWsAuthToken(getInMemoryAuthToken());
         setAuthSession(cookieSession);
         setAuthInitialized(true);
       })
@@ -263,6 +257,7 @@ function AdminApp() {
     hasMenuAccess('fo-car-log') ||
     hasMenuAccess('fo-car-checklist') ||
     hasMenuAccess('fo-offer-handle') ||
+    hasMenuAccess('fo-card') ||
     hasMenuAccess('fo-settings');
   const canWorkOrder = hasMenuAccess('workorder');
   const canMeal =
@@ -286,14 +281,12 @@ function AdminApp() {
     hasMenuAccess('finance-fb-settings');
   const canItSpeedtest = hasMenuAccess('it-speedtest');
   const canItWifi = hasMenuAccess('it-wifi');
-  const canRemote = hasMenuAccess('remote');
   const canUsers = hasMenuAccess('users');
   const canIt =
     canSignage ||
     canDashboardTv ||
     canItSpeedtest ||
     canItWifi ||
-    canRemote ||
     canUsers;
   const signedInUser = authSession?.authenticated ? authSession.user : null;
   const isRegisteredActiveUser = Boolean(
@@ -643,7 +636,6 @@ function AdminApp() {
         targetSubTab &&
         (targetSubTab === 'signage' ||
           targetSubTab === 'dashboard-tv' ||
-          targetSubTab === 'remote' ||
           targetSubTab === 'users')
       ) {
         setItRequestedSubTab({ tab: targetSubTab, nonce: Date.now() });
@@ -689,6 +681,7 @@ function AdminApp() {
           'car-log',
           'car-checklist',
           'offer-handle',
+          'card',
           'reports',
           'history',
           'settings',
@@ -708,7 +701,6 @@ function AdminApp() {
           'dashboard-tv',
           'it-speedtest',
           'it-wifi',
-          'remote',
           'users',
         ];
         if (allowedIt.includes(target.subTab as ItSubTab)) {
@@ -871,13 +863,6 @@ function AdminApp() {
     );
   }
 
-  const isRemoteAdmin = Boolean(
-    signedInUser?.isRegistered &&
-      signedInUser?.isActive &&
-      (signedInUser.isOwner ||
-        (signedInUser.permissions.includes('users') &&
-          signedInUser.permissions.includes('remote')))
-  );
   const showLoginInNav = authInitialized && !signedInUser && canRequestAccess;
   const totalUnreadBadge = visibleNavTabs.reduce(
     (sum, item) => sum + (typeof item.badge === 'number' ? item.badge : 0),
@@ -888,11 +873,6 @@ function AdminApp() {
     activeTab === 'dashboard' || activeTab === 'request-access';
 
   return (
-    <RemoteDeskProvider
-      authToken={wsAuthToken}
-      isRemoteAuthorized={canRemote}
-      isRemoteAdmin={isRemoteAdmin}
-    >
       <div className="min-h-screen flex flex-col bg-[#081428] text-slate-100 overflow-x-clip pb-6 md:pb-10 print:bg-white print:text-slate-900 print:pb-0">
         {/* Top Bar: Aston Logo (Unified Menu Trigger) + Controls */}
         <header className="print:hidden sticky top-0 z-30 h-14 md:h-16 bg-[#0B1B36]/95 backdrop-blur-md border-b border-[#1E3A63] w-full">
@@ -1359,14 +1339,12 @@ function AdminApp() {
             canDashboardTv={canDashboardTv}
             canItSpeedtest={canItSpeedtest}
             canItWifi={canItWifi}
-            canRemote={canRemote}
             canUsers={canUsers}
             signage={signage}
             onPreviewScreen={(slug) => setPreviewSlug(slug)}
             appT={appT}
             locale={locale}
             onChangeLocale={setLocale}
-            onNavigateDashboard={() => navigateToTab('dashboard')}
             currentUserEmail={signedInUser?.email}
             onUsersChanged={() => void refreshAuthSession()}
             pendingAccessCount={pendingAccessCount}
@@ -1380,7 +1358,6 @@ function AdminApp() {
         onClose={() => setLoginModalOpen(false)}
         session={authSession}
         onSessionChange={(next) => {
-          setWsAuthToken(getInMemoryAuthToken());
           setAuthSession(next);
           setAuthInitialized(true);
         }}
@@ -1434,7 +1411,6 @@ function AdminApp() {
         onOpenChange={setInstallModalOpen}
       />
       </div>
-    </RemoteDeskProvider>
   );
 }
 

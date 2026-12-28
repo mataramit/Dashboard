@@ -12,10 +12,6 @@ export interface Env {
   ADMIN_DEFAULT_USERNAME?: string;
   ADMIN_DEFAULT_PASSWORD?: string;
   APP_URL?: string;
-  TURN_URL?: string;
-  TURN_USERNAME?: string;
-  TURN_CREDENTIAL?: string;
-  ADMIN_REMOTE_PASSCODE?: string;
   FONNTE_TOKEN?: string;
   WA_GATEWAY_URL?: string;
   WA_GATEWAY_TOKEN?: string;

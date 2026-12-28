@@ -100,6 +100,7 @@ service cloud.firestore {
           'fo-car-log',
           'fo-car-checklist',
           'fo-offer-handle',
+          'fo-card',
           'fo-settings',
           'workorder',
           'meal',
@@ -111,7 +112,6 @@ service cloud.firestore {
           'sales-admin',
           'it-speedtest',
           'it-wifi',
-          'remote',
           'users'
         ])
         && data.createdByUid is string

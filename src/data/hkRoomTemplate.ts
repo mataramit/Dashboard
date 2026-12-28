@@ -12,6 +12,13 @@ export interface HkRoomSectionTemplate {
 
 export type HkRoomInspectionStatus = 'pending_approval' | 'approved';
 
+export interface HkRoomItemPhoto {
+  photoId: string;
+  fileName?: string;
+  driveFileId?: string;
+  driveUrl?: string;
+}
+
 export interface HkRoomItemAnswer {
   questionId: string;
   sectionId: string;
@@ -20,6 +27,7 @@ export interface HkRoomItemAnswer {
   questionLabelSnapshot: string;
   status: 'yes' | 'no';
   remark?: string;
+  photos?: HkRoomItemPhoto[];
 }
 
 export interface HkRoomInspectionSubmission {

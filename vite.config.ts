@@ -28,7 +28,7 @@ export default defineConfig(() => {
           name: 'Aston Inn Mataram - Dashboard',
           short_name: 'Aston Mataram',
           description:
-            'Aston Inn Mataram - Dashboard dengan pemantauan koneksi real-time, penerjemah suara, Signage, TV Fleet, dan Remote Desk.',
+            'Aston Inn Mataram - Dashboard dengan pemantauan koneksi real-time, penerjemah suara, Signage, dan TV Fleet.',
           theme_color: '#081428',
           background_color: '#081428',
           display: 'standalone',

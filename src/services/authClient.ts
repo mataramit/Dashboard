@@ -10,6 +10,7 @@ export type MenuPermissionKey =
   | 'fo-car-log'
   | 'fo-car-checklist'
   | 'fo-offer-handle'
+  | 'fo-card'
   | 'fo-settings'
   | 'workorder'
   | 'meal'
@@ -30,7 +31,6 @@ export type MenuPermissionKey =
   | 'finance-fb-settings'
   | 'it-speedtest'
   | 'it-wifi'
-  | 'remote'
   | 'users';
 
 export type UserAuthType = 'staff';
@@ -737,7 +737,6 @@ export type NotificationTargetTab =
 export type NotificationTargetSubTab =
   | 'signage'
   | 'dashboard-tv'
-  | 'remote'
   | 'users'
   | 'offer-handle'
   | 'pa'

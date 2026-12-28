@@ -50,7 +50,6 @@ export interface AstonReportCard {
     | 'speedtest_live'
     | 'signal_live'
     | 'pms_status'
-    | 'remote_hosts'
     | 'users_access'
     | 'menu_link'
     | 'access_summary';

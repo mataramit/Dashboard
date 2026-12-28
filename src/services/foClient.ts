@@ -12,7 +12,49 @@ export type FoHistoryCategory =
   | 'car_checklist'
   | 'offer_handle'
   | 'work_order'
+  | 'card'
   | 'settings';
+
+export type FoCardShift = 'Morning' | 'Afternoon' | 'Night';
+
+export interface FoCardInventoryLog {
+  id: string;
+  dateWita: string;
+  shift: FoCardShift;
+  guestCount: number;
+  foDeskCount: number;
+  fomSpareCount: number;
+  totalCounted: number;
+  baselineTotal: number;
+  lostCount: number;
+  notes?: string;
+  actorKey: string;
+  actorName: string;
+  actorDepartment: string;
+  submittedAt: string;
+}
+
+export interface FoCardConfig {
+  totalBaselineCards: number;
+  sheetsSync: SheetsSyncConfig;
+  updatedAt: string;
+}
+
+export interface FoCardDailyStat {
+  dateWita: string;
+  label: string;
+  shortDay: string;
+  shiftsRecorded: number;
+  guestCount: number;
+  foDeskCount: number;
+  fomSpareCount: number;
+  totalCounted: number;
+  baselineTotal: number;
+  lostCount: number;
+  latestShift: FoCardShift | '';
+  latestActorName?: string;
+  latestSubmittedAt?: string;
+}
 
 export interface FoFuelType {
   id: string;
@@ -269,6 +311,9 @@ export interface FoStateResponse {
   carChecklists?: FoCarChecklist[];
   offerHandles: FoOfferHandle[];
   workOrders?: FoWorkOrder[];
+  cardConfig?: FoCardConfig;
+  cardLogs?: FoCardInventoryLog[];
+  cardDailyStats?: FoCardDailyStat[];
   history: FoHistoryEntry[];
   currentCycleKey: string;
 }
@@ -669,3 +714,87 @@ export async function deleteWorkOrder(
   }
   return data;
 }
+
+export async function createCardInventoryLog(payload: {
+  dateWita?: string;
+  shift: FoCardShift;
+  guestCount: number;
+  foDeskCount: number;
+  fomSpareCount: number;
+  notes?: string;
+}): Promise<{ state: FoStateResponse; log: FoCardInventoryLog }> {
+  const res = await authFetch('/api/fo/card-logs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyimpan inventaris kartu kamar.');
+  }
+  return {
+    state: data.state as FoStateResponse,
+    log: data.log as FoCardInventoryLog,
+  };
+}
+
+export async function deleteCardInventoryLog(id: string): Promise<FoStateResponse> {
+  const res = await authFetch(`/api/fo/card-logs/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menghapus data inventaris kartu kamar.');
+  }
+  return data.state as FoStateResponse;
+}
+
+export async function saveCardConfig(payload: {
+  totalBaselineCards?: number;
+  sheetsSync?: SheetsSyncUpdateInput;
+}): Promise<FoStateResponse> {
+  const res = await authFetch('/api/fo/card-config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyimpan pengaturan FO Card.');
+  }
+  return data.state as FoStateResponse;
+}
+
+export async function testCardSheetsConnection(): Promise<SheetsSyncActionResult> {
+  const res = await authFetch('/api/fo/card-sheets/test', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menguji koneksi Spreadsheet FO Card.');
+  }
+  return data as SheetsSyncActionResult;
+}
+
+export async function syncCardSheetsNow(): Promise<SheetsSyncActionResult> {
+  const res = await authFetch('/api/fo/card-sheets/sync', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyinkronkan data FO Card ke Spreadsheet.');
+  }
+  return data as SheetsSyncActionResult;
+}
+
+export async function pullCardSheets(): Promise<SheetsSyncActionResult> {
+  const res = await authFetch('/api/fo/card-sheets/pull', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memulihkan data FO Card dari Spreadsheet.');
+  }
+  return data as SheetsSyncActionResult;
+}
+

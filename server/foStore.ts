@@ -28,7 +28,55 @@ export type FoHistoryCategory =
   | 'car_checklist'
   | 'offer_handle'
   | 'work_order'
+  | 'card'
   | 'settings';
+
+export type FoCardShift = 'Morning' | 'Afternoon' | 'Night';
+
+export interface FoCardInventoryLog {
+  id: string;
+  dateWita: string;
+  shift: FoCardShift;
+  guestCount: number;
+  foDeskCount: number;
+  fomSpareCount: number;
+  totalCounted: number;
+  baselineTotal: number;
+  lostCount: number;
+  notes?: string;
+  actorKey: string;
+  actorName: string;
+  actorDepartment: string;
+  submittedAt: string;
+}
+
+export interface FoCardConfig {
+  totalBaselineCards: number;
+  sheetsSync?: SheetsSyncStoredConfig;
+  updatedAt: string;
+}
+
+export interface FoCardPublicConfig {
+  totalBaselineCards: number;
+  sheetsSync: SheetsSyncPublicConfig;
+  updatedAt: string;
+}
+
+export interface FoCardDailyStat {
+  dateWita: string;
+  label: string;
+  shortDay: string;
+  shiftsRecorded: number;
+  guestCount: number;
+  foDeskCount: number;
+  fomSpareCount: number;
+  totalCounted: number;
+  baselineTotal: number;
+  lostCount: number;
+  latestShift: FoCardShift | '';
+  latestActorName?: string;
+  latestSubmittedAt?: string;
+}
 
 export interface FoFuelType {
   id: string;
@@ -226,6 +274,8 @@ export interface FoDatabaseState {
   carChecklists: FoCarChecklist[];
   offerHandles: FoOfferHandle[];
   workOrders: FoWorkOrder[];
+  cardConfig?: FoCardConfig;
+  cardLogs?: FoCardInventoryLog[];
   history: FoHistoryEntry[];
 }
 
@@ -359,6 +409,17 @@ export function createInitialFoState(): FoDatabaseState {
     carChecklists: [],
     offerHandles: [],
     workOrders: [],
+    cardConfig: {
+      totalBaselineCards: 300,
+      sheetsSync: {
+        enabled: true,
+        scriptUrl:
+          'https://script.google.com/macros/s/AKfycbzNuiqag69U3kaK3X8oeFqa_JnOWDd1exyoO-2_AhVTnIi2h-zFwik3Rlo0TNtrelM/exec',
+        scriptSecret: '',
+      },
+      updatedAt: now,
+    },
+    cardLogs: [],
     history: [],
   };
 }
@@ -450,6 +511,28 @@ function hydrateState(raw?: Partial<FoDatabaseState>): FoDatabaseState {
     carChecklists: Array.isArray(raw.carChecklists) ? raw.carChecklists : [],
     offerHandles: Array.isArray(raw.offerHandles) ? raw.offerHandles : [],
     workOrders: Array.isArray(raw.workOrders) ? raw.workOrders : [],
+    cardConfig: {
+      totalBaselineCards: Math.max(
+        0,
+        Math.round(Number(raw.cardConfig?.totalBaselineCards ?? base.cardConfig?.totalBaselineCards ?? 300))
+      ),
+      sheetsSync: (() => {
+        const sanitized = sanitizeStoredSheetsSync(raw.cardConfig?.sheetsSync);
+        if (!sanitized.scriptUrl && base.cardConfig?.sheetsSync?.scriptUrl) {
+          return {
+            ...sanitized,
+            enabled: base.cardConfig.sheetsSync.enabled,
+            scriptUrl: base.cardConfig.sheetsSync.scriptUrl,
+          };
+        }
+        return sanitized;
+      })(),
+      updatedAt:
+        typeof raw.cardConfig?.updatedAt === 'string'
+          ? raw.cardConfig.updatedAt
+          : base.settings.updatedAt,
+    },
+    cardLogs: Array.isArray(raw.cardLogs) ? raw.cardLogs : [],
     history: Array.isArray(raw.history) ? raw.history : [],
   };
 }
@@ -594,10 +677,96 @@ export class FoStore {
     return sanitizeStoredSheetsSync(this.state.settings.sheetsSync);
   }
 
+  public getPublicCardConfig(): FoCardPublicConfig {
+    const cfg = this.state.cardConfig;
+    return {
+      totalBaselineCards: Math.max(0, Math.round(Number(cfg?.totalBaselineCards ?? 300))),
+      sheetsSync: toPublicSheetsSync(cfg?.sheetsSync),
+      updatedAt: cfg?.updatedAt || this.state.settings.updatedAt,
+    };
+  }
+
+  public getCardSheetsSyncConfig(): SheetsSyncStoredConfig {
+    return sanitizeStoredSheetsSync(this.state.cardConfig?.sheetsSync);
+  }
+
+  public getCardStats7Days(): FoCardDailyStat[] {
+    const dayNames = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+    const shiftRank: Record<FoCardShift, number> = {
+      Morning: 1,
+      Afternoon: 2,
+      Night: 3,
+    };
+    const nowWita = new Date(Date.now() + WITA_OFFSET_MS);
+    const logs = Array.isArray(this.state.cardLogs) ? this.state.cardLogs : [];
+    const baselineDefault = Math.max(0, Math.round(Number(this.state.cardConfig?.totalBaselineCards ?? 300)));
+
+    const stats: FoCardDailyStat[] = [];
+    for (let offset = 6; offset >= 0; offset--) {
+      const d = new Date(Date.UTC(
+        nowWita.getUTCFullYear(),
+        nowWita.getUTCMonth(),
+        nowWita.getUTCDate() - offset
+      ));
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const day = String(d.getUTCDate()).padStart(2, '0');
+      const dateWita = `${y}-${m}-${day}`;
+      const shortDay = dayNames[d.getUTCDay()];
+      const label = `${shortDay}, ${d.getUTCDate()} ${monthNames[d.getUTCMonth()]}`;
+
+      const dayLogs = logs
+        .filter((l) => l.dateWita === dateWita)
+        .sort((a, b) => {
+          const rankDiff = (shiftRank[b.shift] || 0) - (shiftRank[a.shift] || 0);
+          if (rankDiff !== 0) return rankDiff;
+          return (b.submittedAt || '').localeCompare(a.submittedAt || '');
+        });
+
+      const latest = dayLogs[0];
+      if (latest) {
+        stats.push({
+          dateWita,
+          label,
+          shortDay,
+          shiftsRecorded: dayLogs.length,
+          guestCount: latest.guestCount,
+          foDeskCount: latest.foDeskCount,
+          fomSpareCount: latest.fomSpareCount,
+          totalCounted: latest.totalCounted,
+          baselineTotal: latest.baselineTotal,
+          lostCount: latest.lostCount,
+          latestShift: latest.shift,
+          latestActorName: latest.actorName,
+          latestSubmittedAt: latest.submittedAt,
+        });
+      } else {
+        stats.push({
+          dateWita,
+          label,
+          shortDay,
+          shiftsRecorded: 0,
+          guestCount: 0,
+          foDeskCount: 0,
+          fomSpareCount: 0,
+          totalCounted: 0,
+          baselineTotal: baselineDefault,
+          lostCount: 0,
+          latestShift: '',
+        });
+      }
+    }
+    return stats;
+  }
+
   public getSnapshot() {
     return {
       ...this.state,
       settings: this.getPublicSettings(),
+      cardConfig: this.getPublicCardConfig(),
+      cardLogs: Array.isArray(this.state.cardLogs) ? this.state.cardLogs : [],
+      cardDailyStats: this.getCardStats7Days(),
       currentCycleKey: getMataramCycleKey(),
     };
   }
@@ -1916,6 +2085,382 @@ export class FoStore {
 
     this.persist();
     return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // FO Key Card Inventory (Shift Handover & 7-Day Lost Card Tracking)
+  // --------------------------------------------------------------------------
+  public updateCardConfig(
+    input: {
+      totalBaselineCards?: number;
+      sheetsSync?: {
+        enabled?: boolean;
+        scriptUrl?: string;
+        scriptSecret?: string;
+        clearSecret?: boolean;
+      };
+    },
+    actor: FoActorInfo
+  ): FoCardPublicConfig {
+    const now = new Date().toISOString();
+    const prevCfg = this.state.cardConfig || {
+      totalBaselineCards: 300,
+      sheetsSync: { enabled: false, scriptUrl: '', scriptSecret: '' },
+      updatedAt: now,
+    };
+
+    let nextBaseline = Math.max(0, Math.round(Number(prevCfg.totalBaselineCards ?? 300)));
+    if (input.totalBaselineCards !== undefined) {
+      const parsed = Number(input.totalBaselineCards);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100000) {
+        throw new Error('Total baseline kartu kamar tidak valid (0 - 100.000).');
+      }
+      nextBaseline = Math.round(parsed);
+    }
+
+    let nextSheetsSync = sanitizeStoredSheetsSync(prevCfg.sheetsSync);
+    if (input.sheetsSync && typeof input.sheetsSync === 'object') {
+      const ssIn = input.sheetsSync;
+      const nextUrl =
+        ssIn.scriptUrl !== undefined
+          ? String(ssIn.scriptUrl || '').trim().slice(0, 400)
+          : nextSheetsSync.scriptUrl;
+      if (nextUrl) {
+        validateGoogleAppsScriptUrl(nextUrl);
+      }
+      const nextSecret = ssIn.clearSecret
+        ? ''
+        : typeof ssIn.scriptSecret === 'string' && ssIn.scriptSecret.trim()
+          ? ssIn.scriptSecret.trim().slice(0, 200)
+          : nextSheetsSync.scriptSecret;
+      nextSheetsSync = {
+        ...nextSheetsSync,
+        enabled:
+          ssIn.enabled !== undefined
+            ? Boolean(ssIn.enabled) && Boolean(nextUrl)
+            : nextSheetsSync.enabled && Boolean(nextUrl),
+        scriptUrl: nextUrl,
+        scriptSecret: nextSecret,
+      };
+    }
+
+    this.state.cardConfig = {
+      totalBaselineCards: nextBaseline,
+      sheetsSync: nextSheetsSync,
+      updatedAt: now,
+    };
+
+    this.appendHistory({
+      category: 'card',
+      action: 'CARD_CONFIG_UPDATED',
+      summary: `Pengaturan FO Card diperbarui (baseline ${nextBaseline} kartu).`,
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorDepartment: actor.department,
+      timestamp: now,
+    });
+
+    this.persist();
+    return this.getPublicCardConfig();
+  }
+
+  public addCardInventoryLog(
+    input: {
+      dateWita?: string;
+      shift: FoCardShift;
+      guestCount: number;
+      foDeskCount: number;
+      fomSpareCount: number;
+      notes?: string;
+    },
+    actor: FoActorInfo
+  ): FoCardInventoryLog {
+    const validShifts: FoCardShift[] = ['Morning', 'Afternoon', 'Night'];
+    if (!validShifts.includes(input.shift)) {
+      throw new Error('Shift tidak valid. Pilih Morning, Afternoon, atau Night.');
+    }
+
+    const nowMs = Date.now();
+    const wita = new Date(nowMs + WITA_OFFSET_MS);
+    const defaultDate = `${wita.getUTCFullYear()}-${String(wita.getUTCMonth() + 1).padStart(2, '0')}-${String(wita.getUTCDate()).padStart(2, '0')}`;
+    const rawDate = typeof input.dateWita === 'string' ? input.dateWita.trim() : '';
+    const dateWita = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : defaultDate;
+
+    const toNonNegInt = (val: unknown, label: string): number => {
+      const n = Number(val);
+      if (!Number.isFinite(n) || n < 0 || n > 100000) {
+        throw new Error(`${label} harus berupa angka 0 atau lebih.`);
+      }
+      return Math.round(n);
+    };
+
+    const guestCount = toNonNegInt(input.guestCount, 'Jumlah kartu dibawa tamu');
+    const foDeskCount = toNonNegInt(input.foDeskCount, 'Jumlah kartu di FO Desk');
+    const fomSpareCount = toNonNegInt(input.fomSpareCount, 'Jumlah kartu spare di FOM');
+    const totalCounted = guestCount + foDeskCount + fomSpareCount;
+    const baselineTotal = Math.max(0, Math.round(Number(this.state.cardConfig?.totalBaselineCards ?? 300)));
+    const lostCount = baselineTotal - totalCounted;
+    const notes = typeof input.notes === 'string' ? input.notes.trim().slice(0, 400) : '';
+    const now = new Date(nowMs).toISOString();
+
+    if (!Array.isArray(this.state.cardLogs)) {
+      this.state.cardLogs = [];
+    }
+
+    const log: FoCardInventoryLog = {
+      id: makeId('card'),
+      dateWita,
+      shift: input.shift,
+      guestCount,
+      foDeskCount,
+      fomSpareCount,
+      totalCounted,
+      baselineTotal,
+      lostCount,
+      notes: notes || undefined,
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorDepartment: actor.department || 'Front Office',
+      submittedAt: now,
+    };
+
+    this.state.cardLogs.unshift(log);
+    if (this.state.cardLogs.length > 2000) {
+      this.state.cardLogs.length = 2000;
+    }
+
+    this.state.cardLogs.sort((a, b) => {
+      const d = (b.dateWita || '').localeCompare(a.dateWita || '');
+      if (d !== 0) return d;
+      return (b.submittedAt || '').localeCompare(a.submittedAt || '');
+    });
+
+    const shiftLabel =
+      input.shift === 'Morning' ? 'Pagi' : input.shift === 'Afternoon' ? 'Sore' : 'Malam';
+    const selisihText =
+      lostCount > 0 ? `hilang ${lostCount}` : lostCount < 0 ? `lebih ${Math.abs(lostCount)}` : 'pas';
+    this.appendHistory({
+      category: 'card',
+      action: 'CARD_LOG_CREATED',
+      summary: `FO Card ${dateWita} shift ${shiftLabel}: Tamu ${guestCount}, FO ${foDeskCount}, Spare FOM ${fomSpareCount} (total ${totalCounted}/${baselineTotal}, ${selisihText}).`,
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorDepartment: actor.department,
+      timestamp: now,
+      relatedId: log.id,
+    });
+
+    this.persist();
+    return log;
+  }
+
+  public deleteCardInventoryLog(id: string, actor: FoActorInfo): boolean {
+    if (!Array.isArray(this.state.cardLogs)) return false;
+    const idx = this.state.cardLogs.findIndex((l) => l.id === id);
+    if (idx === -1) return false;
+    const [removed] = this.state.cardLogs.splice(idx, 1);
+
+    this.appendHistory({
+      category: 'card',
+      action: 'CARD_LOG_DELETED',
+      summary: `Data FO Card ${removed.dateWita} (${removed.shift}) dihapus oleh ${actor.name}.`,
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorDepartment: actor.department,
+      timestamp: new Date().toISOString(),
+      relatedId: removed.id,
+    });
+
+    this.persist();
+    return true;
+  }
+
+  private recordCardSheetsSyncStatus(
+    status: 'ok' | 'error',
+    message: string,
+    spreadsheetName?: string
+  ): void {
+    const prevCfg = this.state.cardConfig || {
+      totalBaselineCards: 300,
+      sheetsSync: { enabled: false, scriptUrl: '', scriptSecret: '' },
+      updatedAt: new Date().toISOString(),
+    };
+    const prevSync = sanitizeStoredSheetsSync(prevCfg.sheetsSync);
+    this.state.cardConfig = {
+      ...prevCfg,
+      sheetsSync: {
+        ...prevSync,
+        lastSyncAt: new Date().toISOString(),
+        lastSyncStatus: status,
+        lastSyncMessage: message.slice(0, 300),
+        lastSyncedSpreadsheetName: spreadsheetName || prevSync.lastSyncedSpreadsheetName,
+      },
+    };
+    this.persist();
+  }
+
+  public async testCardSheetsConnection(): Promise<{
+    spreadsheetName: string;
+    sheetsSync: SheetsSyncPublicConfig;
+  }> {
+    const saved = this.getCardSheetsSyncConfig();
+    if (!saved.scriptUrl) {
+      throw new Error('URL Web App Google Apps Script FO Card belum diisi.');
+    }
+    const result = await callGoogleAppsScript({
+      scriptUrl: saved.scriptUrl,
+      scriptSecret: saved.scriptSecret,
+      action: 'ping',
+    });
+    if (result.app && result.app !== 'FO_CARD') {
+      throw new Error(
+        `Script yang terpasang adalah untuk ${result.app}, bukan script khusus FO_CARD.`
+      );
+    }
+    const ssName = result.spreadsheetName || 'Spreadsheet FO Card';
+    this.recordCardSheetsSyncStatus('ok', `Terhubung ke "${ssName}".`, ssName);
+    return {
+      spreadsheetName: ssName,
+      sheetsSync: this.getPublicCardConfig().sheetsSync,
+    };
+  }
+
+  public async syncCardSheetsNow(actor?: FoActorInfo): Promise<{
+    spreadsheetName: string;
+    syncedCounts: Record<string, number>;
+    sheetsSync: SheetsSyncPublicConfig;
+  }> {
+    const cfg = this.getCardSheetsSyncConfig();
+    if (!cfg.scriptUrl) {
+      throw new Error('URL Web App Google Apps Script FO Card belum diisi.');
+    }
+    const logs = Array.isArray(this.state.cardLogs) ? this.state.cardLogs : [];
+    const dailyStats = this.getCardStats7Days();
+    const meta = {
+      id: 'fo-card-meta',
+      updatedAt: new Date().toISOString(),
+      totalBaselineCards: Math.max(0, Math.round(Number(this.state.cardConfig?.totalBaselineCards ?? 300))),
+      totalLogs: logs.length,
+      latestLostCount: logs[0]?.lostCount ?? 0,
+    };
+    try {
+      const result = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'sync_all',
+        payload: {
+          cardLogs: logs,
+          dailyStats,
+          meta,
+        },
+        timeoutMs: 20000,
+      });
+      if (result.app && result.app !== 'FO_CARD') {
+        throw new Error(
+          `Script tujuan adalah milik ${result.app}, bukan FO_CARD.`
+        );
+      }
+      const ssName = result.spreadsheetName || 'Spreadsheet FO Card';
+      if (actor) {
+        this.appendHistory({
+          category: 'card',
+          action: 'CARD_SHEETS_SYNC',
+          summary: `Sinkronisasi FO Card ke Spreadsheet "${ssName}" berhasil (${logs.length} log).`,
+          actorKey: actor.key,
+          actorName: actor.name,
+          actorDepartment: actor.department,
+        });
+      }
+      this.recordCardSheetsSyncStatus('ok', `Tersinkron ke "${ssName}".`, ssName);
+      return {
+        spreadsheetName: ssName,
+        syncedCounts: result.syncedCounts || {},
+        sheetsSync: this.getPublicCardConfig().sheetsSync,
+      };
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal sinkronisasi Spreadsheet FO Card.';
+      this.recordCardSheetsSyncStatus('error', msg);
+      throw err;
+    }
+  }
+
+  public async autoSyncCardSheetsIfEnabled(): Promise<void> {
+    const cfg = this.getCardSheetsSyncConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return;
+    try {
+      await this.syncCardSheetsNow();
+    } catch {
+      // Captured in cardConfig.sheetsSync.lastSyncMessage
+    }
+  }
+
+  public async pullCardSheetsFromGoogle(actor: FoActorInfo): Promise<{
+    spreadsheetName: string;
+    restoredCounts: Record<string, number>;
+  }> {
+    const cfg = this.getCardSheetsSyncConfig();
+    if (!cfg.scriptUrl) {
+      throw new Error('URL Web App Google Apps Script FO Card belum diisi.');
+    }
+    const result = await callGoogleAppsScript({
+      scriptUrl: cfg.scriptUrl,
+      scriptSecret: cfg.scriptSecret,
+      action: 'pull_all',
+      timeoutMs: 20000,
+    });
+    if (result.app && result.app !== 'FO_CARD') {
+      throw new Error(`Script tujuan adalah milik ${result.app}, bukan FO_CARD.`);
+    }
+    const payload = (result.payload || {}) as {
+      cardLogs?: unknown;
+      meta?: { totalBaselineCards?: unknown } | null;
+    };
+    const existing = Array.isArray(this.state.cardLogs) ? this.state.cardLogs : [];
+    const incoming = Array.isArray(payload.cardLogs) ? (payload.cardLogs as FoCardInventoryLog[]) : [];
+    const byId = new Map<string, FoCardInventoryLog>();
+    for (const item of existing) {
+      if (item && item.id) byId.set(item.id, item);
+    }
+    let added = 0;
+    for (const item of incoming) {
+      if (item && typeof item.id === 'string' && item.id) {
+        if (!byId.has(item.id)) added += 1;
+        byId.set(item.id, item);
+      }
+    }
+    this.state.cardLogs = Array.from(byId.values())
+      .sort((a, b) => {
+        const d = (b.dateWita || '').localeCompare(a.dateWita || '');
+        if (d !== 0) return d;
+        return (b.submittedAt || '').localeCompare(a.submittedAt || '');
+      })
+      .slice(0, 2000);
+
+    if (payload.meta && Number.isFinite(Number(payload.meta.totalBaselineCards))) {
+      const nextBaseline = Math.max(0, Math.round(Number(payload.meta.totalBaselineCards)));
+      this.state.cardConfig = {
+        totalBaselineCards: nextBaseline,
+        sheetsSync: this.state.cardConfig?.sheetsSync,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    const ssName = result.spreadsheetName || 'Spreadsheet FO Card';
+    this.appendHistory({
+      category: 'card',
+      action: 'CARD_SHEETS_RESTORE',
+      summary: `Memulihkan data FO Card dari "${ssName}" (+${added} log baru).`,
+      actorKey: actor.key,
+      actorName: actor.name,
+      actorDepartment: actor.department,
+    });
+    this.recordCardSheetsSyncStatus('ok', `Data dipulihkan dari "${ssName}".`, ssName);
+
+    return {
+      spreadsheetName: ssName,
+      restoredCounts: { cardLogs: this.state.cardLogs.length, added },
+    };
   }
 }
 

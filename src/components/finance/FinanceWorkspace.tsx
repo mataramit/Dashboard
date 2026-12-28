@@ -330,7 +330,9 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
   // Stock filter
   const [stockSearch, setStockSearch] = useState('');
   const [stockCategory, setStockCategory] = useState('all');
+  const [stockSortBy, setStockSortBy] = useState<'name-asc' | 'name-desc' | 'stock-asc' | 'stock-desc'>('name-asc');
   const [onlyLowStock, setOnlyLowStock] = useState(false);
+  const [hideZeroStock, setHideZeroStock] = useState(false);
 
   // Stock IN form state
   const [inArticleId, setInArticleId] = useState('');
@@ -362,6 +364,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
 
   // Settings: Article CRUD state
   const [artSearch, setArtSearch] = useState('');
+  const [artStatusFilter, setArtStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [editingArticleId, setEditingArticleId] = useState<string | null>(null);
   const [artSku, setArtSku] = useState('');
   const [artName, setArtName] = useState('');
@@ -370,7 +373,9 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
   const [artStock, setArtStock] = useState('');
   const [artMinStock, setArtMinStock] = useState('');
   const [artUnitCost, setArtUnitCost] = useState('');
+  const [artActive, setArtActive] = useState(true);
   const [savingArt, setSavingArt] = useState(false);
+  const [togglingArtId, setTogglingArtId] = useState<string | null>(null);
   const [confirmDelArtId, setConfirmDelArtId] = useState<string | null>(null);
 
   // Settings: CSV Import
@@ -443,8 +448,9 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
 
   const filteredStock = useMemo(() => {
     const q = stockSearch.trim().toLowerCase();
-    return articles.filter((a) => {
+    const list = articles.filter((a) => {
       if (stockCategory !== 'all' && a.category !== stockCategory) return false;
+      if (hideZeroStock && Number(a.currentStock) === 0) return false;
       if (onlyLowStock && !(a.minStock > 0 && a.currentStock <= a.minStock)) {
         return false;
       }
@@ -455,18 +461,38 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
         a.category.toLowerCase().includes(q)
       );
     });
-  }, [articles, onlyLowStock, stockCategory, stockSearch]);
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      if (stockSortBy === 'stock-asc') {
+        const diff = Number(a.currentStock) - Number(b.currentStock);
+        return diff !== 0 ? diff : a.name.localeCompare(b.name, 'id');
+      }
+      if (stockSortBy === 'stock-desc') {
+        const diff = Number(b.currentStock) - Number(a.currentStock);
+        return diff !== 0 ? diff : a.name.localeCompare(b.name, 'id');
+      }
+      if (stockSortBy === 'name-desc') {
+        return b.name.localeCompare(a.name, 'id');
+      }
+      return a.name.localeCompare(b.name, 'id');
+    });
+    return sorted;
+  }, [articles, hideZeroStock, onlyLowStock, stockCategory, stockSearch, stockSortBy]);
 
   const filteredSettingsArticles = useMemo(() => {
     const q = artSearch.trim().toLowerCase();
-    if (!q) return articles;
-    return articles.filter(
-      (a) =>
+    return articles.filter((a) => {
+      const isAct = a.active !== false;
+      if (artStatusFilter === 'active' && !isAct) return false;
+      if (artStatusFilter === 'inactive' && isAct) return false;
+      if (!q) return true;
+      return (
         a.name.toLowerCase().includes(q) ||
         a.sku.toLowerCase().includes(q) ||
         a.category.toLowerCase().includes(q)
-    );
-  }, [artSearch, articles]);
+      );
+    });
+  }, [artSearch, artStatusFilter, articles]);
 
   const selectedOutArticle = useMemo(
     () => articles.find((a) => a.id === outArticleId) ?? null,
@@ -640,6 +666,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
     setArtStock('');
     setArtMinStock('');
     setArtUnitCost('');
+    setArtActive(true);
   };
 
   const handleStartEditArticle = (art: FbArticle) => {
@@ -651,6 +678,29 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
     setArtStock(String(art.currentStock));
     setArtMinStock(String(art.minStock));
     setArtUnitCost(String(art.unitCost));
+    setArtActive(art.active !== false);
+  };
+
+  const handleToggleArticleActive = async (art: FbArticle) => {
+    setError(null);
+    setNotice(null);
+    setTogglingArtId(art.id);
+    const nextActive = art.active === false;
+    try {
+      const res = await updateFbArticle(art.id, { active: nextActive });
+      setSnapshot(res.state);
+      setNotice(
+        nextActive
+          ? `Artikel "${res.article.name}" diaktifkan kembali.`
+          : `Artikel "${res.article.name}" dinonaktifkan (tidak terpakai).`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal mengubah status artikel.'
+      );
+    } finally {
+      setTogglingArtId(null);
+    }
   };
 
   const handleSaveArticle = async (e: React.FormEvent) => {
@@ -671,6 +721,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
           unit: artUnit.trim() || 'Pcs',
           minStock: Number(artMinStock.replace(',', '.')) || 0,
           unitCost: Number(artUnitCost.replace(',', '.')) || 0,
+          active: artActive,
         });
         setSnapshot(res.state);
         setNotice(`Artikel "${res.article.name}" diperbarui.`);
@@ -1063,7 +1114,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                 <div className="relative">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -1086,6 +1137,30 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                     </option>
                   ))}
                 </select>
+                <select
+                  value={stockSortBy}
+                  onChange={(e) =>
+                    setStockSortBy(
+                      e.target.value as 'name-asc' | 'name-desc' | 'stock-asc' | 'stock-desc'
+                    )
+                  }
+                  aria-label="Urutkan stok"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                >
+                  <option value="name-asc">Urut: Nama A–Z</option>
+                  <option value="name-desc">Urut: Nama Z–A</option>
+                  <option value="stock-asc">Urut: Stok Terkecil</option>
+                  <option value="stock-desc">Urut: Stok Terbesar</option>
+                </select>
+                <label className="min-h-[42px] px-3 rounded-xl bg-[#0B1B36] border border-[#254578] flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hideZeroStock}
+                    onChange={(e) => setHideZeroStock(e.target.checked)}
+                    className="w-4 h-4 accent-[#D4A853]"
+                  />
+                  <span>Sembunyikan stok 0</span>
+                </label>
                 <label className="min-h-[42px] px-3 rounded-xl bg-[#0B1B36] border border-[#254578] flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1109,14 +1184,22 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                   <div className="space-y-2 sm:hidden">
                     {filteredStock.map((art) => {
                       const isLow = art.minStock > 0 && art.currentStock <= art.minStock;
+                      const isInactive = art.active === false;
                       return (
                         <div
                           key={art.id}
-                          className="rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-3 flex items-center justify-between gap-3"
+                          className={`rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-3 flex items-center justify-between gap-3 ${
+                            isInactive ? 'opacity-65' : ''
+                          }`}
                         >
                           <div className="min-w-0 flex-1">
                             <p className="text-sm font-bold text-white break-words">
                               {art.name}
+                              {isInactive && (
+                                <span className="ml-2 text-[10px] font-medium text-slate-400">
+                                  · Nonaktif
+                                </span>
+                              )}
                             </p>
                             <p className="text-[11px] text-slate-400 truncate">
                               {art.sku} · {art.category}
@@ -1133,13 +1216,17 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                           <div className="text-right shrink-0">
                             <p
                               className={`text-base font-extrabold tabular-nums ${
-                                isLow ? 'text-rose-300' : 'text-[#E7C675]'
+                                isInactive
+                                  ? 'text-slate-400'
+                                  : isLow
+                                  ? 'text-rose-300'
+                                  : 'text-[#E7C675]'
                               }`}
                             >
                               {formatNumber(art.currentStock)}
                             </p>
                             <p className="text-[10px] text-slate-300">{art.unit}</p>
-                            {isLow && (
+                            {!isInactive && isLow && (
                               <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[9px] font-bold">
                                 Menipis
                               </span>
@@ -1167,8 +1254,12 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                       <tbody className="divide-y divide-[#1E3A63]">
                         {filteredStock.map((art) => {
                           const isLow = art.minStock > 0 && art.currentStock <= art.minStock;
+                          const isInactive = art.active === false;
                           return (
-                            <tr key={art.id} className="hover:bg-[#132B52]/60">
+                            <tr
+                              key={art.id}
+                              className={`hover:bg-[#132B52]/60 ${isInactive ? 'opacity-65' : ''}`}
+                            >
                               <td className="px-3 py-2.5 font-mono text-slate-300 whitespace-nowrap">
                                 {art.sku}
                               </td>
@@ -1188,15 +1279,19 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                                 {art.unitCost > 0 ? formatRupiah(art.unitCost) : '—'}
                               </td>
                               <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                    isLow
-                                      ? 'bg-rose-500/20 text-rose-200 border-rose-400/40'
-                                      : 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35'
-                                  }`}
-                                >
-                                  {isLow ? 'Menipis' : 'Aman'}
-                                </span>
+                                {isInactive ? (
+                                  <span className="text-[11px] font-medium text-slate-400">
+                                    Nonaktif
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`text-[11px] font-semibold ${
+                                      isLow ? 'text-rose-300' : 'text-emerald-300'
+                                    }`}
+                                  >
+                                    {isLow ? 'Menipis' : 'Aman'}
+                                  </span>
+                                )}
                               </td>
                             </tr>
                           );
@@ -1892,6 +1987,20 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                   </div>
                 </div>
 
+                {editingArticleId && (
+                  <label className="inline-flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={artActive}
+                      onChange={(e) => setArtActive(e.target.checked)}
+                      className="w-4 h-4 accent-[#D4A853]"
+                    />
+                    <span>
+                      Status artikel: <strong className={artActive ? 'text-emerald-300' : 'text-slate-400'}>{artActive ? 'Aktif (digunakan)' : 'Nonaktif (tidak terpakai)'}</strong>
+                    </span>
+                  </label>
+                )}
+
                 <button
                   type="submit"
                   disabled={savingArt}
@@ -1916,52 +2025,95 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                   <h3 className="text-sm font-bold text-white">
                     Daftar Artikel Terdaftar ({articles.length})
                   </h3>
-                  <div className="relative w-full sm:w-64">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={artSearch}
-                      onChange={(e) => setArtSearch(e.target.value)}
-                      placeholder="Cari artikel..."
-                      className="w-full min-h-[38px] pl-8 pr-3 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-                    />
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    <select
+                      value={artStatusFilter}
+                      onChange={(e) =>
+                        setArtStatusFilter(e.target.value as 'all' | 'active' | 'inactive')
+                      }
+                      aria-label="Filter status artikel"
+                      className="min-h-[38px] px-2.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                    >
+                      <option value="all">Semua Status</option>
+                      <option value="active">Aktif</option>
+                      <option value="inactive">Nonaktif</option>
+                    </select>
+                    <div className="relative flex-1 sm:flex-none sm:w-56">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={artSearch}
+                        onChange={(e) => setArtSearch(e.target.value)}
+                        placeholder="Cari artikel..."
+                        className="w-full min-h-[38px] pl-8 pr-3 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                      />
+                    </div>
                   </div>
                 </div>
 
                 {filteredSettingsArticles.length === 0 ? (
                   <p className="text-xs text-slate-400">
-                    Belum ada artikel terdaftar.
+                    {articles.length === 0
+                      ? 'Belum ada artikel terdaftar.'
+                      : 'Tidak ada artikel yang cocok dengan filter status/pencarian.'}
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {filteredSettingsArticles.map((art) => (
-                      <div
-                        key={art.id}
-                        className="rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-3 flex flex-wrap items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-white break-words">
-                            {art.name}
-                          </p>
-                          <p className="text-[11px] text-slate-400 tabular-nums">
-                            {art.sku} · {art.category} · Stok:{' '}
-                            <span className="text-[#E7C675] font-semibold">
-                              {formatNumber(art.currentStock)} {art.unit}
-                            </span>
-                            {art.minStock > 0
-                              ? ` · Min ${formatNumber(art.minStock)}`
-                              : ''}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleStartEditArticle(art)}
-                            className="min-h-[34px] px-2.5 rounded-lg bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-[11px] font-semibold text-[#E7C675] inline-flex items-center gap-1"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            <span>Edit</span>
-                          </button>
+                    {filteredSettingsArticles.map((art) => {
+                      const isActive = art.active !== false;
+                      return (
+                        <div
+                          key={art.id}
+                          className={`rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-3 flex flex-wrap items-center justify-between gap-2 ${
+                            isActive ? '' : 'opacity-70'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-white break-words">
+                              {art.name}
+                              <span
+                                className={`ml-2 text-[11px] font-medium ${
+                                  isActive ? 'text-emerald-300' : 'text-slate-400'
+                                }`}
+                              >
+                                · {isActive ? 'Aktif' : 'Nonaktif'}
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-slate-400 tabular-nums">
+                              {art.sku} · {art.category} · Stok:{' '}
+                              <span className="text-[#E7C675] font-semibold">
+                                {formatNumber(art.currentStock)} {art.unit}
+                              </span>
+                              {art.minStock > 0
+                                ? ` · Min ${formatNumber(art.minStock)}`
+                                : ''}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={togglingArtId === art.id}
+                              onClick={() => void handleToggleArticleActive(art)}
+                              className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold transition disabled:opacity-50 ${
+                                isActive
+                                  ? 'bg-[#132B52] hover:bg-amber-500/15 border-[#254578] hover:border-amber-400/40 text-slate-300 hover:text-amber-200'
+                                  : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-200'
+                              }`}
+                            >
+                              {togglingArtId === art.id
+                                ? '...'
+                                : isActive
+                                ? 'Nonaktifkan'
+                                : 'Aktifkan'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditArticle(art)}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-[11px] font-semibold text-[#E7C675] inline-flex items-center gap-1"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
                           {confirmDelArtId === art.id ? (
                             <>
                               <button
@@ -1990,7 +2142,8 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -20,6 +20,12 @@ import {
 } from './webPush.ts';
 import type { SignageEvent, SignageScreen } from '../src/types';
 import type { SalesCallRecord } from './salesStore.ts';
+import {
+  MAX_BIOMETRIC_CREDENTIALS_PER_USER,
+  toPublicBiometricCredential,
+  type BiometricCredentialRecord,
+  type PublicBiometricCredential,
+} from './biometricUtils.ts';
 
 export type MenuPermissionKey =
   | 'signage'
@@ -43,6 +49,10 @@ export type MenuPermissionKey =
   | 'hk-settings'
   | 'sales-call'
   | 'sales-admin'
+  | 'finance-fb-in'
+  | 'finance-fb-out'
+  | 'finance-fb-adjust'
+  | 'finance-fb-settings'
   | 'it-speedtest'
   | 'it-wifi'
   | 'remote'
@@ -70,6 +80,10 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'hk-settings',
   'sales-call',
   'sales-admin',
+  'finance-fb-in',
+  'finance-fb-out',
+  'finance-fb-adjust',
+  'finance-fb-settings',
   'it-speedtest',
   'it-wifi',
   'remote',
@@ -101,6 +115,7 @@ export interface UserAccessRecord {
   isActive: boolean;
   isOwner: boolean;
   permissions: MenuPermissionKey[];
+  biometricCredentials?: BiometricCredentialRecord[];
   createdAt: string;
   updatedAt: string;
   lastLoginAt?: string;
@@ -108,9 +123,10 @@ export interface UserAccessRecord {
 
 export type PublicUserAccessRecord = Omit<
   UserAccessRecord,
-  'passwordHash' | 'passwordSalt'
+  'passwordHash' | 'passwordSalt' | 'biometricCredentials'
 > & {
   hasPassword: boolean;
+  biometricCount?: number;
 };
 
 export interface AccessRequestRecord {
@@ -266,11 +282,14 @@ export function getCanonicalUserIdentityKey(user: {
 export function toPublicUserRecord(
   user: UserAccessRecord
 ): PublicUserAccessRecord {
-  const { passwordHash, passwordSalt, ...pub } = user;
+  const { passwordHash, passwordSalt, biometricCredentials, ...pub } = user;
   return {
     ...pub,
     authType: 'staff',
     hasPassword: Boolean(passwordHash && passwordSalt),
+    biometricCount: Array.isArray(biometricCredentials)
+      ? biometricCredentials.length
+      : 0,
   };
 }
 
@@ -2084,5 +2103,171 @@ export const usersStore = {
       },
       sheetsSync: this.getSheetsSyncPublicConfig(),
     };
+  },
+
+  listUserBiometrics(identity: {
+    authType?: UserAuthType | string;
+    email?: string;
+    username?: string;
+  }): PublicBiometricCredential[] {
+    const db = loadDatabase();
+    const user = db.users.find((u) => {
+      if (identity.username) {
+        return (
+          normalizeUsername(u.username || '') ===
+          normalizeUsername(identity.username)
+        );
+      }
+      if (identity.email) {
+        return (
+          normalizeEmail(u.email) === normalizeEmail(identity.email) ||
+          normalizeEmail(u.contactEmail || '') === normalizeEmail(identity.email)
+        );
+      }
+      return false;
+    });
+    if (!user || !Array.isArray(user.biometricCredentials)) return [];
+    return user.biometricCredentials.map(toPublicBiometricCredential);
+  },
+
+  addUserBiometric(
+    identity: { authType?: UserAuthType | string; email?: string; username?: string },
+    credential: BiometricCredentialRecord
+  ): PublicBiometricCredential[] {
+    const db = loadDatabase();
+    const idx = db.users.findIndex((u) => {
+      if (identity.username) {
+        return (
+          normalizeUsername(u.username || '') ===
+          normalizeUsername(identity.username)
+        );
+      }
+      if (identity.email) {
+        return (
+          normalizeEmail(u.email) === normalizeEmail(identity.email) ||
+          normalizeEmail(u.contactEmail || '') === normalizeEmail(identity.email)
+        );
+      }
+      return false;
+    });
+    if (idx === -1) {
+      throw new Error('Akun pengguna tidak ditemukan.');
+    }
+    const existing = Array.isArray(db.users[idx].biometricCredentials)
+      ? db.users[idx].biometricCredentials!.filter((c) => c.id !== credential.id)
+      : [];
+    // Also ensure credential ID is not bound to another account
+    for (let i = 0; i < db.users.length; i += 1) {
+      if (i === idx || !Array.isArray(db.users[i].biometricCredentials)) continue;
+      const filtered = db.users[i].biometricCredentials!.filter(
+        (c) => c.id !== credential.id
+      );
+      if (filtered.length !== db.users[i].biometricCredentials!.length) {
+        db.users[i] = { ...db.users[i], biometricCredentials: filtered };
+      }
+    }
+    const nextList = [credential, ...existing].slice(
+      0,
+      MAX_BIOMETRIC_CREDENTIALS_PER_USER
+    );
+    db.users[idx] = {
+      ...db.users[idx],
+      biometricCredentials: nextList,
+      updatedAt: new Date().toISOString(),
+    };
+    saveDatabase(db);
+    return nextList.map(toPublicBiometricCredential);
+  },
+
+  removeUserBiometric(
+    identity: { authType?: UserAuthType | string; email?: string; username?: string },
+    credentialId: string
+  ): PublicBiometricCredential[] {
+    const cleanId = (credentialId || '').trim();
+    if (!cleanId) {
+      throw new Error('ID kredensial biometrik wajib diisi.');
+    }
+    const db = loadDatabase();
+    const idx = db.users.findIndex((u) => {
+      if (identity.username) {
+        return (
+          normalizeUsername(u.username || '') ===
+          normalizeUsername(identity.username)
+        );
+      }
+      if (identity.email) {
+        return (
+          normalizeEmail(u.email) === normalizeEmail(identity.email) ||
+          normalizeEmail(u.contactEmail || '') === normalizeEmail(identity.email)
+        );
+      }
+      return false;
+    });
+    if (idx === -1) {
+      throw new Error('Akun pengguna tidak ditemukan.');
+    }
+    const current = Array.isArray(db.users[idx].biometricCredentials)
+      ? db.users[idx].biometricCredentials!
+      : [];
+    const nextList = current.filter((c) => c.id !== cleanId);
+    if (nextList.length !== current.length) {
+      db.users[idx] = {
+        ...db.users[idx],
+        biometricCredentials: nextList,
+        updatedAt: new Date().toISOString(),
+      };
+      saveDatabase(db);
+    }
+    return nextList.map(toPublicBiometricCredential);
+  },
+
+  findUserByBiometricCredentialId(credentialId: string): {
+    user: UserAccessRecord;
+    credential: BiometricCredentialRecord;
+  } | null {
+    const cleanId = (credentialId || '').trim();
+    if (!cleanId) return null;
+    const db = loadDatabase();
+    for (const user of db.users) {
+      if (!Array.isArray(user.biometricCredentials)) continue;
+      const found = user.biometricCredentials.find((c) => c.id === cleanId);
+      if (found) {
+        return { user, credential: found };
+      }
+    }
+    return null;
+  },
+
+  recordBiometricLoginSuccess(
+    userId: string,
+    credentialId: string,
+    nextSignCount?: number
+  ): PublicUserAccessRecord | null {
+    const db = loadDatabase();
+    const idx = db.users.findIndex((u) => u.id === userId);
+    if (idx === -1) return null;
+    const now = new Date().toISOString();
+    const user = db.users[idx];
+    const nextCreds = Array.isArray(user.biometricCredentials)
+      ? user.biometricCredentials.map((c) =>
+          c.id === credentialId
+            ? {
+                ...c,
+                lastUsedAt: now,
+                ...(typeof nextSignCount === 'number'
+                  ? { signCount: Math.max(c.signCount, nextSignCount) }
+                  : {}),
+              }
+            : c
+        )
+      : [];
+    db.users[idx] = {
+      ...user,
+      biometricCredentials: nextCreds,
+      lastLoginAt: now,
+      updatedAt: now,
+    };
+    saveDatabase(db);
+    return toPublicUserRecord(db.users[idx]);
   },
 };

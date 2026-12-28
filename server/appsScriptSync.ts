@@ -23,10 +23,11 @@ export interface SheetsSyncPublicConfig {
 
 export interface AppsScriptCallResult {
   ok: boolean;
-  app?: 'FO' | 'MEAL' | 'MOD' | 'DASHBOARD' | 'HK' | 'TV';
+  app?: 'FO' | 'MEAL' | 'MOD' | 'DASHBOARD' | 'HK' | 'TV' | 'FINANCE_FB';
   spreadsheetName?: string;
   syncedCounts?: Record<string, number>;
   payload?: Record<string, unknown>;
+  data?: Record<string, unknown>;
   driveFileId?: string;
   driveUrl?: string;
   error?: string;
@@ -193,10 +194,13 @@ export async function callGoogleAppsScript(options: {
     | 'ping'
     | 'sync_all'
     | 'fetch_all'
+    | 'pull_all'
     | 'sync_sales_call'
     | 'delete_sales_call'
     | 'delete_submission'
-    | 'delete_room_inspection';
+    | 'delete_room_inspection'
+    | 'delete_article'
+    | 'delete_movement';
   payload?: Record<string, unknown>;
   timeoutMs?: number;
 }): Promise<AppsScriptCallResult> {

@@ -99,32 +99,16 @@ class AgentForegroundService : Service() {
 
         try {
             val payload = collectTelemetry(deviceId)
-            val lockWifi = prefs.getBoolean(KEY_LOCK_WIFI, false)
-            val lockedSsid = prefs.getString(KEY_LOCKED_WIFI_SSID, "") ?: ""
-            val currentSsid = payload.optString("ssid", "")
-            enforceWifiLockIfDeviceOwner(lockWifi)
-
             val responseText = postJson("$serverUrl/api/agent/heartbeat", payload)
             val json = JSONObject(responseText)
             val commands = json.optJSONArray("commands") ?: JSONArray()
 
             val nowStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-            val drifted = lockWifi && lockedSsid.isNotEmpty() &&
-                currentSsid.isNotEmpty() && currentSsid != "<unknown ssid>" &&
-                !currentSsid.equals(lockedSsid, ignoreCase = true)
-            val statusMsg = if (drifted) {
-                "PERINGATAN: Wi-Fi berubah ke $currentSsid (terkunci di $lockedSsid) · $nowStr"
-            } else {
-                "ONLINE · Terhubung ke $serverUrl ($nowStr)"
-            }
             prefs.edit()
                 .putString(KEY_LAST_SYNC, nowStr)
-                .putString(KEY_LAST_STATUS, statusMsg)
+                .putString(KEY_LAST_STATUS, "ONLINE · Terhubung ke $serverUrl ($nowStr)")
                 .apply()
-            updateNotification(
-                if (drifted) "Wi-Fi Drift ($currentSsid != $lockedSsid)"
-                else "Online ($deviceId) · Sync $nowStr"
-            )
+            updateNotification("Online ($deviceId) · Sync $nowStr")
             notifyUi()
 
             for (i in 0 until commands.length()) {
@@ -250,53 +234,22 @@ class AgentForegroundService : Service() {
 
         return when (cmd.optString("type")) {
             "lock_policy" -> {
-                val blockWifi = payload.optBoolean("blockWifiChange", false)
-                val blockInstall = payload.optBoolean("blockAppInstall", false)
                 val blockPlayStore = payload.optBoolean("blockPlayStore", payload.optBoolean("settingsLocked", false))
-                val blockSettings = payload.optBoolean("blockSystemSettings", payload.optBoolean("settingsLocked", false))
-                val requestedLockedSsid = payload.optString("lockedSsid", "").trim()
-                val currentSsid = getConnectedWifiSsid()
-                val effectiveLockedSsid = when {
-                    requestedLockedSsid.isNotEmpty() && requestedLockedSsid != "None" && requestedLockedSsid != "Pending Pairing" -> requestedLockedSsid
-                    currentSsid.isNotEmpty() && currentSsid != "<unknown ssid>" -> currentSsid
-                    else -> ""
-                }
 
-                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                prefs.edit().apply {
-                    putBoolean(KEY_LOCK_WIFI, blockWifi)
-                    if (blockWifi && effectiveLockedSsid.isNotEmpty()) {
-                        putString(KEY_LOCKED_WIFI_SSID, effectiveLockedSsid)
-                    } else if (!blockWifi) {
-                        remove(KEY_LOCKED_WIFI_SSID)
-                    }
-                    apply()
-                }
-
-                val disableSettingsForLock = blockSettings || blockWifi
                 if (isDeviceOwner) {
-                    if (blockWifi) {
-                        dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_WIFI)
-                        dpm.addUserRestriction(admin, UserManager.DISALLOW_NETWORK_RESET)
-                    } else {
-                        dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_WIFI)
-                        dpm.clearUserRestriction(admin, UserManager.DISALLOW_NETWORK_RESET)
-                    }
-
-                    if (blockInstall) dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
-                    else dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
-
+                    // Always keep TV system settings, Wi-Fi, and network reset safe & enabled to prevent boot hangs.
+                    runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_WIFI) }
+                    runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_NETWORK_RESET) }
+                    runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) }
+                    runCatching { dpm.setApplicationHidden(admin, "com.android.tv.settings", false) }
                     dpm.setApplicationHidden(admin, "com.android.vending", blockPlayStore)
-                    dpm.setApplicationHidden(admin, "com.android.tv.settings", disableSettingsForLock)
-                    "Lock policy applied via Device Owner (WifiLock=$blockWifi, Settings=$disableSettingsForLock, PlayStore=$blockPlayStore, SSID=${effectiveLockedSsid.ifEmpty { "-" }})"
+                    "Play Store ${if (blockPlayStore) "dikunci" else "dibuka"} via Device Owner (Pengaturan TV & Wi-Fi tetap aman)"
                 } else {
                     val playCmd = if (blockPlayStore) "pm disable-user --user 0 com.android.vending" else "pm enable com.android.vending"
-                    val settingsCmd = if (disableSettingsForLock) "pm disable-user --user 0 com.android.tv.settings" else "pm enable com.android.tv.settings"
-                    val wifiPersistCmd = if (blockWifi) "settings put global wifi_on 1" else "true"
                     runCatching {
-                        LocalAdbClient.runShell(this, "$playCmd; $settingsCmd; $wifiPersistCmd")
+                        LocalAdbClient.runShell(this, "pm enable com.android.tv.settings; $playCmd")
                     }.fold(
-                        onSuccess = { "Lock policy applied via ADB Lokal (WifiLock=$blockWifi -> Settings=${if (disableSettingsForLock) "dikunci" else "dibuka"}, PlayStore=$blockPlayStore)" },
+                        onSuccess = { "Play Store ${if (blockPlayStore) "dikunci" else "dibuka"} via ADB Lokal (Pengaturan TV tetap aktif & aman)" },
                         onFailure = { err -> "Gagal via ADB Lokal: ${err.message} (aktifkan Device Owner atau klik 'Aktifkan ADB Lokal' di TV)" }
                     )
                 }
@@ -333,8 +286,8 @@ class AgentForegroundService : Service() {
                         }
                     }
                     dpm.setApplicationHidden(admin, "com.android.vending", true)
-                    dpm.setApplicationHidden(admin, "com.android.tv.settings", true)
-                    "Reset $cleared apps + locked Settings & Play Store via Device Owner"
+                    runCatching { dpm.setApplicationHidden(admin, "com.android.tv.settings", false) }
+                    "Reset $cleared apps + locked Play Store via Device Owner"
                 } else {
                     val shellSteps = mutableListOf<String>()
                     for (i in 0 until pkgs.length()) {
@@ -344,12 +297,12 @@ class AgentForegroundService : Service() {
                             cleared++
                         }
                     }
+                    shellSteps.add("pm enable com.android.tv.settings")
                     shellSteps.add("pm disable-user --user 0 com.android.vending")
-                    shellSteps.add("pm disable-user --user 0 com.android.tv.settings")
                     runCatching {
                         LocalAdbClient.runShell(this, shellSteps.joinToString("; "), 15000)
                     }.fold(
-                        onSuccess = { "Reset $cleared apps + locked Settings & Play Store via ADB Lokal" },
+                        onSuccess = { "Reset $cleared apps + locked Play Store via ADB Lokal" },
                         onFailure = { err -> "Gagal checkout reset via ADB Lokal: ${err.message}" }
                     )
                 }
@@ -381,14 +334,7 @@ class AgentForegroundService : Service() {
             "switch_wifi" -> {
                 val ssid = payload.optString("ssid", "Smart").trim()
                 val passphrase = payload.optString("passphrase", "brilliant")
-                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val wifiLocked = prefs.getBoolean(KEY_LOCK_WIFI, false)
-                val lockedSsid = prefs.getString(KEY_LOCKED_WIFI_SSID, "") ?: ""
-                if (wifiLocked && lockedSsid.isNotEmpty() && !ssid.equals(lockedSsid, ignoreCase = true)) {
-                    "Ditolak: perubahan Wi-Fi dikunci pada SSID $lockedSsid"
-                } else {
-                    applyWifiConfig(ssid, passphrase)
-                }
+                applyWifiConfig(ssid, passphrase)
             }
 
             "reboot" -> {
@@ -437,27 +383,6 @@ class AgentForegroundService : Service() {
             }
         } catch (e: Exception) {
             "Wi-Fi switch error: ${e.message}"
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun getConnectedWifiSsid(): String {
-        return runCatching {
-            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            val raw = wifi.connectionInfo?.ssid?.replace("\"", "") ?: ""
-            if (raw.isNotEmpty() && raw != "<unknown ssid>") raw else ""
-        }.getOrDefault("")
-    }
-
-    private fun enforceWifiLockIfDeviceOwner(lockWifi: Boolean) {
-        if (!lockWifi) return
-        runCatching {
-            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            val admin = ComponentName(this, DisplayGridDeviceAdmin::class.java)
-            if (dpm.isDeviceOwnerApp(packageName)) {
-                dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_WIFI)
-                dpm.addUserRestriction(admin, UserManager.DISALLOW_NETWORK_RESET)
-            }
         }
     }
 
@@ -525,8 +450,6 @@ class AgentForegroundService : Service() {
         const val KEY_DEVICE_NAME = "device_name"
         const val KEY_LAST_STATUS = "last_status"
         const val KEY_LAST_SYNC = "last_sync"
-        const val KEY_LOCK_WIFI = "lock_wifi_enabled"
-        const val KEY_LOCKED_WIFI_SSID = "locked_wifi_ssid"
         const val ACTION_STATUS_UPDATE = "com.displaygrid.agent.STATUS_UPDATE"
         const val DEFAULT_SERVER_URL = "https://aston-inn-mataram-dashboard.mataramit.workers.dev"
 

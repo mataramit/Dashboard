@@ -97,6 +97,7 @@ class MainActivity : Activity() {
     private var cameraOutputUri: Uri? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var backInvokedCallback: OnBackInvokedCallback? = null
+    private var pendingNotificationTarget: Pair<String, String>? = null
 
     private val scanReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -112,6 +113,7 @@ class MainActivity : Activity() {
         private const val REQ_PERMISSIONS = 1001
         private const val REQ_FILE_CHOOSER = 1002
         private const val REQ_WEB_MEDIA_PERMS = 1003
+        private const val REQ_NOTIFICATIONS = 1004
     }
 
     private fun getSavedServerUrl(): String {
@@ -146,10 +148,53 @@ class MainActivity : Activity() {
         registerWifiNetworkCallback()
         registerBackHandler()
 
+        NotificationHelper.ensureChannel(this)
+        captureNotificationIntent(intent)
+        if (NotificationHelper.isEnabled(this) && NotificationHelper.hasNotificationPermission(this)) {
+            NotificationPollReceiver.scheduleNext(this, 30_000L)
+        }
+
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
         } else {
             loadDashboardUrl(clearCacheFirst = false)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) {
+            setIntent(intent)
+        }
+        captureNotificationIntent(intent)
+        flushPendingNotificationTarget()
+    }
+
+    private fun captureNotificationIntent(intent: Intent?) {
+        val tab = intent?.getStringExtra(NotificationHelper.EXTRA_TARGET_TAB)?.trim().orEmpty()
+        val subTab = intent?.getStringExtra(NotificationHelper.EXTRA_TARGET_SUBTAB)?.trim().orEmpty()
+        if (tab.isNotEmpty()) {
+            pendingNotificationTarget = tab to subTab
+            intent?.removeExtra(NotificationHelper.EXTRA_TARGET_TAB)
+            intent?.removeExtra(NotificationHelper.EXTRA_TARGET_SUBTAB)
+        }
+    }
+
+    private fun flushPendingNotificationTarget() {
+        val target = pendingNotificationTarget ?: return
+        if (!hasRenderedContent || !::webView.isInitialized) return
+        pendingNotificationTarget = null
+        val detail = JSONObject().apply {
+            put("targetTab", target.first)
+            if (target.second.isNotEmpty()) {
+                put("targetSubTab", target.second)
+            }
+        }.toString()
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('aston-notification-open', { detail: $detail }));",
+                null
+            )
         }
     }
 
@@ -709,6 +754,11 @@ class MainActivity : Activity() {
         }
         if (hasRenderedContent) {
             dispatchJsEvent("aston-wifi-permissions")
+            dispatchJsEvent("aston-notification-permission")
+            flushPendingNotificationTarget()
+        }
+        if (NotificationHelper.isEnabled(this) && NotificationHelper.hasNotificationPermission(this)) {
+            NotificationPollReceiver.scheduleNext(this, NotificationPollReceiver.INTERVAL_MS)
         }
     }
 
@@ -723,6 +773,7 @@ class MainActivity : Activity() {
                 topProgressBar.visibility = View.GONE
                 loadingOverlay.visibility = View.GONE
                 rootMountCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+                flushPendingNotificationTarget()
             } else if (attemptsRemaining > 0 && !mainFrameFailed) {
                 mainHandler.postDelayed({
                     verifyDomMounted(attemptsRemaining - 1)
@@ -803,6 +854,12 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_PERMISSIONS) {
             dispatchJsEvent("aston-wifi-permissions")
+        } else if (requestCode == REQ_NOTIFICATIONS) {
+            if (NotificationHelper.isEnabled(this) && NotificationHelper.hasNotificationPermission(this)) {
+                NotificationHelper.ensureChannel(this)
+                NotificationPollReceiver.scheduleNext(this, 20_000L)
+            }
+            dispatchJsEvent("aston-notification-permission")
         } else if (requestCode == REQ_WEB_MEDIA_PERMS) {
             val pending = pendingWebPermissionRequest
             pendingWebPermissionRequest = null
@@ -946,7 +1003,205 @@ class MainActivity : Activity() {
         fun isAvailable(): Boolean = true
 
         @JavascriptInterface
-        fun getBridgeVersion(): String = "1.2.0"
+        fun getBridgeVersion(): String = "1.4.0"
+
+        @JavascriptInterface
+        fun isBiometricSupported(): Boolean =
+            BiometricHelper.isSupported(this@MainActivity)
+
+        @JavascriptInterface
+        fun getBiometricStatusJson(): String =
+            BiometricHelper.getStatusJson(this@MainActivity)
+
+        @JavascriptInterface
+        fun saveBiometricHint(
+            credentialId: String,
+            username: String,
+            displayName: String,
+            alias: String
+        ) {
+            BiometricHelper.saveHint(
+                this@MainActivity,
+                credentialId,
+                username,
+                displayName,
+                alias
+            )
+        }
+
+        @JavascriptInterface
+        fun clearBiometricEnrollment(deleteKey: Boolean) {
+            BiometricHelper.clearEnrollment(this@MainActivity, deleteKey)
+        }
+
+        @JavascriptInterface
+        fun startBiometricEnroll(
+            challengeBase64Url: String,
+            alias: String,
+            title: String,
+            subtitle: String
+        ) {
+            runOnUiThread {
+                BiometricHelper.authenticateAndSign(
+                    activity = this@MainActivity,
+                    enroll = true,
+                    rawAlias = alias,
+                    challengeBase64Url = challengeBase64Url,
+                    title = title,
+                    subtitle = subtitle
+                ) { result ->
+                    runOnUiThread {
+                        if (::webView.isInitialized) {
+                            val detail = result.toString()
+                            webView.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('aston-biometric-result', { detail: $detail }));",
+                                null
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun startBiometricSign(
+            challengeBase64Url: String,
+            alias: String,
+            title: String,
+            subtitle: String
+        ) {
+            runOnUiThread {
+                BiometricHelper.authenticateAndSign(
+                    activity = this@MainActivity,
+                    enroll = false,
+                    rawAlias = alias,
+                    challengeBase64Url = challengeBase64Url,
+                    title = title,
+                    subtitle = subtitle
+                ) { result ->
+                    runOnUiThread {
+                        if (::webView.isInitialized) {
+                            val detail = result.toString()
+                            webView.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('aston-biometric-result', { detail: $detail }));",
+                                null
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun isNotificationSupported(): Boolean = true
+
+        @JavascriptInterface
+        fun hasNotificationPermission(): Boolean =
+            NotificationHelper.hasNotificationPermission(this@MainActivity)
+
+        @JavascriptInterface
+        fun isNotificationsEnabled(): Boolean =
+            NotificationHelper.isEnabled(this@MainActivity)
+
+        @JavascriptInterface
+        fun isBatteryOptimizationIgnored(): Boolean =
+            NotificationHelper.isBatteryOptimizationIgnored(this@MainActivity)
+
+        @JavascriptInterface
+        fun requestNotificationPermission() {
+            runOnUiThread {
+                NotificationHelper.ensureChannel(this@MainActivity)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !NotificationHelper.hasRuntimePostPermission(this@MainActivity)
+                ) {
+                    ActivityCompat.requestPermissions(
+                        this@MainActivity,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_NOTIFICATIONS
+                    )
+                } else if (!NotificationHelper.hasNotificationPermission(this@MainActivity)) {
+                    openAppNotificationSettings()
+                } else {
+                    NotificationHelper.setEnabled(this@MainActivity, true)
+                    NotificationPollReceiver.scheduleNext(this@MainActivity, 20_000L)
+                    dispatchJsEvent("aston-notification-permission")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openNotificationSettings() {
+            runOnUiThread {
+                openAppNotificationSettings()
+            }
+        }
+
+        @JavascriptInterface
+        fun requestBatteryOptimizationExemption() {
+            runOnUiThread {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    try {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setNotificationsEnabled(enabled: Boolean) {
+            NotificationHelper.setEnabled(this@MainActivity, enabled)
+            if (enabled && NotificationHelper.hasNotificationPermission(this@MainActivity)) {
+                NotificationHelper.ensureChannel(this@MainActivity)
+                NotificationPollReceiver.scheduleNext(this@MainActivity, 20_000L)
+            } else {
+                NotificationPollReceiver.cancel(this@MainActivity)
+            }
+            dispatchJsEvent("aston-notification-permission")
+        }
+
+        @JavascriptInterface
+        fun setNotificationAuthToken(token: String) {
+            NotificationHelper.setAuthToken(this@MainActivity, token)
+            if (token.isNotBlank() &&
+                NotificationHelper.isEnabled(this@MainActivity) &&
+                NotificationHelper.hasNotificationPermission(this@MainActivity)
+            ) {
+                NotificationPollReceiver.scheduleNext(this@MainActivity, 20_000L)
+            }
+        }
+
+        @JavascriptInterface
+        fun syncSeenNotificationIds(idsJson: String) {
+            NotificationHelper.markSeenIdsFromJson(this@MainActivity, idsJson)
+        }
+
+        @JavascriptInterface
+        fun showNativeNotification(
+            id: String,
+            title: String,
+            message: String,
+            targetTab: String,
+            targetSubTab: String,
+            severity: String
+        ): Boolean {
+            return NotificationHelper.showNotification(
+                context = this@MainActivity,
+                id = id,
+                title = title,
+                message = message,
+                targetTab = targetTab,
+                targetSubTab = targetSubTab,
+                severity = severity
+            )
+        }
 
         @JavascriptInterface
         fun saveBase64File(base64Data: String, fileName: String, mimeType: String): Boolean {
@@ -1082,6 +1337,8 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun clearCacheAndData() {
+            NotificationHelper.clearSessionState(this@MainActivity)
+            NotificationPollReceiver.cancel(this@MainActivity)
             runOnUiThread {
                 try {
                     webView.clearCache(true)
@@ -1092,6 +1349,22 @@ class MainActivity : Activity() {
                     CookieManager.getInstance().flush()
                 } catch (_: Exception) {
                 }
+            }
+        }
+
+        private fun openAppNotificationSettings() {
+            try {
+                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    }
+                } else {
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                }
+                startActivity(intent)
+            } catch (_: Exception) {
             }
         }
 

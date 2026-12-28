@@ -29,12 +29,29 @@ import {
   type HkDatabaseState,
 } from '../server/hkStore';
 import {
+  FinanceStore,
+  type FbActorInfo,
+  type FinanceDatabaseState,
+} from '../server/financeStore';
+import {
   SalesStore,
   decodeBase64ToBytes,
   encodeBytesToBase64,
   reverseGeocodeCoordinates,
   type SalesDatabaseState,
 } from '../server/salesStore';
+import {
+  BiometricChallengeStore,
+  MAX_BIOMETRIC_CREDENTIALS_PER_USER,
+  deriveWebAuthnRpInfo,
+  toPublicBiometricCredential,
+  verifyAndroidNativeAssertion,
+  verifyAndroidNativeRegistration,
+  verifyWebAuthnAssertion,
+  verifyWebAuthnRegistration,
+  type BiometricCredentialRecord,
+  type PublicBiometricCredential,
+} from '../server/biometricUtils';
 import { verifyModCaptureWithGemini } from '../server/modVisionVerifier';
 import {
   buildPersonalizedSuggestions,
@@ -148,6 +165,10 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'hk-settings',
   'sales-call',
   'sales-admin',
+  'finance-fb-in',
+  'finance-fb-out',
+  'finance-fb-adjust',
+  'finance-fb-settings',
   'it-speedtest',
   'it-wifi',
   'remote',
@@ -175,6 +196,7 @@ interface UserAccessRecord {
   isActive: boolean;
   isOwner: boolean;
   permissions: MenuPermissionKey[];
+  biometricCredentials?: BiometricCredentialRecord[];
   createdAt: string;
   updatedAt: string;
   lastLoginAt?: string;
@@ -182,9 +204,10 @@ interface UserAccessRecord {
 
 type PublicUserAccessRecord = Omit<
   UserAccessRecord,
-  'passwordHash' | 'passwordSalt'
+  'passwordHash' | 'passwordSalt' | 'biometricCredentials'
 > & {
   hasPassword: boolean;
+  biometricCount?: number;
 };
 
 interface AccessRequestRecord {
@@ -346,11 +369,14 @@ function getCanonicalUserIdentityKey(user: {
 }
 
 function toPublicUserRecord(user: UserAccessRecord): PublicUserAccessRecord {
-  const { passwordHash, passwordSalt, ...pub } = user;
+  const { passwordHash, passwordSalt, biometricCredentials, ...pub } = user;
   return {
     ...pub,
     authType: 'staff',
     hasPassword: Boolean(passwordHash && passwordSalt),
+    biometricCount: Array.isArray(biometricCredentials)
+      ? biometricCredentials.length
+      : 0,
   };
 }
 
@@ -538,12 +564,14 @@ export class AstonHubDO implements DurableObject {
 
   private fallbackSessionSecret = '';
   private usersDb: UsersDatabase = createUsersSeed();
+  private readonly biometricChallengeStore = new BiometricChallengeStore();
   private signageDb: SignageDatabase = createSignageSeed();
   private fleetStore!: FleetStore;
   private foStore!: FoStore;
   private mealStore!: MealStore;
   private modStore!: ModStore;
   private hkStore!: HkStore;
+  private financeStore!: FinanceStore;
   private salesStore!: SalesStore;
   private persistedHosts = new Map<string, PersistedHostRecord>();
   private adminRemoteConfig: AdminRemoteConfig | null = null;
@@ -754,6 +782,16 @@ export class AstonHubDO implements DurableObject {
         initialState: storedHk ?? undefined,
         onChange: (state) => {
           void this.ctx.storage.put('hkState', state);
+        },
+      });
+
+      const storedFinance =
+        await this.ctx.storage.get<FinanceDatabaseState>('financeState');
+      this.financeStore = new FinanceStore({
+        skipDisk: true,
+        initialState: storedFinance ?? undefined,
+        onChange: (state) => {
+          void this.ctx.storage.put('financeState', state);
         },
       });
 
@@ -1098,6 +1136,138 @@ export class AstonHubDO implements DurableObject {
       );
     }
     return null;
+  }
+
+  private listUserBiometrics(identity: {
+    authType?: UserAuthType | string;
+    email?: string;
+    username?: string;
+  }): PublicBiometricCredential[] {
+    const user = this.findUserByIdentity(identity);
+    if (!user || !Array.isArray(user.biometricCredentials)) return [];
+    return user.biometricCredentials.map(toPublicBiometricCredential);
+  }
+
+  private addUserBiometric(
+    identity: { authType?: UserAuthType | string; email?: string; username?: string },
+    credential: BiometricCredentialRecord
+  ): PublicBiometricCredential[] {
+    const user = this.findUserByIdentity(identity);
+    if (!user) {
+      throw new Error('Akun pengguna tidak ditemukan.');
+    }
+    const idx = this.usersDb.users.findIndex((u) => u.id === user.id);
+    if (idx === -1) {
+      throw new Error('Akun pengguna tidak ditemukan.');
+    }
+    const existing = Array.isArray(this.usersDb.users[idx].biometricCredentials)
+      ? this.usersDb.users[idx].biometricCredentials!.filter(
+          (c) => c.id !== credential.id
+        )
+      : [];
+    for (let i = 0; i < this.usersDb.users.length; i += 1) {
+      if (i === idx || !Array.isArray(this.usersDb.users[i].biometricCredentials)) {
+        continue;
+      }
+      const filtered = this.usersDb.users[i].biometricCredentials!.filter(
+        (c) => c.id !== credential.id
+      );
+      if (filtered.length !== this.usersDb.users[i].biometricCredentials!.length) {
+        this.usersDb.users[i] = {
+          ...this.usersDb.users[i],
+          biometricCredentials: filtered,
+        };
+      }
+    }
+    const nextList = [credential, ...existing].slice(
+      0,
+      MAX_BIOMETRIC_CREDENTIALS_PER_USER
+    );
+    this.usersDb.users[idx] = {
+      ...this.usersDb.users[idx],
+      biometricCredentials: nextList,
+      updatedAt: new Date().toISOString(),
+    };
+    this.saveUsersDb();
+    return nextList.map(toPublicBiometricCredential);
+  }
+
+  private removeUserBiometric(
+    identity: { authType?: UserAuthType | string; email?: string; username?: string },
+    credentialId: string
+  ): PublicBiometricCredential[] {
+    const cleanId = (credentialId || '').trim();
+    if (!cleanId) {
+      throw new Error('ID kredensial biometrik wajib diisi.');
+    }
+    const user = this.findUserByIdentity(identity);
+    if (!user) {
+      throw new Error('Akun pengguna tidak ditemukan.');
+    }
+    const idx = this.usersDb.users.findIndex((u) => u.id === user.id);
+    if (idx === -1) {
+      throw new Error('Akun pengguna tidak ditemukan.');
+    }
+    const current = Array.isArray(this.usersDb.users[idx].biometricCredentials)
+      ? this.usersDb.users[idx].biometricCredentials!
+      : [];
+    const nextList = current.filter((c) => c.id !== cleanId);
+    if (nextList.length !== current.length) {
+      this.usersDb.users[idx] = {
+        ...this.usersDb.users[idx],
+        biometricCredentials: nextList,
+        updatedAt: new Date().toISOString(),
+      };
+      this.saveUsersDb();
+    }
+    return nextList.map(toPublicBiometricCredential);
+  }
+
+  private findUserByBiometricCredentialId(credentialId: string): {
+    user: UserAccessRecord;
+    credential: BiometricCredentialRecord;
+  } | null {
+    const cleanId = (credentialId || '').trim();
+    if (!cleanId) return null;
+    for (const user of this.usersDb.users) {
+      if (!Array.isArray(user.biometricCredentials)) continue;
+      const found = user.biometricCredentials.find((c) => c.id === cleanId);
+      if (found) {
+        return { user, credential: found };
+      }
+    }
+    return null;
+  }
+
+  private recordBiometricLoginSuccess(
+    userId: string,
+    credentialId: string,
+    nextSignCount?: number
+  ): void {
+    const idx = this.usersDb.users.findIndex((u) => u.id === userId);
+    if (idx === -1) return;
+    const now = new Date().toISOString();
+    const user = this.usersDb.users[idx];
+    const nextCreds = Array.isArray(user.biometricCredentials)
+      ? user.biometricCredentials.map((c) =>
+          c.id === credentialId
+            ? {
+                ...c,
+                lastUsedAt: now,
+                ...(typeof nextSignCount === 'number'
+                  ? { signCount: Math.max(c.signCount, nextSignCount) }
+                  : {}),
+              }
+            : c
+        )
+      : [];
+    this.usersDb.users[idx] = {
+      ...user,
+      biometricCredentials: nextCreds,
+      lastLoginAt: now,
+      updatedAt: now,
+    };
+    this.saveUsersDb();
   }
 
   private findDepartmentAdmins(department: string): PublicUserAccessRecord[] {
@@ -3727,6 +3897,347 @@ export class AstonHubDO implements DurableObject {
       return jsonResponse({ ok: true }, 200, {
         'Set-Cookie': buildSessionClearCookieHeader(isHttpsRequest(request)),
       });
+    }
+
+    // Biometric / Passkey Login (WebAuthn + Android Keystore ECDSA)
+    if (pathname === '/api/auth/biometric/status' && method === 'GET') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const credentials = this.listUserBiometrics({
+        authType: authUser.authType,
+        email: authUser.email,
+        username: authUser.username,
+      });
+      return jsonResponse({ ok: true, credentials }, 200, {
+        'Cache-Control': 'no-store',
+      });
+    }
+
+    if (
+      pathname === '/api/auth/biometric/register/options' &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const dbUser = this.findUserByIdentity({
+        authType: authUser.authType,
+        email: authUser.email,
+        username: authUser.username,
+      });
+      if (!dbUser || !dbUser.isActive) {
+        return jsonResponse({ error: 'Akun tidak aktif.' }, 403);
+      }
+      const rp = deriveWebAuthnRpInfo(
+        request.headers.get('origin'),
+        request.headers.get('x-forwarded-host') || request.headers.get('host')
+      );
+      if (!rp.isAllowed) {
+        return jsonResponse(
+          { error: 'Login biometrik memerlukan koneksi HTTPS atau localhost.' },
+          400
+        );
+      }
+      const existing = this.listUserBiometrics({
+        authType: dbUser.authType,
+        email: dbUser.email,
+        username: dbUser.username,
+      });
+      const challenge = this.biometricChallengeStore.issue({
+        purpose: 'register',
+        rpId: rp.rpId,
+        origin: rp.origin,
+        userId: dbUser.id,
+      });
+      return jsonResponse(
+        {
+          ok: true,
+          challengeId: challenge.id,
+          challenge: challenge.challenge,
+          rpId: rp.rpId,
+          rpName: 'Aston Inn Mataram Dashboard',
+          user: {
+            id: dbUser.id,
+            name: dbUser.username || dbUser.email,
+            displayName: dbUser.displayName || dbUser.username || 'Pengguna',
+          },
+          excludeCredentialIds: existing
+            .filter((c) => c.mode === 'webauthn')
+            .map((c) => c.id),
+        },
+        200,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    if (
+      pathname === '/api/auth/biometric/register/verify' &&
+      method === 'POST'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const dbUser = this.findUserByIdentity({
+        authType: authUser.authType,
+        email: authUser.email,
+        username: authUser.username,
+      });
+      if (!dbUser || !dbUser.isActive) {
+        return jsonResponse({ error: 'Akun tidak aktif.' }, 403);
+      }
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const challengeId =
+          typeof body.challengeId === 'string' ? body.challengeId : '';
+        const mode =
+          body.mode === 'android-native' ? 'android-native' : 'webauthn';
+        const deviceLabel =
+          typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined;
+
+        const challenge = this.biometricChallengeStore.consume(
+          challengeId,
+          'register',
+          dbUser.id
+        );
+
+        const credentialRecord =
+          mode === 'android-native'
+            ? await verifyAndroidNativeRegistration({
+                challenge,
+                credentialId:
+                  typeof body.credentialId === 'string' ? body.credentialId : '',
+                publicKeySpki:
+                  typeof body.publicKeySpki === 'string'
+                    ? body.publicKeySpki
+                    : '',
+                signature:
+                  typeof body.signature === 'string' ? body.signature : '',
+                deviceLabel,
+              })
+            : await verifyWebAuthnRegistration({
+                challenge,
+                credentialId:
+                  typeof body.credentialId === 'string' ? body.credentialId : '',
+                clientDataJSON:
+                  typeof body.clientDataJSON === 'string'
+                    ? body.clientDataJSON
+                    : '',
+                attestationObject:
+                  typeof body.attestationObject === 'string'
+                    ? body.attestationObject
+                    : '',
+                deviceLabel,
+              });
+
+        const credentials = this.addUserBiometric(
+          {
+            authType: dbUser.authType,
+            email: dbUser.email,
+            username: dbUser.username,
+          },
+          credentialRecord
+        );
+        return jsonResponse({
+          ok: true,
+          credentialId: credentialRecord.id,
+          mode: credentialRecord.mode,
+          username: dbUser.username || '',
+          displayName: dbUser.displayName || dbUser.username || 'Pengguna',
+          credentials,
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal mengaktifkan login biometrik.',
+          },
+          400
+        );
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/auth/biometric/') &&
+      method === 'DELETE'
+    ) {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const credId = decodeURIComponent(
+        pathname.slice('/api/auth/biometric/'.length)
+      );
+      try {
+        const credentials = this.removeUserBiometric(
+          {
+            authType: authUser.authType,
+            email: authUser.email,
+            username: authUser.username,
+          },
+          credId
+        );
+        return jsonResponse({ ok: true, credentials });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menghapus perangkat biometrik.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/auth/biometric/login/options' && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const rp = deriveWebAuthnRpInfo(
+        request.headers.get('origin'),
+        request.headers.get('x-forwarded-host') || request.headers.get('host')
+      );
+      if (!rp.isAllowed) {
+        return jsonResponse(
+          { error: 'Login biometrik memerlukan koneksi HTTPS atau localhost.' },
+          400
+        );
+      }
+      const hintCredentialId =
+        typeof body.credentialId === 'string' ? body.credentialId.trim() : '';
+      const challenge = this.biometricChallengeStore.issue({
+        purpose: 'login',
+        rpId: rp.rpId,
+        origin: rp.origin,
+      });
+      return jsonResponse(
+        {
+          ok: true,
+          challengeId: challenge.id,
+          challenge: challenge.challenge,
+          rpId: rp.rpId,
+          allowCredentialIds: hintCredentialId ? [hintCredentialId] : [],
+        },
+        200,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    if (pathname === '/api/auth/biometric/login/verify' && method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const challengeId =
+          typeof body.challengeId === 'string' ? body.challengeId : '';
+        const credentialId =
+          typeof body.credentialId === 'string' ? body.credentialId.trim() : '';
+        const mode =
+          body.mode === 'android-native' ? 'android-native' : 'webauthn';
+
+        const challenge = this.biometricChallengeStore.consume(
+          challengeId,
+          'login'
+        );
+        const found = this.findUserByBiometricCredentialId(credentialId);
+        if (!found) {
+          return jsonResponse(
+            {
+              error:
+                'Perangkat biometrik belum terdaftar atau sudah dihapus. Login dengan username & password lalu aktifkan ulang.',
+            },
+            401,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
+        if (!found.user.isActive) {
+          return jsonResponse(
+            { error: 'Akun Anda sedang dinonaktifkan oleh admin.' },
+            403,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
+
+        let nextSignCount: number | undefined;
+        if (mode === 'android-native') {
+          await verifyAndroidNativeAssertion({
+            challenge,
+            credential: found.credential,
+            signature:
+              typeof body.signature === 'string' ? body.signature : '',
+          });
+        } else {
+          const result = await verifyWebAuthnAssertion({
+            challenge,
+            credential: found.credential,
+            clientDataJSON:
+              typeof body.clientDataJSON === 'string'
+                ? body.clientDataJSON
+                : '',
+            authenticatorData:
+              typeof body.authenticatorData === 'string'
+                ? body.authenticatorData
+                : '',
+            signature:
+              typeof body.signature === 'string' ? body.signature : '',
+          });
+          nextSignCount = result.nextSignCount;
+        }
+
+        this.recordBiometricLoginSuccess(
+          found.user.id,
+          found.credential.id,
+          nextSignCount
+        );
+
+        const tokenPayload: SessionTokenPayload = {
+          email: found.user.email,
+          name: found.user.displayName,
+          authType: 'staff',
+          username: found.user.username,
+          exp: Date.now() + SESSION_TTL_MS,
+        };
+        const sessionToken = await signSessionToken(
+          tokenPayload,
+          this.getSessionSecret()
+        );
+        const user = this.resolveSessionUser(tokenPayload);
+        return jsonResponse(
+          {
+            authenticated: true,
+            ownerNeedsPasswordSetup: this.needsOwnerPasswordSetup(),
+            token: sessionToken,
+            user,
+          },
+          200,
+          {
+            'Cache-Control': 'no-store',
+            'Set-Cookie': buildSessionSetCookieHeader(
+              sessionToken,
+              isHttpsRequest(request)
+            ),
+          }
+        );
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Verifikasi sidik jari gagal. Gunakan username & password.',
+          },
+          401,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
     }
 
     if (pathname === '/api/auth/profile' && method === 'PUT') {
@@ -8768,6 +9279,490 @@ export class AstonHubDO implements DurableObject {
           },
           400
         );
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // Finance -> FB Store Endpoints
+    // ------------------------------------------------------------------------
+    if (pathname.startsWith('/api/finance/fb/')) {
+      const FINANCE_FB_PERMS: MenuPermissionKey[] = [
+        'finance-fb-in',
+        'finance-fb-out',
+        'finance-fb-adjust',
+        'finance-fb-settings',
+      ];
+      const toFbActor = (user: ResolvedSessionUser): FbActorInfo => ({
+        userKey: user.username?.trim()
+          ? `staff:${user.username.trim().toLowerCase()}`
+          : `staff:${(user.email || '').trim().toLowerCase()}`,
+        displayName: user.name || user.username || user.email || 'Staff',
+        department: user.department || 'Finance',
+      });
+      const canFinanceSettings = (user: ResolvedSessionUser): boolean =>
+        Boolean(user.isOwner || user.permissions.includes('finance-fb-settings'));
+
+      if (pathname === '/api/finance/fb/state' && method === 'GET') {
+        const { user: authUser, errorResponse } =
+          await this.requireAnyMenuPermission(request, FINANCE_FB_PERMS);
+        if (errorResponse || !authUser) return errorResponse!;
+        return jsonResponse({
+          ok: true,
+          state: this.financeStore.getSnapshot(canFinanceSettings(authUser)),
+        });
+      }
+
+      if (pathname === '/api/finance/fb/articles/template-csv' && method === 'GET') {
+        const { errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          FINANCE_FB_PERMS
+        );
+        if (errorResponse) return errorResponse;
+        return new Response(this.financeStore.buildArticleCsvTemplate(), {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition':
+              'attachment; filename="template-artikel-fb-store.csv"',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      if (pathname === '/api/finance/fb/export/stock-csv' && method === 'GET') {
+        const { errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          FINANCE_FB_PERMS
+        );
+        if (errorResponse) return errorResponse;
+        return new Response(this.financeStore.exportStockCsv(), {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="stok-fb-store.csv"',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      if (pathname === '/api/finance/fb/export/movements-csv' && method === 'GET') {
+        const { errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          FINANCE_FB_PERMS
+        );
+        if (errorResponse) return errorResponse;
+        const type = url.searchParams.get('type') || undefined;
+        const dateFrom = url.searchParams.get('dateFrom') || undefined;
+        const dateTo = url.searchParams.get('dateTo') || undefined;
+        return new Response(
+          this.financeStore.exportMovementsCsv({ type, dateFrom, dateTo }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/csv; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="mutasi-fb-store.csv"',
+              'Cache-Control': 'no-store',
+            },
+          }
+        );
+      }
+
+      if (pathname === '/api/finance/fb/articles' && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'finance-fb-settings');
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<
+            string,
+            unknown
+          >;
+          const article = this.financeStore.createArticle(
+            body,
+            toFbActor(authUser)
+          );
+          this.ctx.waitUntil(
+            this.financeStore.autoSyncToGoogleSheetsIfEnabled()
+          );
+          return jsonResponse({
+            ok: true,
+            article,
+            state: this.financeStore.getSnapshot(true),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menambahkan artikel F&B.',
+            },
+            400
+          );
+        }
+      }
+
+      if (
+        pathname === '/api/finance/fb/articles/import-csv' &&
+        method === 'POST'
+      ) {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'finance-fb-settings');
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const body = (await request.json().catch(() => ({}))) as {
+            csvText?: string;
+            updateExistingStock?: boolean;
+          };
+          const summary = this.financeStore.importArticlesFromCsv(
+            String(body?.csvText || ''),
+            toFbActor(authUser),
+            { updateExistingStock: Boolean(body?.updateExistingStock) }
+          );
+          if (summary.createdCount > 0 || summary.updatedCount > 0) {
+            this.ctx.waitUntil(
+              this.financeStore.autoSyncToGoogleSheetsIfEnabled()
+            );
+          }
+          return jsonResponse({
+            ok: true,
+            summary,
+            state: this.financeStore.getSnapshot(true),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal mengimpor file CSV artikel.',
+            },
+            400
+          );
+        }
+      }
+
+      if (
+        pathname.startsWith('/api/finance/fb/articles/') &&
+        method === 'PUT'
+      ) {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'finance-fb-settings');
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const id = decodeURIComponent(
+            pathname.slice('/api/finance/fb/articles/'.length)
+          ).trim();
+          const body = (await request.json().catch(() => ({}))) as Record<
+            string,
+            unknown
+          >;
+          const article = this.financeStore.updateArticle(
+            id,
+            body,
+            toFbActor(authUser)
+          );
+          this.ctx.waitUntil(
+            this.financeStore.autoSyncToGoogleSheetsIfEnabled()
+          );
+          return jsonResponse({
+            ok: true,
+            article,
+            state: this.financeStore.getSnapshot(true),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal memperbarui artikel F&B.',
+            },
+            400
+          );
+        }
+      }
+
+      if (
+        pathname.startsWith('/api/finance/fb/articles/') &&
+        method === 'DELETE'
+      ) {
+        const { errorResponse } = await this.requireMenuPermission(
+          request,
+          'finance-fb-settings'
+        );
+        if (errorResponse) return errorResponse;
+        try {
+          const id = decodeURIComponent(
+            pathname.slice('/api/finance/fb/articles/'.length)
+          ).trim();
+          const removed = this.financeStore.deleteArticle(id);
+          this.ctx.waitUntil(
+            this.financeStore
+              .syncDeletionToSheetsIfEnabled('article', removed.id)
+              .then(() => this.financeStore.autoSyncToGoogleSheetsIfEnabled())
+          );
+          return jsonResponse({
+            ok: true,
+            state: this.financeStore.getSnapshot(true),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menghapus artikel F&B.',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/finance/fb/stock-in' && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'finance-fb-in');
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<
+            string,
+            unknown
+          >;
+          const result = this.financeStore.recordStockIn(
+            body,
+            toFbActor(authUser)
+          );
+          this.ctx.waitUntil(
+            this.financeStore.autoSyncToGoogleSheetsIfEnabled()
+          );
+          return jsonResponse({
+            ok: true,
+            ...result,
+            state: this.financeStore.getSnapshot(canFinanceSettings(authUser)),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal mencatat barang masuk.',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/finance/fb/stock-out' && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'finance-fb-out');
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<
+            string,
+            unknown
+          >;
+          const result = this.financeStore.recordStockOut(
+            body,
+            toFbActor(authUser)
+          );
+          this.ctx.waitUntil(
+            this.financeStore.autoSyncToGoogleSheetsIfEnabled()
+          );
+          return jsonResponse({
+            ok: true,
+            ...result,
+            state: this.financeStore.getSnapshot(canFinanceSettings(authUser)),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal mencatat barang keluar.',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/finance/fb/adjust' && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireMenuPermission(request, 'finance-fb-adjust');
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<
+            string,
+            unknown
+          >;
+          const result = this.financeStore.recordAdjustment(
+            body,
+            toFbActor(authUser)
+          );
+          this.ctx.waitUntil(
+            this.financeStore.autoSyncToGoogleSheetsIfEnabled()
+          );
+          return jsonResponse({
+            ok: true,
+            ...result,
+            state: this.financeStore.getSnapshot(canFinanceSettings(authUser)),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menyimpan adjustment stok.',
+            },
+            400
+          );
+        }
+      }
+
+      if (
+        pathname.startsWith('/api/finance/fb/movements/') &&
+        method === 'DELETE'
+      ) {
+        const { user: authUser, errorResponse } =
+          await this.requireAnyMenuPermission(request, [
+            'finance-fb-adjust',
+            'finance-fb-settings',
+          ]);
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const id = decodeURIComponent(
+            pathname.slice('/api/finance/fb/movements/'.length)
+          ).trim();
+          const { removed } = this.financeStore.deleteMovement(id);
+          this.ctx.waitUntil(
+            this.financeStore
+              .syncDeletionToSheetsIfEnabled('movement', removed.id)
+              .then(() => this.financeStore.autoSyncToGoogleSheetsIfEnabled())
+          );
+          return jsonResponse({
+            ok: true,
+            state: this.financeStore.getSnapshot(canFinanceSettings(authUser)),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal membatalkan mutasi.',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/finance/fb/sheets/config' && method === 'POST') {
+        const { errorResponse } = await this.requireMenuPermission(
+          request,
+          'finance-fb-settings'
+        );
+        if (errorResponse) return errorResponse;
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<
+            string,
+            unknown
+          >;
+          const sheetsSync = this.financeStore.updateSheetsSyncConfig(body);
+          return jsonResponse({
+            ok: true,
+            sheetsSync,
+            state: this.financeStore.getSnapshot(true),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menyimpan konfigurasi Spreadsheet Finance.',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/finance/fb/sheets/test' && method === 'POST') {
+        const { errorResponse } = await this.requireMenuPermission(
+          request,
+          'finance-fb-settings'
+        );
+        if (errorResponse) return errorResponse;
+        try {
+          const result = await this.financeStore.testSheetsConnection();
+          return jsonResponse({
+            ok: true,
+            ...result,
+            state: this.financeStore.getSnapshot(true),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menguji koneksi Spreadsheet Finance.',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/finance/fb/sheets/sync' && method === 'POST') {
+        const { errorResponse } = await this.requireMenuPermission(
+          request,
+          'finance-fb-settings'
+        );
+        if (errorResponse) return errorResponse;
+        try {
+          const result = await this.financeStore.syncToGoogleSheetsNow();
+          return jsonResponse({
+            ok: true,
+            ...result,
+            state: this.financeStore.getSnapshot(true),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal sinkronisasi ke Spreadsheet Finance.',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/finance/fb/sheets/pull' && method === 'POST') {
+        const { errorResponse } = await this.requireMenuPermission(
+          request,
+          'finance-fb-settings'
+        );
+        if (errorResponse) return errorResponse;
+        try {
+          const result = await this.financeStore.pullFromGoogleSheets();
+          return jsonResponse({
+            ok: true,
+            ...result,
+            state: this.financeStore.getSnapshot(true),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal memulihkan data dari Spreadsheet Finance.',
+            },
+            400
+          );
+        }
       }
     }
 

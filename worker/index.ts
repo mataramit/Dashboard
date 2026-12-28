@@ -662,7 +662,22 @@ export default {
       pathname === '/ws/' ||
       pathname.startsWith('/api/')
     ) {
-      return getHubStub(env).fetch(routedRequest);
+      try {
+        return await getHubStub(env).fetch(routedRequest);
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? `${err.name}: ${err.message}`.slice(0, 220)
+            : 'Internal Durable Object error';
+        console.error('[worker] AstonHubDO fetch failed:', message);
+        return jsonResponse(
+          {
+            error: `Backend Durable Object error (${message}).`,
+            code: 'DO_FETCH_ERROR',
+          },
+          500
+        );
+      }
     }
 
     // 5b. Direct APK downloads (/download/*.apk and /Download/*.apk) with proper MIME & real 404

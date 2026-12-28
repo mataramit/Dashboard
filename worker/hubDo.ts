@@ -560,6 +560,7 @@ export class AstonHubDO implements DurableObject {
   private ctx: DurableObjectState;
   private env: Env;
   private initialized = false;
+  private initPhase = 'constructor';
   private textEncoder = new TextEncoder();
 
   private fallbackSessionSecret = '';
@@ -595,6 +596,7 @@ export class AstonHubDO implements DurableObject {
     await this.ctx.blockConcurrencyWhile(async () => {
       if (this.initialized) return;
 
+      this.initPhase = 'fallbackSessionSecret';
       let secret = await this.ctx.storage.get<string>('fallbackSessionSecret');
       if (!secret) {
         secret = randomHex(32);
@@ -602,6 +604,7 @@ export class AstonHubDO implements DurableObject {
       }
       this.fallbackSessionSecret = secret;
 
+      this.initPhase = 'usersDb';
       const storedUsers = await this.ctx.storage.get<Partial<UsersDatabase>>('usersDb');
       if (storedUsers && Array.isArray(storedUsers.users)) {
         this.usersDb = this.ensureOwnerInvariant({
@@ -642,6 +645,7 @@ export class AstonHubDO implements DurableObject {
         await this.ctx.storage.put('usersDb', this.usersDb);
       }
 
+      this.initPhase = 'signageDb';
       const storedSignage =
         await this.ctx.storage.get<SignageDatabase>('signageDb');
       if (storedSignage && Array.isArray(storedSignage.screens)) {
@@ -686,6 +690,7 @@ export class AstonHubDO implements DurableObject {
         }
       }
 
+      this.initPhase = 'fleetStore';
       const storedFleet =
         await this.ctx.storage.get<PersistedFleetState>('fleetState');
       this.fleetStore = new FleetStore({
@@ -745,6 +750,7 @@ export class AstonHubDO implements DurableObject {
         }
       });
 
+      this.initPhase = 'foStore';
       const storedFo =
         await this.ctx.storage.get<FoDatabaseState>('foState');
       this.foStore = new FoStore({
@@ -755,6 +761,7 @@ export class AstonHubDO implements DurableObject {
         },
       });
 
+      this.initPhase = 'mealStore';
       const storedMeal =
         await this.ctx.storage.get<MealDatabaseState>('mealState');
       this.mealStore = new MealStore({
@@ -765,6 +772,7 @@ export class AstonHubDO implements DurableObject {
         },
       });
 
+      this.initPhase = 'modStore';
       const storedMod =
         await this.ctx.storage.get<ModDatabaseState>('modState');
       this.modStore = new ModStore({
@@ -775,6 +783,7 @@ export class AstonHubDO implements DurableObject {
         },
       });
 
+      this.initPhase = 'hkStore';
       const storedHk =
         await this.ctx.storage.get<HkDatabaseState>('hkState');
       this.hkStore = new HkStore({
@@ -785,6 +794,7 @@ export class AstonHubDO implements DurableObject {
         },
       });
 
+      this.initPhase = 'financeStore';
       const storedFinance =
         await this.ctx.storage.get<FinanceDatabaseState>('financeState');
       this.financeStore = new FinanceStore({
@@ -795,6 +805,7 @@ export class AstonHubDO implements DurableObject {
         },
       });
 
+      this.initPhase = 'salesStore';
       const storedSales =
         await this.ctx.storage.get<SalesDatabaseState>('salesState');
       this.salesStore = new SalesStore({
@@ -805,11 +816,14 @@ export class AstonHubDO implements DurableObject {
         },
       });
 
+      this.initPhase = 'autoPullSheets';
       if (!this.hasAnyUserPassword()) {
         await this.tryAutoPullDashboardFromSheetsOnBoot();
       }
+      this.initPhase = 'applyDefaultAdmin';
       await this.applyEnvDefaultAdminPasswordIfNeeded();
 
+      this.initPhase = 'ready';
       this.initialized = true;
     });
   }
@@ -3703,7 +3717,23 @@ export class AstonHubDO implements DurableObject {
   // Main Durable Object HTTP / WebSocket / SSE Router
   // ============================================================================
   async fetch(request: Request): Promise<Response> {
-    await this.ensureInitialized();
+    try {
+      await this.ensureInitialized();
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? `${err.name}: ${err.message}`.slice(0, 220)
+          : 'Initialization error';
+      console.error(`[AstonHubDO] init failed at ${this.initPhase}:`, message);
+      return jsonResponse(
+        {
+          error: `Gagal inisialisasi server pada tahap "${this.initPhase}" (${message}).`,
+          code: 'DO_INIT_ERROR',
+          phase: this.initPhase,
+        },
+        500
+      );
+    }
     const url = new URL(request.url);
     const pathname = url.pathname;
     const method = request.method.toUpperCase();

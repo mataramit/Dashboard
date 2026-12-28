@@ -19,7 +19,7 @@
  *    Finance -> FB Store -> Pengaturan -> Penyimpanan Google Spreadsheet.
  */
 
-const FINANCE_SPREADSHEET_ID = ''; // Opsional: isi ID Spreadsheet jika script standalone
+const FINANCE_SPREADSHEET_ID = '1MwNFzoq1eG1eyamZpY5NM5oeEoj1ggv90CiGEVQ522w'; // Database FB
 const SCRIPT_SECRET = ''; // Opsional: samakan dengan Secret Key di Dashboard
 
 const SHEET_SCHEMAS = {

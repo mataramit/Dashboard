@@ -261,6 +261,14 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const hasLoadedOnceRef = useRef(false);
   const prevUnreadRef = useRef(0);
   const seenIdsRef = useRef<Set<string>>(new Set());
+  const itemsLengthRef = useRef(0);
+  const onNavigateRef = useRef(onNavigate);
+  const onUnreadByTabChangeRef = useRef(onUnreadByTabChange);
+  const lastPublishedCountsKeyRef = useRef('');
+
+  onNavigateRef.current = onNavigate;
+  onUnreadByTabChangeRef.current = onUnreadByTabChange;
+  itemsLengthRef.current = items.length;
 
   // Native Android APK bridge vs Web Push support
   const androidBridge = useMemo(() => getAndroidBridge(), []);
@@ -300,15 +308,22 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
   const publishUnreadCounts = useCallback(
     (list: UserNotificationItem[]) => {
-      if (!onUnreadByTabChange) return;
+      const cb = onUnreadByTabChangeRef.current;
+      if (!cb) return;
       const counts: Partial<Record<NotificationTargetTab, number>> = {};
       for (const item of list) {
         if (item.isRead) continue;
         counts[item.targetTab] = (counts[item.targetTab] ?? 0) + 1;
       }
-      onUnreadByTabChange(counts);
+      const key = Object.keys(counts)
+        .sort()
+        .map((k) => `${k}:${counts[k as NotificationTargetTab] ?? 0}`)
+        .join('|');
+      if (key === lastPublishedCountsKeyRef.current) return;
+      lastPublishedCountsKeyRef.current = key;
+      cb(counts);
     },
-    [onUnreadByTabChange]
+    []
   );
 
   const syncNativeStatus = useCallback(() => {
@@ -445,15 +460,16 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     } catch {
       setPushSubscribed(false);
     }
-  }, [isPushSupported]);
+  }, [hasNativeNotifSupport, isPushSupported, syncNativeStatus]);
 
   useEffect(() => {
     hasLoadedOnceRef.current = false;
     prevUnreadRef.current = 0;
     seenIdsRef.current = new Set();
+    lastPublishedCountsKeyRef.current = '';
     setItems([]);
     setUnreadCount(0);
-    onUnreadByTabChange?.({});
+    onUnreadByTabChangeRef.current?.({});
     setError(null);
     setPushFeedback(null);
     void loadNotifications(false);
@@ -489,7 +505,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         }>
       ).detail;
       if (detail?.targetTab) {
-        onNavigate(detail.targetTab, detail.targetSubTab);
+        onNavigateRef.current(detail.targetTab, detail.targetSubTab);
       }
     };
     window.addEventListener('aston-notification-open', handleNativeNotifOpen);
@@ -522,8 +538,6 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     };
   }, [
     loadNotifications,
-    onNavigate,
-    onUnreadByTabChange,
     syncNativeStatus,
     syncPushStatus,
     userKey,
@@ -531,7 +545,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    void loadNotifications(items.length === 0);
+    void loadNotifications(itemsLengthRef.current === 0);
     void syncPushStatus();
 
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
@@ -555,7 +569,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       document.removeEventListener('touchstart', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [items.length, loadNotifications, open, syncPushStatus]);
+  }, [loadNotifications, open, syncPushStatus]);
 
   const filteredItems = useMemo(() => {
     if (filterMode === 'unread') {

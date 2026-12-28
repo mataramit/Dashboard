@@ -433,6 +433,11 @@ export async function registerDeviceBiometric(
     error?: string;
   };
   if (!optRes.ok) {
+    if (optRes.status === 404) {
+      throw new Error(
+        'Server backend belum diperbarui untuk fitur sidik jari. Silakan push & deploy ulang Cloudflare Worker/server terlebih dahulu.'
+      );
+    }
     throw new Error(optData.error || 'Gagal menyiapkan pendaftaran biometrik.');
   }
 

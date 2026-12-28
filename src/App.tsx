@@ -1171,7 +1171,19 @@ function AdminApp() {
                     : `staff:${(signedInUser.email || '').toLowerCase()}`
                 }
                 onNavigate={handleNotificationNavigate}
-                onUnreadByTabChange={setUnreadByTab}
+                onUnreadByTabChange={(nextCounts) => {
+                  setUnreadByTab((prev) => {
+                    const prevKeys = Object.keys(prev) as NotificationTargetTab[];
+                    const nextKeys = Object.keys(nextCounts) as NotificationTargetTab[];
+                    if (
+                      prevKeys.length === nextKeys.length &&
+                      nextKeys.every((k) => prev[k] === nextCounts[k])
+                    ) {
+                      return prev;
+                    }
+                    return nextCounts;
+                  });
+                }}
               />
             )}
 

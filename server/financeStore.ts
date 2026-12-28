@@ -212,10 +212,15 @@ function sanitizeDateStr(raw: unknown, fallback: string): string {
   return fallback;
 }
 
+export const DEFAULT_FINANCE_SPREADSHEET_ID =
+  '1MwNFzoq1eG1eyamZpY5NM5oeEoj1ggv90CiGEVQ522w';
+export const DEFAULT_FINANCE_SHEETS_URL =
+  'https://script.google.com/macros/s/AKfycbxK_HOq-jAnY2NGF-7Fzu97dEdLtziWK0EV5-ez2m5cmg5hAts43VqalqIGg1QAgcE4yg/exec';
+
 function defaultSheetsConfig(): SheetsSyncStoredConfig {
   return {
-    enabled: false,
-    scriptUrl: '',
+    enabled: true,
+    scriptUrl: DEFAULT_FINANCE_SHEETS_URL,
     scriptSecret: '',
   };
 }
@@ -354,10 +359,13 @@ export class FinanceStore {
           .slice(0, MAX_MOVEMENTS)
       : [];
 
+    const parsedSync = sanitizeStoredSheetsSync(obj.sheetsSync);
     return {
       articles,
       movements,
-      sheetsSync: sanitizeStoredSheetsSync(obj.sheetsSync),
+      sheetsSync: parsedSync.scriptUrl
+        ? parsedSync
+        : defaultSheetsConfig(),
     };
   }
 

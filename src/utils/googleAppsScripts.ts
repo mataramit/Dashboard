@@ -2613,7 +2613,7 @@ export function generateFinanceAppsScriptCode(secretHint = ''): string {
  * 5. Salin URL Web App (/exec) lalu tempel ke Finance -> FB Store -> Pengaturan.
  */
 
-const FINANCE_SPREADSHEET_ID = '';
+const FINANCE_SPREADSHEET_ID = '1MwNFzoq1eG1eyamZpY5NM5oeEoj1ggv90CiGEVQ522w';
 ${secretLine}
 
 const SHEET_SCHEMAS = {

@@ -27,6 +27,9 @@ import {
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STATE_FILE = path.join(DATA_DIR, 'fleet-state.json');
 
+export const TV_OFFLINE_ALERT_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
+export const TV_OFFLINE_7D_ALERT_PREFIX = 'alt-offline-7d-';
+
 function seededRandom(seed: number): () => number {
   let s = seed % 2147483647;
   if (s <= 0) s += 2147483646;
@@ -543,7 +546,9 @@ export class FleetStore {
       );
       this.schedules = parsed.schedules ?? [];
       this.logs = parsed.logs ?? [];
-      this.alerts = parsed.alerts ?? [];
+      this.alerts = (parsed.alerts ?? []).filter((a) =>
+        a.id.startsWith(TV_OFFLINE_7D_ALERT_PREFIX)
+      );
       this.integrations = parsed.integrations ?? [];
       this.commandQueue = new Map(Object.entries(parsed.commandQueue ?? {}));
       this.sheetsSync = hydrateTvSheetsSync(parsed.sheetsSync);
@@ -1201,25 +1206,45 @@ export class FleetStore {
       const dev = this.devices[i];
 
       if (dev.connectionMode === 'real') {
-        if (dev.network.connected && now - new Date(dev.lastHeartbeat).getTime() > 35_000) {
+        const lastHbMs = Date.parse(dev.lastHeartbeat);
+        const offlineMs = Number.isFinite(lastHbMs) ? now - lastHbMs : 0;
+
+        if (dev.network.connected && offlineMs > 35_000) {
           dev.network.connected = false;
           dev.network.interfaceType = 'Disconnected';
           dev.network.rssiDbm = -99;
           dev.network.signalPercent = 0;
           this.recomputeDeviceStatus(dev);
-          const grpName = this.groups.find((g) => g.id === dev.groupId)?.name ?? dev.groupId;
-          this.alerts.unshift({
-            id: `alt-${Date.now()}-${dev.id}`,
-            timestamp: nowIso,
-            deviceId: dev.id,
-            deviceName: dev.name,
-            groupName: grpName,
-            type: 'offline',
-            severity: 'critical',
-            message: `Real TV heartbeat lost (>35s) at ${dev.location}`,
-            acknowledged: false,
-          });
-          this.appendLog('system', 'critical', dev.id, dev.name, 'Health Monitor', 'Real TV Offline', `${dev.id} missed heartbeats and went offline`);
+        }
+
+        if (!dev.network.connected && offlineMs > TV_OFFLINE_ALERT_THRESHOLD_MS) {
+          const alertId = `${TV_OFFLINE_7D_ALERT_PREFIX}${dev.id}-${dev.lastHeartbeat}`;
+          const alreadyExists = this.alerts.some((a) => a.id === alertId);
+          if (!alreadyExists) {
+            const offlineDays = Math.floor(offlineMs / (24 * 60 * 60 * 1000));
+            const grpName = this.groups.find((g) => g.id === dev.groupId)?.name ?? dev.groupId;
+            this.alerts.unshift({
+              id: alertId,
+              timestamp: nowIso,
+              deviceId: dev.id,
+              deviceName: dev.name,
+              groupName: grpName,
+              type: 'offline',
+              severity: 'warning',
+              message: `TV offline lebih dari 7 hari (${offlineDays} hari) di ${dev.location}`,
+              acknowledged: false,
+            });
+            this.appendLog(
+              'system',
+              'warning',
+              dev.id,
+              dev.name,
+              'Health Monitor',
+              'TV Offline > 7 Hari',
+              `${dev.id} tidak aktif selama ${offlineDays} hari di ${dev.location}`
+            );
+            this.saveToDisk();
+          }
         }
         continue;
       }
@@ -1710,19 +1735,7 @@ export class FleetStore {
         dev.network.linkSpeedMbps = 0;
         dev.status = 'offline';
         dev.statusReason = 'Simulated network drop / power loss';
-        const grpName = this.groups.find((g) => g.id === dev.groupId)?.name ?? dev.groupId;
-        this.alerts.unshift({
-          id: `alt-${Date.now()}-${dev.id}`,
-          timestamp: new Date().toISOString(),
-          deviceId: dev.id,
-          deviceName: dev.name,
-          groupName: grpName,
-          type: 'offline',
-          severity: 'critical',
-          message: `Device went offline unexpectedly (${dev.location})`,
-          acknowledged: false,
-        });
-        this.appendLog('system', 'critical', dev.id, dev.name, 'Fault Monitor', 'Device Offline Alert', `${dev.id} stopped responding to heartbeat`);
+        this.appendLog('system', 'info', dev.id, dev.name, 'Fault Monitor', 'Simulated Offline', `${dev.id} disimulasikan offline (tanpa notifikasi)`);
       } else if (action === 'restore_online') {
         const grp = this.groups.find((g) => g.id === dev.groupId);
         dev.network.connected = true;
@@ -2348,7 +2361,9 @@ export class FleetStore {
         this.schedules = payload.schedules.filter(isObjWithId) as unknown as ContentSchedule[];
       }
       if (Array.isArray(payload.alerts)) {
-        this.alerts = payload.alerts.filter(isObjWithId) as unknown as AlertNotification[];
+        this.alerts = (
+          payload.alerts.filter(isObjWithId) as unknown as AlertNotification[]
+        ).filter((a) => a.id.startsWith(TV_OFFLINE_7D_ALERT_PREFIX));
       }
       if (Array.isArray(payload.logs)) {
         this.logs = payload.logs.filter(isObjWithId) as unknown as ActivityLogEntry[];

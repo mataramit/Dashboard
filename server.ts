@@ -8081,7 +8081,7 @@ async function startServer() {
         .filter(
           (a) =>
             !a.acknowledged &&
-            a.severity === 'critical' &&
+            a.id.startsWith('alt-offline-7d-') &&
             !dispatchedTvAlertIds.has(a.id)
         );
       for (const alt of fresh) {
@@ -8095,13 +8095,12 @@ async function startServer() {
           {
             id: `tv-alert:${alt.id}`,
             category: 'tv_alert',
-            severity: 'urgent',
-            title: `Peringatan TV: ${alt.deviceName}`,
+            severity: 'warning',
+            title: `TV Offline > 7 Hari: ${alt.deviceName}`,
             body: alt.message,
-            tag: `tv-alert-${alt.deviceId}`,
+            tag: `tv-offline-7d-${alt.deviceId}`,
             targetTab: 'it',
             targetSubTab: 'dashboard-tv',
-            requireInteraction: true,
           }
         );
       }

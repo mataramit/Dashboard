@@ -645,7 +645,7 @@ export class AstonHubDO implements DurableObject {
             .filter(
               (a) =>
                 !a.acknowledged &&
-                a.severity === 'critical' &&
+                a.id.startsWith('alt-offline-7d-') &&
                 !this.dispatchedTvAlertIds.has(a.id)
             );
           for (const alt of fresh) {
@@ -660,13 +660,12 @@ export class AstonHubDO implements DurableObject {
                 {
                   id: `tv-alert:${alt.id}`,
                   category: 'tv_alert',
-                  severity: 'urgent',
-                  title: `Peringatan TV: ${alt.deviceName}`,
+                  severity: 'warning',
+                  title: `TV Offline > 7 Hari: ${alt.deviceName}`,
                   body: alt.message,
-                  tag: `tv-alert-${alt.deviceId}`,
+                  tag: `tv-offline-7d-${alt.deviceId}`,
                   targetTab: 'it',
                   targetSubTab: 'dashboard-tv',
-                  requireInteraction: true,
                 }
               )
             );
@@ -2941,12 +2940,18 @@ export class AstonHubDO implements DurableObject {
   private sweepStaleRealTvs(): void {
     const snap = this.fleetStore.getSnapshot();
     const now = Date.now();
-    const hasStaleReal = snap.devices.some(
-      (d) =>
-        d.connectionMode === 'real' &&
-        d.network.connected &&
-        now - new Date(d.lastHeartbeat).getTime() > 35_000
-    );
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    const hasStaleReal = snap.devices.some((d) => {
+      if (d.connectionMode !== 'real') return false;
+      const lastHbMs = Date.parse(d.lastHeartbeat);
+      if (!Number.isFinite(lastHbMs)) return false;
+      if (d.network.connected && now - lastHbMs > 35_000) return true;
+      if (!d.network.connected && now - lastHbMs > sevenDaysMs) {
+        const expectedId = `alt-offline-7d-${d.id}-${d.lastHeartbeat}`;
+        return !snap.alerts.some((a) => a.id === expectedId);
+      }
+      return false;
+    });
     if (hasStaleReal) {
       this.fleetStore.tickTelemetry();
     }

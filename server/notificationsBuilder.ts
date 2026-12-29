@@ -4,6 +4,7 @@ import type { ModSnapshot } from './modStore.ts';
 import type { HkSnapshot } from './hkStore.ts';
 import type { SalesCallRecord } from './salesStore.ts';
 import { doesDepartmentMatch } from './webPush.ts';
+import { TV_OFFLINE_ALERT_THRESHOLD_MS } from './fleetStore.ts';
 import type { FleetSnapshot } from '../src/types/fleet.ts';
 
 export type NotificationCategory =
@@ -444,19 +445,27 @@ export function buildUserNotifications(params: {
     }
   }
 
-  // 7. TV Armada Alerts -> TV Dashboard / IT Users
-  if (canDashboardTv && fleetSnapshot?.alerts) {
-    const activeAlerts = fleetSnapshot.alerts
-      .filter((a) => !a.acknowledged)
+  // 7. TV Armada Alerts -> Hanya jika TV real offline lebih dari 7 hari
+  if (canDashboardTv && fleetSnapshot?.devices) {
+    const nowMs = Date.now();
+    const longOfflineDevices = fleetSnapshot.devices
+      .filter((dev) => {
+        if (dev.connectionMode !== 'real' || dev.status !== 'offline') return false;
+        const lastHbMs = Date.parse(dev.lastHeartbeat);
+        return Number.isFinite(lastHbMs) && nowMs - lastHbMs > TV_OFFLINE_ALERT_THRESHOLD_MS;
+      })
       .slice(0, 10);
-    for (const alert of activeAlerts) {
+    for (const dev of longOfflineDevices) {
+      const offlineDays = Math.floor(
+        (nowMs - Date.parse(dev.lastHeartbeat)) / (24 * 60 * 60 * 1000)
+      );
       items.push({
-        id: `tv-alert:${alert.id}`,
+        id: `tv-offline-7d:${dev.id}:${dev.lastHeartbeat}`,
         category: 'tv_alert',
-        severity: alert.severity === 'critical' ? 'urgent' : 'warning',
-        title: `Peringatan TV: ${alert.deviceName}`,
-        message: alert.message,
-        timestamp: alert.timestamp,
+        severity: 'warning',
+        title: `TV Offline > 7 Hari: ${dev.name}`,
+        message: `Tidak aktif selama ${offlineDays} hari (${dev.location})`,
+        timestamp: dev.lastHeartbeat,
         targetTab: 'it',
         targetSubTab: 'dashboard-tv',
       });

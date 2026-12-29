@@ -118,8 +118,8 @@ echo   SELESAI!
 echo   - Jika muncul pop-up "Allow USB debugging?" di layar TV,
 echo     centang "Always allow from this computer" lalu klik Allow/OK.
 echo   - Setelah status "ADB Lokal AKTIF", laptop/ADB boleh dicabut.
-echo   - URL Server Cloudflare sudah otomatis terisi:
-echo     https://aston-inn-mataram-dashboard.mataramit.workers.dev
+echo   - URL Server sudah otomatis terisi:
+echo     https://astonim.my.id
 echo   - Masukkan 6-digit Pairing Code lalu klik "Hubungkan TV ke Server".
 echo ==============================================================
 echo.

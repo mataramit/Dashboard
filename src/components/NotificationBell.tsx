@@ -265,6 +265,8 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const onNavigateRef = useRef(onNavigate);
   const onUnreadByTabChangeRef = useRef(onUnreadByTabChange);
   const lastPublishedCountsKeyRef = useRef('');
+  const lastFocusCheckRef = useRef(0);
+  const lastPushVerifyRef = useRef(0);
 
   onNavigateRef.current = onNavigate;
   onUnreadByTabChangeRef.current = onUnreadByTabChange;
@@ -472,19 +474,29 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     onUnreadByTabChangeRef.current?.({});
     setError(null);
     setPushFeedback(null);
+    const nowInit = Date.now();
+    lastFocusCheckRef.current = nowInit;
+    lastPushVerifyRef.current = nowInit;
     void loadNotifications(false);
     void syncPushStatus();
 
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
+        lastFocusCheckRef.current = Date.now();
         void loadNotifications(false);
       }
-    }, 120_000);
+    }, 300_000);
 
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusCheckRef.current < 60_000) return;
+      lastFocusCheckRef.current = now;
       void loadNotifications(false);
-      void syncPushStatus();
+      if (now - lastPushVerifyRef.current >= 30 * 60_000) {
+        lastPushVerifyRef.current = now;
+        void syncPushStatus();
+      }
     };
     window.addEventListener('focus', handleFocusOrVisible);
     document.addEventListener('visibilitychange', handleFocusOrVisible);
@@ -545,8 +557,15 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    void loadNotifications(itemsLengthRef.current === 0);
-    void syncPushStatus();
+    const now = Date.now();
+    if (itemsLengthRef.current === 0 || now - lastFocusCheckRef.current >= 30_000) {
+      lastFocusCheckRef.current = now;
+      void loadNotifications(itemsLengthRef.current === 0);
+    }
+    if (now - lastPushVerifyRef.current >= 5 * 60_000) {
+      lastPushVerifyRef.current = now;
+      void syncPushStatus();
+    }
 
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
       if (

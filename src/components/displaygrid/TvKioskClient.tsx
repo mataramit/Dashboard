@@ -62,7 +62,22 @@ export function TvKioskClient() {
 
   useEffect(() => {
     if (!device?.id) return;
-    const interval = setInterval(async () => {
+    let cancelled = false;
+    let timer: number | null = null;
+    let consecutiveFailures = 0;
+    const BASE_HEARTBEAT_MS = 60_000;
+    const QUOTA_BACKOFF_MS = 5 * 60_000;
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      const jitter = Math.floor(Math.random() * 5_000);
+      timer = window.setTimeout(() => {
+        void runHeartbeat();
+      }, delayMs + jitter);
+    };
+
+    const runHeartbeat = async () => {
+      if (cancelled) return;
       try {
         const navAny = navigator as Navigator & {
           deviceMemory?: number;
@@ -81,7 +96,10 @@ export function TvKioskClient() {
           latencyMs,
           linkSpeedMbps,
         });
-        setDevice(res.device);
+        consecutiveFailures = 0;
+        if (!cancelled) {
+          setDevice(res.device);
+        }
 
         for (const cmd of res.commands) {
           setLastCommandNotice(`Remote command received: ${cmd.type}`);
@@ -90,12 +108,32 @@ export function TvKioskClient() {
             setTimeout(() => window.location.reload(), 600);
           }
         }
-      } catch {
-        // retry on next interval
+        scheduleNext(BASE_HEARTBEAT_MS);
+      } catch (err) {
+        consecutiveFailures += 1;
+        const status = (err as { status?: number })?.status;
+        if (status === 429) {
+          const delay = Math.min(
+            QUOTA_BACKOFF_MS * Math.pow(2, Math.min(consecutiveFailures - 1, 2)),
+            30 * 60_000
+          );
+          scheduleNext(delay);
+          return;
+        }
+        const backoff = Math.min(
+          BASE_HEARTBEAT_MS * Math.pow(2, Math.min(consecutiveFailures, 4)),
+          15 * 60_000
+        );
+        scheduleNext(backoff);
       }
-    }, 5000);
+    };
 
-    return () => clearInterval(interval);
+    scheduleNext(BASE_HEARTBEAT_MS);
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
   }, [device?.id]);
 
   if (!device) {

@@ -66,6 +66,8 @@ interface HkRoomInspectionPanelProps {
   onPreviewPhoto: (photo: { src: string; caption: string }) => void;
   onNotify: (msg: string) => void;
   onError: (msg: string | null) => void;
+  hideApprovalTab?: boolean;
+  approvalOnly?: boolean;
 }
 
 const MAX_PHOTOS_PER_ITEM = 3;
@@ -152,6 +154,8 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   onPreviewPhoto,
   onNotify,
   onError,
+  hideApprovalTab = false,
+  approvalOnly = false,
 }) => {
   const sections: HkRoomSectionTemplate[] = useMemo(
     () => snapshot.roomSections ?? [],
@@ -167,18 +171,27 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   );
 
   const [mode, setMode] = useState<RoomMode>(() =>
-    canRoomLeader && pendingInspections.length > 0
+    approvalOnly
       ? 'approval'
-      : canRoom
-        ? 'form'
-        : 'report'
+      : !hideApprovalTab && canRoomLeader && pendingInspections.length > 0
+        ? 'approval'
+        : canRoom
+          ? 'form'
+          : 'report'
   );
 
   useEffect(() => {
+    if (approvalOnly) {
+      if (mode !== 'approval') setMode('approval');
+      return;
+    }
     if (mode === 'form' && !canRoom) setMode('report');
-    else if (mode === 'approval' && !canRoomLeader) setMode(canRoom ? 'form' : 'report');
-    else if (mode === 'settings' && !canSettings) setMode(canRoom ? 'form' : 'report');
-  }, [canRoom, canRoomLeader, canSettings, mode]);
+    else if (mode === 'approval' && (hideApprovalTab || !canRoomLeader)) {
+      setMode(canRoom ? 'form' : 'report');
+    } else if (mode === 'settings' && !canSettings) {
+      setMode(canRoom ? 'form' : 'report');
+    }
+  }, [approvalOnly, canRoom, canRoomLeader, canSettings, hideApprovalTab, mode]);
 
   // Form State
   const [roomNumber, setRoomNumber] = useState('');
@@ -1178,6 +1191,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   return (
     <div className="space-y-4">
       {/* Mode Header */}
+      {!approvalOnly && (
       <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -1209,7 +1223,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                 <span>Form Inspeksi</span>
               </button>
             )}
-            {canRoomLeader && (
+            {!hideApprovalTab && canRoomLeader && (
               <button
                 type="button"
                 onClick={() => setMode('approval')}
@@ -1263,6 +1277,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
           </div>
         </div>
       </section>
+      )}
 
       {/* ==================================================================== */}
       {/* MODE 1: FORM INSPEKSI                                                */}
@@ -1654,10 +1669,11 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
         <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h4 className="text-sm font-bold text-white">
-                Antrean Approval HK Leader ({pendingInspections.length})
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <BedDouble className="w-4.5 h-4.5 text-[#E7C675]" />
+                <span>Approval Room Inspection ({pendingInspections.length})</span>
               </h4>
-              <p className="text-xs text-slate-300">
+              <p className="text-xs text-slate-300 mt-0.5">
                 Tinjau hasil Room Inspection, catatan remark untuk item No, dan foto lampiran sebelum menyetujui.
               </p>
             </div>

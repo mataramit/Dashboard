@@ -768,7 +768,7 @@ function AdminApp() {
     checkNow: checkPmsNow,
   } = usePmsMonitor(5000);
 
-  const signage = useSignageAdmin(canSignage);
+  const signage = useSignageAdmin(canSignage && activeTab === 'it');
 
   useEffect(() => {
     try {

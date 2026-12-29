@@ -2,9 +2,9 @@
 /**
  * DisplayGrid Hotel TV VLAN ADB Relay
  * Auto-syncs real TVs registered in DisplayGrid, or accepts manual flags:
- *   node hotel-adb-relay.mjs --server https://aston-inn-mataram-dashboard.mataramit.workers.dev
- *   node hotel-adb-relay.mjs --server https://aston-inn-mataram-dashboard.mataramit.workers.dev --tv TV-309=172.131.0.249
- *   node hotel-adb-relay.mjs --server https://aston-inn-mataram-dashboard.mataramit.workers.dev --range 192.168.50.101-230
+ *   node hotel-adb-relay.mjs --server https://astonim.my.id
+ *   node hotel-adb-relay.mjs --server https://astonim.my.id --tv TV-309=172.131.0.249
+ *   node hotel-adb-relay.mjs --server https://astonim.my.id --range 192.168.50.101-230
  */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,7 +17,7 @@ const positionalServer = args.find((arg) => /^https?:\/\//i.test(arg));
 const rawServer =
   serverIdx !== -1 && args[serverIdx + 1]
     ? args[serverIdx + 1]
-    : positionalServer || 'https://aston-inn-mataram-dashboard.mataramit.workers.dev';
+    : positionalServer || 'https://astonim.my.id';
 const SERVER = rawServer.trim().replace(/\/+$/, '').replace(/\/ris$/i, '');
 
 const CLI_TV_MAP = args
@@ -68,9 +68,17 @@ async function applyLockPolicy(target, policy) {
   await adb(target, ['shell', 'pm', lockSettings ? 'disable-user' : 'enable', ...(lockSettings ? ['--user', '0'] : []), 'com.android.tv.settings']).catch(() => {});
 }
 
+let quotaBlockedUntil = 0;
+
 async function fetchRegisteredTvTargets() {
+  if (Date.now() < quotaBlockedUntil) return [];
   try {
     const res = await fetch(`${SERVER}/api/fleet`);
+    if (res.status === 429) {
+      quotaBlockedUntil = Date.now() + 5 * 60_000;
+      console.warn('[Relay] Kuota server (HTTP 429) tercapai, jeda 5 menit.');
+      return [];
+    }
     if (!res.ok) return [];
     const data = await res.json();
     const devices = Array.isArray(data?.devices) ? data.devices : [];
@@ -88,6 +96,7 @@ async function fetchRegisteredTvTargets() {
 }
 
 async function pollDevice({ deviceId, target }) {
+  if (Date.now() < quotaBlockedUntil) return;
   const adbTarget = normalizeTarget(target);
   if (!adbTarget) return;
   const ipOnly = adbTarget.split(':')[0];
@@ -131,6 +140,12 @@ async function pollDevice({ deviceId, target }) {
         installedApps,
       }),
     });
+    if (res.status === 429) {
+      quotaBlockedUntil = Date.now() + 5 * 60_000;
+      console.warn(`[Relay] [${deviceId}] HTTP 429 diterima, jeda semua request 5 menit.`);
+      return;
+    }
+    if (!res.ok) return;
     const data = await res.json();
     for (const cmd of data.commands || []) {
       if (cmd.type === 'clear_app_data' && cmd.payload?.packageName && !isExcludedClearDataPkg(cmd.payload.packageName)) {
@@ -161,7 +176,14 @@ async function pollDevice({ deviceId, target }) {
 
 let lastSummary = '';
 
+const NORMAL_CYCLE_MS = 60_000;
+
 async function runCycle() {
+  if (Date.now() < quotaBlockedUntil) {
+    const waitMs = Math.max(NORMAL_CYCLE_MS, quotaBlockedUntil - Date.now());
+    setTimeout(runCycle, waitMs);
+    return;
+  }
   const targets = CLI_TV_MAP.length > 0 ? CLI_TV_MAP : await fetchRegisteredTvTargets();
   const summary = targets.map((t) => `${t.deviceId}=${normalizeTarget(t.target)}`).join(', ');
   if (summary !== lastSummary) {
@@ -173,13 +195,13 @@ async function runCycle() {
     }
   }
   await Promise.all(targets.map(pollDevice));
+  setTimeout(runCycle, NORMAL_CYCLE_MS);
 }
 
 console.log(
   CLI_TV_MAP.length > 0
-    ? `DisplayGrid Hotel LAN ADB Relay running against ${SERVER} for ${CLI_TV_MAP.length} TV(s)...`
-    : `DisplayGrid Hotel LAN ADB Relay (Auto-Sync) running against ${SERVER}...`
+    ? `DisplayGrid Hotel LAN ADB Relay running against ${SERVER} for ${CLI_TV_MAP.length} TV(s) (interval 60s)...`
+    : `DisplayGrid Hotel LAN ADB Relay (Auto-Sync) running against ${SERVER} (interval 60s)...`
 );
 
 runCycle();
-setInterval(runCycle, 10000);

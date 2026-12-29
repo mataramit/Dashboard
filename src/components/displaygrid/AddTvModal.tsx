@@ -110,7 +110,7 @@ export function AddTvModal({ open, groups, onClose, onEnrollTv, onCreateGroup }:
   const apkServerUrl =
     typeof window !== 'undefined' && !isLocalOrPreview
       ? window.location.origin
-      : 'https://aston-inn-mataram-dashboard.mataramit.workers.dev';
+      : 'https://astonim.my.id';
 
   const tvUrl = enrolledDevice
     ? `${apkServerUrl}/tv?code=${enrolledDevice.pairingCode}`

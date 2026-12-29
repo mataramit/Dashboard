@@ -99,17 +99,22 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
     setPayload(data);
   }, []);
 
-  const fetchPlaylist = useCallback(async () => {
+  const fetchPlaylist = useCallback(async (): Promise<'ok' | 'quota' | 'error'> => {
     try {
       const res = await fetch(
         `/api/signage/screen/${encodeURIComponent(slug)}`,
-        { cache: 'no-store' }
+        { cache: 'default' }
       );
-      if (!res.ok) return;
+      if (res.status === 429) {
+        return 'quota';
+      }
+      if (!res.ok) return 'error';
       const data = (await res.json()) as PublicScreenPayload;
       applyPayloadIfChanged(data);
+      return 'ok';
     } catch {
       // Keep previous playlist cached on transient network drop
+      return 'error';
     }
   }, [slug, applyPayloadIfChanged]);
 
@@ -117,18 +122,65 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
     let cancelled = false;
     let source: EventSource | null = null;
     let reconnectTimer: number | null = null;
+    let pollTimer: number | null = null;
+    let sseFailures = 0;
+    let sseDisabledForQuota = false;
+    let quotaBackoffMs = 5 * 60_000;
+    const MAX_SSE_RETRIES = 3;
+    const NORMAL_POLL_MS = 5 * 60_000;
+    const FALLBACK_POLL_MS = 3 * 60_000;
 
-    lastSignatureRef.current = '';
-    fetchPlaylist();
+    const clearTimers = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const schedulePoll = (delayMs: number) => {
+      if (cancelled) return;
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+      }
+      const jitter = Math.floor(Math.random() * 15_000);
+      pollTimer = window.setTimeout(async () => {
+        pollTimer = null;
+        if (cancelled) return;
+        const status = await fetchPlaylist();
+        if (cancelled) return;
+        if (status === 'quota') {
+          sseDisabledForQuota = true;
+          source?.close();
+          source = null;
+          quotaBackoffMs = Math.min(quotaBackoffMs * 2, 30 * 60_000);
+          schedulePoll(quotaBackoffMs);
+          return;
+        }
+        quotaBackoffMs = 5 * 60_000;
+        if (status === 'ok' && sseDisabledForQuota) {
+          sseDisabledForQuota = false;
+          sseFailures = 0;
+          connectSse();
+        }
+        schedulePoll(source ? NORMAL_POLL_MS : FALLBACK_POLL_MS);
+      }, delayMs + jitter);
+    };
 
     const connectSse = () => {
-      if (cancelled) return;
+      if (cancelled || sseDisabledForQuota || sseFailures >= MAX_SSE_RETRIES) {
+        return;
+      }
       source = new EventSource(
         `/api/signage/stream/${encodeURIComponent(slug)}`
       );
 
       source.addEventListener('playlist', (evt) => {
         if (cancelled) return;
+        sseFailures = 0;
         try {
           const data = JSON.parse(
             (evt as MessageEvent<string>).data
@@ -142,29 +194,37 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
       source.onerror = () => {
         source?.close();
         source = null;
-        if (!cancelled && reconnectTimer === null) {
+        sseFailures += 1;
+        if (cancelled || sseDisabledForQuota) return;
+        if (sseFailures >= MAX_SSE_RETRIES) {
+          // Fall back cleanly to low-frequency polling instead of hammering DO
+          schedulePoll(FALLBACK_POLL_MS);
+          return;
+        }
+        // Exponential backoff + jitter: ~15s, ~45s
+        const baseDelay = sseFailures === 1 ? 15_000 : 45_000;
+        const jitter = Math.floor(Math.random() * 10_000);
+        if (reconnectTimer === null) {
           reconnectTimer = window.setTimeout(() => {
             reconnectTimer = null;
             connectSse();
-          }, 4000);
+          }, baseDelay + jitter);
         }
       };
     };
 
-    connectSse();
-
-    // Re-evaluate date and time-window schedules right after every minute boundary
-    let minuteTimeout: number | null = null;
-    const scheduleNextMinuteRefresh = () => {
+    lastSignatureRef.current = '';
+    void (async () => {
+      const initialStatus = await fetchPlaylist();
       if (cancelled) return;
-      const msToNextMinute = 60500 - (Date.now() % 60000);
-      minuteTimeout = window.setTimeout(() => {
-        if (cancelled) return;
-        fetchPlaylist();
-        scheduleNextMinuteRefresh();
-      }, msToNextMinute);
-    };
-    scheduleNextMinuteRefresh();
+      if (initialStatus === 'quota') {
+        sseDisabledForQuota = true;
+        schedulePoll(quotaBackoffMs);
+        return;
+      }
+      connectSse();
+      schedulePoll(NORMAL_POLL_MS);
+    })();
 
     const clockTick = window.setInterval(() => {
       setNowClock(new Date());
@@ -173,8 +233,7 @@ export const TvSignagePlayer: React.FC<TvSignagePlayerProps> = ({
     return () => {
       cancelled = true;
       source?.close();
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      if (minuteTimeout !== null) window.clearTimeout(minuteTimeout);
+      clearTimers();
       window.clearInterval(clockTick);
     };
   }, [slug, fetchPlaylist, applyPayloadIfChanged]);

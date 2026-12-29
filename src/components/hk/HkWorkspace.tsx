@@ -83,8 +83,9 @@ import { HkRoomInspectionPanel } from './HkRoomInspectionPanel';
 import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 
 export type HkSubTab = 'pa' | 'room' | 'leader' | 'report' | 'settings';
-type HkMainTab = 'pa' | 'room';
-type PaMode = 'checklist' | 'approval' | 'report' | 'settings';
+type HkMainTab = 'pa' | 'room' | 'approval';
+type PaMode = 'checklist' | 'report' | 'settings';
+type ApprovalFilter = 'all' | 'pa' | 'room';
 
 interface HkWorkspaceProps {
   user: AuthUserSession | null;
@@ -158,6 +159,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     perms.has('hk-room-leader') ||
     perms.has('hk-settings');
   const canRoomLeader = isOwner || perms.has('hk-room-leader');
+  const canAnyApproval = canLeader || canRoomLeader;
   const canSettings = isOwner || perms.has('hk-settings');
 
   const availableTabs = useMemo(() => {
@@ -168,15 +170,19 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     if (canRoom) {
       list.push({ id: 'room', label: 'Room Inspection' });
     }
+    if (canAnyApproval) {
+      list.push({ id: 'approval', label: 'Approval' });
+    }
     return list;
-  }, [canPa, canRoom]);
+  }, [canAnyApproval, canPa, canRoom]);
 
   const [activeSubTab, setActiveSubTab] = useState<HkMainTab>(() =>
-    canPa ? 'pa' : 'room'
+    canPa ? 'pa' : canRoom ? 'room' : 'approval'
   );
   const [paMode, setPaMode] = useState<PaMode>(() =>
-    canPa ? 'checklist' : canLeader ? 'approval' : 'report'
+    canPa ? 'checklist' : 'report'
   );
+  const [approvalFilter, setApprovalFilter] = useState<ApprovalFilter>('all');
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [activeShift, setActiveShift] = useState<HkShiftKey>(() =>
     detectDefaultShiftByWita()
@@ -281,9 +287,11 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       return;
     }
     if (requestedSubTab.tab === 'leader') {
-      if (canLeader && canPa) {
-        setActiveSubTab('pa');
-        setPaMode('approval');
+      if (canAnyApproval) {
+        setActiveSubTab('approval');
+        if (canLeader && !canRoomLeader) setApprovalFilter('pa');
+        else if (!canLeader && canRoomLeader) setApprovalFilter('room');
+        else setApprovalFilter('all');
       }
       return;
     }
@@ -305,7 +313,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       setActiveSubTab('pa');
       setPaMode('checklist');
     }
-  }, [canLeader, canPa, canRoom, canSettings, requestedSubTab]);
+  }, [canAnyApproval, canLeader, canPa, canRoom, canRoomLeader, canSettings, requestedSubTab]);
 
   useEffect(() => {
     if (!availableTabs.some((t) => t.id === activeSubTab) && availableTabs[0]) {
@@ -314,9 +322,8 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
   }, [activeSubTab, availableTabs]);
 
   useEffect(() => {
-    if (paMode === 'approval' && !canLeader) setPaMode('checklist');
-    else if (paMode === 'settings' && !canSettings) setPaMode('checklist');
-  }, [canLeader, canSettings, paMode]);
+    if (paMode === 'settings' && !canSettings) setPaMode('checklist');
+  }, [canSettings, paMode]);
 
   const loadState = useCallback(
     async (dateOverride?: string, silent = false) => {
@@ -1124,16 +1131,15 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Top HK Module Tabs: PA & Room Inspection */}
+        {/* Top HK Module Tabs: PA, Room Inspection & Unified Approval */}
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#1E3A63]">
           {availableTabs.map((tab) => {
             const active = activeSubTab === tab.id;
+            const totalPendingApproval =
+              (canLeader ? pendingLeaderCount : 0) +
+              (canRoomLeader ? snapshot?.pendingRoomApprovalsCount ?? 0 : 0);
             const badgeCount =
-              tab.id === 'pa' && canLeader
-                ? pendingLeaderCount
-                : tab.id === 'room' && canRoomLeader
-                  ? snapshot?.pendingRoomApprovalsCount ?? 0
-                  : undefined;
+              tab.id === 'approval' ? totalPendingApproval : undefined;
             return (
               <button
                 key={tab.id}
@@ -1147,6 +1153,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
               >
                 {tab.id === 'pa' && <ClipboardCheck className="w-4 h-4" />}
                 {tab.id === 'room' && <BedDouble className="w-4 h-4" />}
+                {tab.id === 'approval' && <ShieldCheck className="w-4 h-4" />}
                 <span>{tab.label}</span>
                 {typeof badgeCount === 'number' && badgeCount > 0 && (
                   <span
@@ -1215,15 +1222,119 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
           onPreviewPhoto={(photo) => setPreviewPhoto(photo)}
           onNotify={(msg) => setNotice(msg)}
           onError={(msg) => setError(msg)}
+          hideApprovalTab
         />
       )}
 
       {/* ==================================================================== */}
-      {/* SUB-MENU: PA · PUBLIC AREA (CHECKLIST / APPROVAL / LAPORAN / SETTING)*/}
+      {/* UNIFIED APPROVAL MENU (PA + ROOM)                                    */}
       {/* ==================================================================== */}
-      {activeSubTab === 'pa' && canPa && snapshot && (
+      {activeSubTab === 'approval' && canAnyApproval && snapshot && (
+        <div className="space-y-4">
+          <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#D4A853]/15 border border-[#D4A853]/40 flex items-center justify-center">
+                  <ShieldCheck className="w-4.5 h-4.5 text-[#E7C675]" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-white">
+                    Approval Housekeeping (PA &amp; Room)
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Semua antrean persetujuan Public Area dan Room Inspection dalam 1 menu.
+                  </p>
+                </div>
+              </div>
+
+              {canLeader && canRoomLeader && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      {
+                        id: 'all' as const,
+                        label: 'Semua',
+                        count:
+                          pendingLeaderCount +
+                          (snapshot.pendingRoomApprovalsCount ?? 0),
+                      },
+                      {
+                        id: 'pa' as const,
+                        label: 'PA',
+                        count: pendingLeaderCount,
+                      },
+                      {
+                        id: 'room' as const,
+                        label: 'Room',
+                        count: snapshot.pendingRoomApprovalsCount ?? 0,
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = approvalFilter === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setApprovalFilter(opt.id)}
+                        className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#D4A853] text-[#081428]'
+                            : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {opt.count > 0 && (
+                          <span
+                            className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center tabular-nums ${
+                              active
+                                ? 'bg-[#081428] text-[#E7C675]'
+                                : 'bg-amber-400 text-[#081428]'
+                            }`}
+                          >
+                            {opt.count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {canRoomLeader && (approvalFilter === 'all' || approvalFilter === 'room') && (
+            <HkRoomInspectionPanel
+              user={user}
+              snapshot={snapshot}
+              canRoom={canRoom}
+              canRoomLeader={canRoomLeader}
+              canSettings={canSettings}
+              currentActorKey={currentActorKey}
+              onSnapshotUpdate={(next) => {
+                setSnapshot(next);
+                syncSheetsStateFromSnapshot(next);
+              }}
+              onPreviewPhoto={(photo) => setPreviewPhoto(photo)}
+              onNotify={(msg) => setNotice(msg)}
+              onError={(msg) => setError(msg)}
+              approvalOnly
+            />
+          )}
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* SUB-MENU: PA · PUBLIC AREA (CHECKLIST / LAPORAN / SETTING)           */}
+      {/* & PA APPROVAL BLOCK (when activeSubTab === 'approval')               */}
+      {/* ==================================================================== */}
+      {((activeSubTab === 'pa' && canPa) ||
+        (activeSubTab === 'approval' &&
+          canLeader &&
+          (approvalFilter === 'all' || approvalFilter === 'pa'))) &&
+        snapshot && (
         <div className="space-y-4">
           {/* PA Mode Header (matches Room Inspection structure) */}
+          {activeSubTab === 'pa' && canPa && (
           <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -1253,31 +1364,6 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                   <ClipboardCheck className="w-3.5 h-3.5" />
                   <span>Checklist PA</span>
                 </button>
-                {canLeader && (
-                  <button
-                    type="button"
-                    onClick={() => setPaMode('approval')}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      paMode === 'approval'
-                        ? 'bg-[#D4A853] text-[#081428]'
-                        : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Approval Leader</span>
-                    {pendingLeaderCount > 0 && (
-                      <span
-                        className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center ${
-                          paMode === 'approval'
-                            ? 'bg-[#081428] text-[#E7C675]'
-                            : 'bg-amber-400 text-[#081428]'
-                        }`}
-                      >
-                        {pendingLeaderCount}
-                      </span>
-                    )}
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => setPaMode('report')}
@@ -1307,11 +1393,12 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
               </div>
             </div>
           </section>
+          )}
 
       {/* ==================================================================== */}
       {/* PA MODE 1: CHECKLIST (PAGI / SORE / MALAM + PARTIAL SUBMIT)          */}
       {/* ==================================================================== */}
-      {paMode === 'checklist' && currentShiftSummary && (
+      {activeSubTab === 'pa' && canPa && paMode === 'checklist' && currentShiftSummary && (
         <div className="space-y-4">
           {/* Date & Shift Section Selector */}
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
@@ -1468,7 +1555,10 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 {canLeader && (
                   <button
                     type="button"
-                    onClick={() => setPaMode('approval')}
+                    onClick={() => {
+                      setActiveSubTab('approval');
+                      setApprovalFilter('pa');
+                    }}
                     className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <ShieldCheck className="w-4 h-4" />
@@ -1498,7 +1588,10 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 {canLeader && (
                   <button
                     type="button"
-                    onClick={() => setPaMode('approval')}
+                    onClick={() => {
+                      setActiveSubTab('approval');
+                      setApprovalFilter('pa');
+                    }}
                     className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
                     <ShieldCheck className="w-4 h-4" />
@@ -1515,7 +1608,10 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setPaMode('approval')}
+                  onClick={() => {
+                    setActiveSubTab('approval');
+                    setApprovalFilter('pa');
+                  }}
                   className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-[#E7C675] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
                   <ShieldCheck className="w-4 h-4" />
@@ -2060,18 +2156,20 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       {/* ==================================================================== */}
       {/* PA MODE 2: LEADER APPROVAL QUEUE & VERIFICATION                      */}
       {/* ==================================================================== */}
-      {paMode === 'approval' && canLeader && (
+      {activeSubTab === 'approval' &&
+        canLeader &&
+        (approvalFilter === 'all' || approvalFilter === 'pa') && (
         <div className="space-y-4">
           {/* Pending & In-Progress Queue Across Dates */}
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-white flex items-center gap-2">
-                  <ShieldCheck className="w-5 h-5 text-[#E7C675]" />
-                  <span>Antrian Review & Approval HK Leader</span>
+                  <ClipboardCheck className="w-4.5 h-4.5 text-[#E7C675]" />
+                  <span>Approval PA · Public Area</span>
                 </h2>
                 <p className="text-xs text-slate-300 mt-0.5">
-                  Periksa hasil kerja tim PA (Yes/No, catatan & foto bukti) lalu klik Approve agar status berubah menjadi Done.
+                  Periksa hasil kerja tim PA (Yes/No, catatan &amp; foto bukti) lalu klik Approve agar status berubah menjadi Done.
                 </p>
               </div>
               <label className="inline-flex items-center gap-2 text-xs text-slate-300">
@@ -2618,7 +2716,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       {/* ==================================================================== */}
       {/* PA MODE 3: BEAUTIFUL REPORT + EXCEL / PDF / GSHEET / PRINT           */}
       {/* ==================================================================== */}
-      {paMode === 'report' && (
+      {activeSubTab === 'pa' && canPa && paMode === 'report' && (
         <HkReportPrintView
           todayDate={snapshot.todayDate}
           reportDate={effectiveDate}
@@ -2632,7 +2730,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       {/* ==================================================================== */}
       {/* PA MODE 4: PENGATURAN PERTANYAAN & AREA PA                           */}
       {/* ==================================================================== */}
-      {paMode === 'settings' && canSettings && (
+      {activeSubTab === 'pa' && canPa && paMode === 'settings' && canSettings && (
         <div className="space-y-4">
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
             <div>

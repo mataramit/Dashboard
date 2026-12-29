@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">Aston TV Agent</string>
     <string name="device_admin_desc">Manages Aston Inn Mataram Google TV settings lock, Wi-Fi lock, and guest streaming app cleanup.</string>
-    <string name="default_server_url">https://aston-inn-mataram-dashboard.mataramit.workers.dev</string>
+    <string name="default_server_url">https://astonim.my.id</string>
 </resources>

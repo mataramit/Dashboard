@@ -78,24 +78,27 @@ export function useSignageAdmin(enabled = true) {
     setDriveConnected(Boolean(getInMemoryDriveAccessToken()));
   }, [enabled]);
 
-  const fetchState = useCallback(async () => {
+  const fetchState = useCallback(async (): Promise<'ok' | 'quota' | 'error'> => {
     if (!enabled) {
       setIsLoading(false);
-      return;
+      return 'ok';
     }
     try {
       const res = await authFetch('/api/signage/state', { cache: 'no-store' });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || 'Gagal memuat data signage.');
+        setError(body.error || 'Gagal memuat data signage.');
+        return res.status === 429 ? 'quota' : 'error';
       }
       const data = (await res.json()) as SignageStatePayload;
       setState(data);
       setError(null);
+      return 'ok';
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Gagal memuat data signage.'
       );
+      return 'error';
     } finally {
       setIsLoading(false);
     }
@@ -103,9 +106,7 @@ export function useSignageAdmin(enabled = true) {
 
   useEffect(() => {
     if (!enabled) {
-      setState({ screens: [], events: [], connectedScreenSlugs: [] });
       setIsLoading(false);
-      setError(null);
       return;
     }
 
@@ -114,21 +115,33 @@ export function useSignageAdmin(enabled = true) {
     let reconnectTimer: number | null = null;
     let pollTimer: number | null = null;
     let consecutiveSseErrors = 0;
+    let quotaPaused = false;
 
     setIsLoading(true);
-    fetchState();
 
-    const startPollingFallback = () => {
+    const startPollingFallback = (delayMs = 120_000) => {
       if (cancelled || pollTimer !== null) return;
-      pollTimer = window.setInterval(() => {
-        if (!cancelled && document.visibilityState === 'visible') {
-          void fetchState();
+      pollTimer = window.setTimeout(async () => {
+        pollTimer = null;
+        if (cancelled) return;
+        if (document.visibilityState !== 'visible') {
+          startPollingFallback(120_000);
+          return;
         }
-      }, 30_000);
+        const status = await fetchState();
+        if (cancelled) return;
+        if (status === 'quota') {
+          quotaPaused = true;
+          startPollingFallback(5 * 60_000);
+          return;
+        }
+        quotaPaused = false;
+        startPollingFallback(120_000);
+      }, delayMs);
     };
 
     const connectSse = () => {
-      if (cancelled) return;
+      if (cancelled || quotaPaused) return;
       source = new EventSource('/api/signage/stream/__admin__', {
         withCredentials: true,
       });
@@ -153,19 +166,28 @@ export function useSignageAdmin(enabled = true) {
         source = null;
         consecutiveSseErrors += 1;
         if (consecutiveSseErrors >= 2) {
-          startPollingFallback();
+          startPollingFallback(120_000);
           return;
         }
-        if (!cancelled && reconnectTimer === null) {
+        if (!cancelled && !quotaPaused && reconnectTimer === null) {
           reconnectTimer = window.setTimeout(() => {
             reconnectTimer = null;
             connectSse();
-          }, 3000);
+          }, 10_000);
         }
       };
     };
 
-    connectSse();
+    void (async () => {
+      const initial = await fetchState();
+      if (cancelled) return;
+      if (initial === 'quota') {
+        quotaPaused = true;
+        startPollingFallback(5 * 60_000);
+        return;
+      }
+      connectSse();
+    })();
 
     return () => {
       cancelled = true;
@@ -174,7 +196,7 @@ export function useSignageAdmin(enabled = true) {
         window.clearTimeout(reconnectTimer);
       }
       if (pollTimer !== null) {
-        window.clearInterval(pollTimer);
+        window.clearTimeout(pollTimer);
       }
     };
   }, [enabled, fetchState]);

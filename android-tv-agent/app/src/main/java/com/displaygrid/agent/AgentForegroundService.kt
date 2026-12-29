@@ -7,12 +7,15 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
@@ -40,25 +43,47 @@ class AgentForegroundService : Service() {
 
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private var heartbeatTask: ScheduledFuture<*>? = null
+    private val screenOnReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_ON) {
+                scheduleBootVolumeApply(context)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         startForegroundCompat()
+        registerReceiver(screenOnReceiver, IntentFilter(Intent.ACTION_SCREEN_ON))
         startHeartbeatLoop()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundCompat()
-        if (heartbeatTask == null || heartbeatTask?.isCancelled == true) {
-            startHeartbeatLoop()
-        } else {
-            executor.execute { sendHeartbeatOnce() }
+        if (intent?.getBooleanExtra(EXTRA_APPLY_BOOT_VOLUME, false) == true) {
+            scheduleBootVolumeApply(this)
+        }
+        val volumeOnly = intent?.getBooleanExtra(EXTRA_VOLUME_ONLY, false) == true
+        if (!volumeOnly) {
+            if (heartbeatTask == null || heartbeatTask?.isCancelled == true) {
+                startHeartbeatLoop()
+            } else {
+                executor.execute { sendHeartbeatOnce() }
+            }
         }
         return START_STICKY
     }
 
+    private fun scheduleBootVolumeApply(context: Context) {
+        applyDefaultVolume(context)
+        // Re-apply after 3s because some Google TV audio HALs reset volume shortly after boot/wake
+        executor.schedule({ applyDefaultVolume(context) }, 3L, TimeUnit.SECONDS)
+        executor.schedule({ applyDefaultVolume(context) }, 8L, TimeUnit.SECONDS)
+    }
+
     override fun onDestroy() {
+        runCatching { unregisterReceiver(screenOnReceiver) }
         heartbeatTask?.cancel(true)
         executor.shutdownNow()
         super.onDestroy()
@@ -84,8 +109,8 @@ class AgentForegroundService : Service() {
         heartbeatTask?.cancel(false)
         heartbeatTask = executor.scheduleWithFixedDelay(
             { sendHeartbeatOnce() },
-            1L,
-            8L,
+            2L,
+            60L,
             TimeUnit.SECONDS
         )
     }
@@ -451,13 +476,39 @@ class AgentForegroundService : Service() {
         const val KEY_LAST_STATUS = "last_status"
         const val KEY_LAST_SYNC = "last_sync"
         const val ACTION_STATUS_UPDATE = "com.displaygrid.agent.STATUS_UPDATE"
-        const val DEFAULT_SERVER_URL = "https://aston-inn-mataram-dashboard.mataramit.workers.dev"
+        const val DEFAULT_SERVER_URL = "https://astonim.my.id"
 
         private const val CHANNEL_ID = "displaygrid_agent_channel"
         private const val NOTIF_ID = 3091
+        const val DEFAULT_BOOT_VOLUME = 10
+        const val EXTRA_APPLY_BOOT_VOLUME = "apply_boot_volume"
+        const val EXTRA_VOLUME_ONLY = "volume_only"
 
-        fun start(context: Context) {
-            val intent = Intent(context, AgentForegroundService::class.java)
+        fun applyDefaultVolume(context: Context, targetLevel: Int = DEFAULT_BOOT_VOLUME) {
+            runCatching {
+                val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                if (maxVol <= 0) return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                }
+                val safeVol = targetLevel.coerceIn(0, maxVol)
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, safeVol, 0)
+            }
+        }
+
+        fun start(context: Context, applyBootVolume: Boolean = false) {
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                if (applyBootVolume) putExtra(EXTRA_APPLY_BOOT_VOLUME, true)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun startVolumeOnly(context: Context) {
+            val intent = Intent(context, AgentForegroundService::class.java).apply {
+                putExtra(EXTRA_APPLY_BOOT_VOLUME, true)
+                putExtra(EXTRA_VOLUME_ONLY, true)
+            }
             ContextCompat.startForegroundService(context, intent)
         }
 

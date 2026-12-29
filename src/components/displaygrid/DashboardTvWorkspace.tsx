@@ -71,67 +71,79 @@ export function DashboardTvWorkspace({
   useEffect(() => {
     let active = true;
     let pollTimer: number | null = null;
+    let eventSource: EventSource | null = null;
     let sseErrors = 0;
+
+    const scheduleFallbackPoll = (delayMs = 120_000) => {
+      if (!active || pollTimer !== null) return;
+      pollTimer = window.setTimeout(() => {
+        pollTimer = null;
+        if (!active) return;
+        if (document.visibilityState !== 'visible') {
+          scheduleFallbackPoll(120_000);
+          return;
+        }
+        fleetApi
+          .getFleet()
+          .then((data) => {
+            if (active) {
+              setSnapshot(data);
+              setLoading(false);
+              setError(null);
+            }
+            scheduleFallbackPoll(120_000);
+          })
+          .catch((err) => {
+            const status = (err as { status?: number })?.status;
+            scheduleFallbackPoll(status === 429 ? 5 * 60_000 : 120_000);
+          });
+      }, delayMs);
+    };
 
     fleetApi
       .getFleet()
       .then((data) => {
-        if (active) {
-          setSnapshot(data);
-          setLoading(false);
-        }
+        if (!active) return;
+        setSnapshot(data);
+        setLoading(false);
+
+        eventSource = new EventSource('/api/stream', { withCredentials: true });
+        eventSource.addEventListener('snapshot', (ev) => {
+          sseErrors = 0;
+          try {
+            const parsed = JSON.parse((ev as MessageEvent).data) as FleetSnapshot;
+            if (active) {
+              setSnapshot(parsed);
+              setLoading(false);
+              setError(null);
+            }
+          } catch {
+            // ignore malformed chunk
+          }
+        });
+
+        eventSource.onerror = () => {
+          sseErrors += 1;
+          if (sseErrors >= 2) {
+            eventSource?.close();
+            eventSource = null;
+            scheduleFallbackPoll(120_000);
+          }
+        };
       })
       .catch((err) => {
-        if (active) {
-          setError(err instanceof Error ? err.message : appLabels.connectErrorDesc);
-          setLoading(false);
-        }
+        if (!active) return;
+        setError(err instanceof Error ? err.message : appLabels.connectErrorDesc);
+        setLoading(false);
+        const status = (err as { status?: number })?.status;
+        scheduleFallbackPoll(status === 429 ? 5 * 60_000 : 120_000);
       });
-
-    const eventSource = new EventSource('/api/stream', { withCredentials: true });
-    eventSource.addEventListener('snapshot', (ev) => {
-      sseErrors = 0;
-      try {
-        const parsed = JSON.parse((ev as MessageEvent).data) as FleetSnapshot;
-        if (active) {
-          setSnapshot(parsed);
-          setLoading(false);
-          setError(null);
-        }
-      } catch {
-        // ignore malformed chunk
-      }
-    });
-
-    eventSource.onerror = () => {
-      sseErrors += 1;
-      if (sseErrors >= 2) {
-        eventSource.close();
-        if (active && pollTimer === null) {
-          pollTimer = window.setInterval(() => {
-            if (!active || document.visibilityState !== 'visible') return;
-            fleetApi
-              .getFleet()
-              .then((data) => {
-                if (active) {
-                  setSnapshot(data);
-                  setLoading(false);
-                  setError(null);
-                }
-              })
-              .catch(() => {
-                // keep existing snapshot on transient poll errors
-              });
-          }, 30_000);
-        }
-      }
-    };
 
     return () => {
       active = false;
-      eventSource.close();
+      eventSource?.close();
       if (pollTimer !== null) {
-        window.clearInterval(pollTimer);
+        window.clearTimeout(pollTimer);
       }
     };
   }, [appLabels.connectErrorDesc]);

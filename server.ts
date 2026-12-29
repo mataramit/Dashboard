@@ -7412,7 +7412,7 @@ async function startServer() {
       return;
     }
 
-    let requestedServer = 'https://aston-inn-mataram-dashboard.mataramit.workers.dev';
+    let requestedServer = 'https://astonim.my.id';
     if (typeof req.query.server === 'string' && req.query.server.trim()) {
       try {
         const parsed = new URL(req.query.server.trim());
@@ -7424,7 +7424,7 @@ async function startServer() {
           requestedServer = parsed.origin;
         }
       } catch {
-        // fallback to Cloudflare default URL
+        // fallback to default URL
       }
     }
 
@@ -7433,7 +7433,8 @@ async function startServer() {
         const updated = content
           .toString('utf8')
           .replace('https://YOUR-DISPLAYGRID-SERVER-URL', requestedServer)
-          .replace('https://aston-inn-mataram-dashboard.mataramit.workers.dev', requestedServer);
+          .replace('https://aston-inn-mataram-dashboard.mataramit.workers.dev', requestedServer)
+          .replace('https://astonim.my.id', requestedServer);
         return Buffer.from(updated, 'utf8');
       }
       if (relPath.endsWith('.bat')) {

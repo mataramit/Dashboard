@@ -1,0 +1,11 @@
+astonim.my.id {
+    encode gzip zstd
+
+    # Reverse proxy ke server Express lokal (port 3000)
+    # flush_interval -1 agar live SSE (/api/stream, /api/signage/stream/*) tidak tertahan buffer
+    reverse_proxy 127.0.0.1:3000 {
+        flush_interval -1
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+    }
+}

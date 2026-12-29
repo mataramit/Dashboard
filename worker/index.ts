@@ -15,7 +15,7 @@ export { AstonHubDO };
 
 const PROVISION_SCRIPT = `#!/usr/bin/env bash
 # DisplayGrid Hotel Google TV Bulk Provisioning Script (ADB over LAN)
-# Pre-configured for https://aston-inn-mataram-dashboard.mataramit.workers.dev
+# Pre-configured for https://astonim.my.id
 # Usage: ./provision-hotel-tv.sh <TV_IP_ADDRESS> <PAIRING_CODE>
 # Example: ./provision-hotel-tv.sh 192.168.50.101 A8K2P9
 
@@ -102,10 +102,19 @@ const ALLOWED_EXTENSIONS = new Set([
 const MAX_UPLOAD_SIZE_BYTES = 150 * 1024 * 1024;
 const MAX_UPLOAD_FILES = 20;
 
-function jsonResponse(data: unknown, status = 200): Response {
+let doQuotaBlockedUntil = 0;
+
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...extraHeaders,
+    },
   });
 }
 
@@ -462,7 +471,11 @@ async function handleSpeedtestUpload(request: Request): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<Response> {
     const rawUrl = new URL(request.url);
     const originalPathname = rawUrl.pathname;
     const pathname =
@@ -618,8 +631,50 @@ export default {
 
     // 5. Stateful Hubs routed to AstonHubDO (SSE, Fleet, Signage, Auth, Users)
     if (pathname.startsWith('/api/')) {
+      const nowMs = Date.now();
+      if (nowMs < doQuotaBlockedUntil) {
+        return jsonResponse(
+          {
+            error:
+              'Kuota gratis Cloudflare Durable Objects (100.000 request/hari) sedang habis. Kuota akan reset otomatis pukul 08:00 WITA (00:00 UTC), atau upgrade ke Cloudflare Workers Paid ($5/bulan) agar langsung aktif kembali.',
+            code: 'DO_QUOTA_EXCEEDED',
+          },
+          429,
+          { 'Retry-After': '300' }
+        );
+      }
+
+      // Edge-cache public signage playlist lookups so TV refreshes don't wake AstonHubDO
+      const isPublicSignageScreen =
+        method === 'GET' && pathname.startsWith('/api/signage/screen/');
+      const edgeCache =
+        isPublicSignageScreen && typeof caches !== 'undefined'
+          ? (caches as unknown as { default: Cache }).default
+          : null;
+      const cacheKey = isPublicSignageScreen
+        ? new Request(new URL(pathname, url.origin).toString(), { method: 'GET' })
+        : null;
+
+      if (edgeCache && cacheKey) {
+        const cached = await edgeCache.match(cacheKey).catch(() => undefined);
+        if (cached) {
+          return cached;
+        }
+      }
+
       try {
-        return await getHubStub(env).fetch(routedRequest);
+        const doResponse = await getHubStub(env).fetch(routedRequest);
+        if (edgeCache && cacheKey && doResponse.ok) {
+          const cacheHeaders = new Headers(doResponse.headers);
+          cacheHeaders.set('Cache-Control', 'public, max-age=45, s-maxage=45');
+          const finalRes = new Response(doResponse.body, {
+            status: doResponse.status,
+            headers: cacheHeaders,
+          });
+          ctx.waitUntil(edgeCache.put(cacheKey, finalRes.clone()).catch(() => {}));
+          return finalRes;
+        }
+        return doResponse;
       } catch (err) {
         const message =
           err instanceof Error
@@ -632,13 +687,15 @@ export default {
           lower.includes('free tier') ||
           lower.includes('durable objects')
         ) {
+          doQuotaBlockedUntil = Date.now() + 60_000;
           return jsonResponse(
             {
               error:
                 'Kuota gratis Cloudflare Durable Objects (100.000 request/hari) sedang habis. Kuota akan reset otomatis pukul 08:00 WITA (00:00 UTC), atau upgrade ke Cloudflare Workers Paid ($5/bulan) agar langsung aktif kembali.',
               code: 'DO_QUOTA_EXCEEDED',
             },
-            429
+            429,
+            { 'Retry-After': '300' }
           );
         }
         return jsonResponse(

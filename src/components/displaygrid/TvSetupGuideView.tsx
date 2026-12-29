@@ -30,7 +30,7 @@ interface TvSetupGuideViewProps {
   onTestAdb: (ip: string) => Promise<{ adbAvailable?: boolean; output?: string; error?: string }>;
 }
 
-const DEFAULT_CLOUDFLARE_SERVER = 'https://aston-inn-mataram-dashboard.mataramit.workers.dev';
+const DEFAULT_CLOUDFLARE_SERVER = 'https://astonim.my.id';
 
 export function TvSetupGuideView({
   devices,

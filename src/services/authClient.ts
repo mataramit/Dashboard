@@ -827,6 +827,63 @@ export async function markUserNotificationsRead(opts: {
   };
 }
 
+export interface AppUpdatesResponse {
+  unreadUpdates: Array<{
+    id: string;
+    date: string;
+    title: string;
+    summary: string;
+    items: Array<{
+      category: 'feature' | 'report' | 'improvement' | 'fix';
+      text: string;
+    }>;
+  }>;
+  allUpdates: Array<{
+    id: string;
+    date: string;
+    title: string;
+    summary: string;
+    items: Array<{
+      category: 'feature' | 'report' | 'improvement' | 'fix';
+      text: string;
+    }>;
+  }>;
+  seenIds: string[];
+}
+
+export async function fetchAppUpdates(): Promise<AppUpdatesResponse> {
+  const res = await authFetch('/api/app-updates', { cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memuat info update aplikasi.');
+  }
+  return {
+    unreadUpdates: Array.isArray(data.unreadUpdates) ? data.unreadUpdates : [],
+    allUpdates: Array.isArray(data.allUpdates) ? data.allUpdates : [],
+    seenIds: Array.isArray(data.seenIds) ? data.seenIds : [],
+  };
+}
+
+export async function markAppUpdatesSeen(opts: {
+  ids?: string[];
+  markAll?: boolean;
+}): Promise<AppUpdatesResponse> {
+  const res = await authFetch('/api/app-updates/seen', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menandai update sudah dibaca.');
+  }
+  return {
+    unreadUpdates: Array.isArray(data.unreadUpdates) ? data.unreadUpdates : [],
+    allUpdates: Array.isArray(data.allUpdates) ? data.allUpdates : [],
+    seenIds: Array.isArray(data.seenIds) ? data.seenIds : [],
+  };
+}
+
 export function urlBase64ToUint8Array(
   base64String: string
 ): Uint8Array<ArrayBuffer> {

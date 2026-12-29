@@ -117,6 +117,7 @@ import {
   buildUserNotifications,
   type UserNotificationReadState,
 } from '../server/notificationsBuilder';
+import { APP_UPDATES } from '../src/shared/appUpdates';
 import {
   doesDepartmentMatch,
   generateVapidKeyPair,
@@ -238,6 +239,7 @@ interface UsersDatabase {
   accessRequests: AccessRequestRecord[];
   sheetsSync?: SheetsSyncStoredConfig;
   notificationReads?: Record<string, UserNotificationReadState>;
+  seenAppUpdateIds?: Record<string, string[]>;
   vapidKeys?: VapidKeyPairStored;
   pushSubscriptions?: PushSubscriptionRecord[];
 }
@@ -578,6 +580,11 @@ export class AstonHubDO implements DurableObject {
             storedUsers.notificationReads &&
             typeof storedUsers.notificationReads === 'object'
               ? storedUsers.notificationReads
+              : {},
+          seenAppUpdateIds:
+            storedUsers.seenAppUpdateIds &&
+            typeof storedUsers.seenAppUpdateIds === 'object'
+              ? storedUsers.seenAppUpdateIds
               : {},
           vapidKeys: isValidStoredVapidKeys(storedUsers.vapidKeys)
             ? storedUsers.vapidKeys
@@ -2416,6 +2423,34 @@ export class AstonHubDO implements DurableObject {
     return nextEntry;
   }
 
+  private getSeenAppUpdateIds(actorKey: string): string[] {
+    const list = this.usersDb.seenAppUpdateIds?.[actorKey];
+    return Array.isArray(list) ? list.filter((id) => typeof id === 'string') : [];
+  }
+
+  private markAppUpdatesSeen(actorKey: string, ids: string[]): string[] {
+    if (
+      !this.usersDb.seenAppUpdateIds ||
+      typeof this.usersDb.seenAppUpdateIds !== 'object'
+    ) {
+      this.usersDb.seenAppUpdateIds = {};
+    }
+    const prev = Array.isArray(this.usersDb.seenAppUpdateIds[actorKey])
+      ? [...this.usersDb.seenAppUpdateIds[actorKey]]
+      : [];
+    for (const raw of ids) {
+      if (typeof raw !== 'string') continue;
+      const clean = raw.trim().slice(0, 120);
+      if (clean && !prev.includes(clean)) {
+        prev.unshift(clean);
+      }
+    }
+    const next = prev.slice(0, 200);
+    this.usersDb.seenAppUpdateIds[actorKey] = next;
+    this.saveUsersDb();
+    return next;
+  }
+
   private buildNotificationsForUser(authUser: ResolvedSessionUser) {
     const actorKey = this.getActorKeyForUser(authUser);
     const canMeal =
@@ -3610,6 +3645,47 @@ export class AstonHubDO implements DurableObject {
       });
       const result = this.buildNotificationsForUser(authUser);
       return jsonResponse({ ok: true, ...result });
+    }
+
+    if (pathname === '/api/app-updates' && method === 'GET') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const actorKey = this.getActorKeyForUser(authUser);
+      const seenIds = this.getSeenAppUpdateIds(actorKey);
+      const seenSet = new Set(seenIds);
+      const unreadUpdates = APP_UPDATES.filter((u) => !seenSet.has(u.id));
+      return jsonResponse({
+        ok: true,
+        unreadUpdates,
+        allUpdates: APP_UPDATES,
+        seenIds,
+      });
+    }
+
+    if (pathname === '/api/app-updates/seen' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const body = (await request.json().catch(() => ({}))) as {
+        ids?: unknown;
+        markAll?: boolean;
+      };
+      const actorKey = this.getActorKeyForUser(authUser);
+      const requestedIds: string[] = body.markAll
+        ? APP_UPDATES.map((u) => u.id)
+        : Array.isArray(body.ids)
+          ? body.ids.filter((id): id is string => typeof id === 'string')
+          : [];
+      const seenIds = this.markAppUpdatesSeen(actorKey, requestedIds);
+      const seenSet = new Set(seenIds);
+      const unreadUpdates = APP_UPDATES.filter((u) => !seenSet.has(u.id));
+      return jsonResponse({
+        ok: true,
+        unreadUpdates,
+        allUpdates: APP_UPDATES,
+        seenIds,
+      });
     }
 
     if (pathname === '/api/push/public-key' && method === 'GET') {

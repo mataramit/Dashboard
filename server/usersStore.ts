@@ -162,6 +162,7 @@ interface UsersDatabase {
   accessRequests: AccessRequestRecord[];
   sheetsSync?: SheetsSyncStoredConfig;
   notificationReads?: Record<string, UserNotificationReadEntry>;
+  seenAppUpdateIds?: Record<string, string[]>;
   vapidKeys?: VapidKeyPairStored;
   pushSubscriptions?: PushSubscriptionRecord[];
 }
@@ -614,6 +615,10 @@ function loadDatabase(): UsersDatabase {
       notificationReads:
         parsed.notificationReads && typeof parsed.notificationReads === 'object'
           ? parsed.notificationReads
+          : {},
+      seenAppUpdateIds:
+        parsed.seenAppUpdateIds && typeof parsed.seenAppUpdateIds === 'object'
+          ? parsed.seenAppUpdateIds
           : {},
       vapidKeys: isValidStoredVapidKeys(parsed.vapidKeys)
         ? parsed.vapidKeys
@@ -1440,6 +1445,33 @@ export const usersStore = {
     db.notificationReads[actorKey] = nextEntry;
     saveDatabase(db);
     return nextEntry;
+  },
+
+  getSeenAppUpdateIds(actorKey: string): string[] {
+    const db = loadDatabase();
+    const list = db.seenAppUpdateIds?.[actorKey];
+    return Array.isArray(list) ? list.filter((id) => typeof id === 'string') : [];
+  },
+
+  markAppUpdatesSeen(actorKey: string, ids: string[]): string[] {
+    const db = loadDatabase();
+    if (!db.seenAppUpdateIds || typeof db.seenAppUpdateIds !== 'object') {
+      db.seenAppUpdateIds = {};
+    }
+    const prev = Array.isArray(db.seenAppUpdateIds[actorKey])
+      ? [...db.seenAppUpdateIds[actorKey]]
+      : [];
+    for (const raw of ids) {
+      if (typeof raw !== 'string') continue;
+      const clean = raw.trim().slice(0, 120);
+      if (clean && !prev.includes(clean)) {
+        prev.unshift(clean);
+      }
+    }
+    const next = prev.slice(0, 200);
+    db.seenAppUpdateIds[actorKey] = next;
+    saveDatabase(db);
+    return next;
   },
 
   async getOrCreateVapidKeys(): Promise<VapidKeyPairStored> {

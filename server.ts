@@ -98,6 +98,7 @@ import {
 } from './server/astonAssistant.ts';
 import { dispatchWorkOrderWhatsApp } from './server/waNotifier.ts';
 import { buildUserNotifications } from './server/notificationsBuilder.ts';
+import { APP_UPDATES } from './src/shared/appUpdates.ts';
 import {
   doesDepartmentMatch,
   getPushActorKey,
@@ -1826,6 +1827,42 @@ async function startServer() {
       markAll: Boolean(req.body?.markAll),
     });
     res.json({ ok: true, ...buildNotificationsResponseForUser(authUser) });
+  });
+
+  app.get('/api/app-updates', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const actorKey = getActorKeyForUser(authUser);
+    const seenIds = usersStore.getSeenAppUpdateIds(actorKey);
+    const seenSet = new Set(seenIds);
+    const unreadUpdates = APP_UPDATES.filter((u) => !seenSet.has(u.id));
+    res.json({
+      ok: true,
+      unreadUpdates,
+      allUpdates: APP_UPDATES,
+      seenIds,
+    });
+  });
+
+  app.post('/api/app-updates/seen', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser })
+      .authUser;
+    const actorKey = getActorKeyForUser(authUser);
+    const markAll = Boolean(req.body?.markAll);
+    const requestedIds: string[] = markAll
+      ? APP_UPDATES.map((u) => u.id)
+      : Array.isArray(req.body?.ids)
+        ? req.body.ids.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+    const seenIds = usersStore.markAppUpdatesSeen(actorKey, requestedIds);
+    const seenSet = new Set(seenIds);
+    const unreadUpdates = APP_UPDATES.filter((u) => !seenSet.has(u.id));
+    res.json({
+      ok: true,
+      unreadUpdates,
+      allUpdates: APP_UPDATES,
+      seenIds,
+    });
   });
 
   const dispatchPushToSubscriptions = async (

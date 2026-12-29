@@ -33,6 +33,7 @@ import { LoginModal } from './components/LoginModal';
 import { MealWorkspace } from './components/meal/MealWorkspace';
 import { ModWorkspace, type ModTabKey } from './components/mod/ModWorkspace';
 import { NotificationBell } from './components/NotificationBell';
+import { AppUpdatesModal } from './components/AppUpdatesModal';
 import { PmsStatusBar } from './components/PmsStatusBar';
 import {
   OfflineIndicator,
@@ -1418,6 +1419,16 @@ function AdminApp() {
         open={installModalOpen}
         onOpenChange={setInstallModalOpen}
       />
+
+      {isRegisteredActiveUser && signedInUser && (
+        <AppUpdatesModal
+          userKey={
+            signedInUser.username
+              ? `staff:${signedInUser.username.toLowerCase()}`
+              : `staff:${(signedInUser.email || '').toLowerCase()}`
+          }
+        />
+      )}
       </div>
   );
 }

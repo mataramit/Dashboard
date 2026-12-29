@@ -25,11 +25,13 @@ import {
   generateFoCardAppsScriptCode,
   generateMealAppsScriptCode,
   generateModAppsScriptCode,
+  generateSalesAppsScriptCode,
   generateTvAppsScriptCode,
+  generateWoAppsScriptCode,
 } from '../utils/googleAppsScripts';
 
 interface SpreadsheetSyncPanelProps {
-  mode: 'fo' | 'fo-card' | 'meal' | 'mod' | 'dashboard' | 'hk' | 'tv' | 'finance';
+  mode: 'fo' | 'fo-card' | 'wo' | 'meal' | 'mod' | 'dashboard' | 'sales' | 'hk' | 'tv' | 'finance';
   sectionNumber?: string;
   config?: SheetsSyncConfig | null;
   enabled: boolean;
@@ -113,6 +115,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
         ? generateFoAppsScriptCode()
         : mode === 'fo-card'
         ? generateFoCardAppsScriptCode()
+        : mode === 'wo'
+        ? generateWoAppsScriptCode()
         : mode === 'meal'
         ? generateMealAppsScriptCode()
         : mode === 'mod'
@@ -123,28 +127,36 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
         ? generateTvAppsScriptCode()
         : mode === 'finance'
         ? generateFinanceAppsScriptCode()
+        : mode === 'sales'
+        ? generateSalesAppsScriptCode()
         : generateDashboardAppsScriptCode(),
     [mode]
   );
 
   const isFo = mode === 'fo';
   const isFoCard = mode === 'fo-card';
+  const isWo = mode === 'wo';
   const isMod = mode === 'mod';
   const isDashboard = mode === 'dashboard';
+  const isSales = mode === 'sales';
   const isHk = mode === 'hk';
   const isTv = mode === 'tv';
   const isFinance = mode === 'finance';
   const titlePrefix = sectionNumber ? `${sectionNumber}. ` : '';
   const heading = isFo
-    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu FO & Work Order)`
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu FO)`
     : isFoCard
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (FO · Key Card Inventory)`
+    : isWo
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu Work Order / WO)`
     : isMod
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu MOD Report)`
     : isDashboard
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Dashboard & Pengguna)`
+    : isSales
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu Sales Call)`
     : isHk
-    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu HK Public Area)`
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu HK Public Area & Room)`
     : isTv
     ? `${titlePrefix}Backup & Sinkronisasi Google Spreadsheet (Menu TV / DisplayGrid)`
     : isFinance
@@ -152,29 +164,37 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     : `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu Meal & Kantin)`;
 
   const subtitle = isFo
-    ? 'Gunakan 1 file Google Spreadsheet khusus FO (sheet FuelLogs, CarLogs, CarChecklists, OfferHandles, WorkOrders, FoHistory, dan FoSettings) agar kapasitas penyimpanan tidak bercampur dengan Menu Meal atau MOD.'
+    ? 'Gunakan 1 file Google Spreadsheet khusus FO (sheet FuelLogs, CarLogs, CarChecklists, OfferHandles, WorkOrders, FoHistory, dan FoSettings).'
     : isFoCard
     ? 'Gunakan 1 file Google Spreadsheet khusus FO Key Card Inventory (sheet FO_Card_Logs, FO_Card_Daily_7D, dan FO_Card_Meta) untuk mencatat inventaris kartu kamar per shift dan rekap kehilangan 7 hari.'
+    : isWo
+    ? 'Gunakan 1 file Google Spreadsheet khusus Work Order (sheet WorkOrders, WoHistory, dan WoMeta) terpisah dari data FO lainnya.'
     : isMod
-    ? 'Gunakan 1 file Google Spreadsheet terpisah khusus MOD Report (sheet ModSubmissions, ModTargets, ModHistory, dan ModMeta) agar laporan harian Manager on Duty tersimpan rapi tanpa memenuhi Spreadsheet lain.'
+    ? 'Gunakan 1 file Google Spreadsheet terpisah khusus MOD Report (sheet ModSubmissions, ModTargets, ModHistory, dan ModMeta) agar laporan harian Manager on Duty tersimpan rapi.'
     : isDashboard
-    ? 'Gunakan 1 file Google Spreadsheet khusus Dashboard (sheet Users, AccessRequests, SalesCalls, SignageScreens, SignageEvents, dan DashboardMeta). Foto Sales Call otomatis dibuatkan folder Google Drive bernama "Aston Inn Mataram - Sales Call Photos" dan link-nya tersimpan di sheet SalesCalls.'
+    ? 'Gunakan 1 file Google Spreadsheet khusus Dashboard (sheet Users, AccessRequests, SalesCalls, SignageScreens, SignageEvents, dan DashboardMeta).'
+    : isSales
+    ? 'Gunakan 1 file Google Spreadsheet khusus Sales Call (sheet SalesCalls dan SalesMeta). Foto kunjungan otomatis disimpan ke folder Google Drive "Aston Inn Mataram - Sales Call Photos".'
     : isHk
-    ? 'Hubungkan ke Google Spreadsheet Database HK Public Area (sheet HkPaSubmissions, HkPaApprovals, HkPaAreas, HkHistory, dan HkMeta). Foto bukti kebersihan PA otomatis diarsipkan ke folder Google Drive "Aston Inn Mataram - HK PA Photos" per tanggal.'
+    ? 'Hubungkan ke Google Spreadsheet Database HK (sheet HkPaSubmissions, HkPaApprovals, HkPaAreas, HkHistory, dan HkMeta). Foto bukti kebersihan PA otomatis diarsipkan ke folder Google Drive "Aston Inn Mataram - HK PA Photos".'
     : isTv
-    ? 'Backup & pulihkan data perangkat TV, grup, jadwal, alert, log, dan integrasi ke Google Spreadsheet khusus TV (sheet TvDevices, TvGroups, TvSchedules, TvAlerts, TvLogs, TvIntegrations, dan TvMeta). Auto-sync hanya berjalan pada perubahan data penting (tidak pada heartbeat rutin 5 detik).'
+    ? 'Backup & pulihkan data perangkat TV, grup, jadwal, alert, log, dan integrasi ke Google Spreadsheet khusus TV (sheet TvDevices, TvGroups, TvSchedules, TvAlerts, TvLogs, TvIntegrations, dan TvMeta).'
     : isFinance
     ? 'Gunakan 1 file Google Spreadsheet khusus Finance FB Store (sheet FbArticles, FbMovements, dan FbMeta) untuk artikel F&B, barang masuk, barang keluar, dan audit adjustment.'
-    : 'Gunakan 1 file Google Spreadsheet terpisah khusus Meal & Kantin (sheet MealAttendances, MealSections, FeedbackCampaigns, FeedbackSubmissions, dan MealHistory) agar data ribuan absensi makan tetap ringan dan aman.';
+    : 'Gunakan 1 file Google Spreadsheet terpisah khusus Meal & Kantin (sheet MealAttendances, MealSections, FeedbackCampaigns, FeedbackSubmissions, dan MealHistory).';
 
   const scriptFilename = isFo
     ? 'fo-apps-script.gs'
     : isFoCard
     ? 'fo-card-apps-script.gs'
+    : isWo
+    ? 'wo-apps-script.gs'
     : isMod
     ? 'mod-apps-script.gs'
     : isDashboard
     ? 'dashboard-apps-script.gs'
+    : isSales
+    ? 'sales-apps-script.gs'
     : isHk
     ? 'hk-apps-script.gs'
     : isTv
@@ -182,6 +202,26 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     : isFinance
     ? 'finance-apps-script.gs'
     : 'meal-apps-script.gs';
+
+  const scriptLabel = isFo
+    ? 'Menu FO'
+    : isFoCard
+    ? 'FO Key Card Inventory'
+    : isWo
+    ? 'Menu Work Order (WO)'
+    : isMod
+    ? 'MOD Report'
+    : isDashboard
+    ? 'Dashboard & Pengguna'
+    : isSales
+    ? 'Menu Sales Call'
+    : isHk
+    ? 'HK Public Area & Room'
+    : isTv
+    ? 'TV Fleet / DisplayGrid'
+    : isFinance
+    ? 'Finance · FB Store'
+    : 'Meal & Kantin';
 
   const handleCopyScript = async () => {
     try {
@@ -465,7 +505,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <Code2 className="w-4 h-4 text-[#E7C675] shrink-0" />
               <span className="text-xs sm:text-sm font-bold text-white truncate">
-                Google Apps Script Khusus {isFo ? 'FO & Work Order' : isMod ? 'MOD Report' : isDashboard ? 'Dashboard & Pengguna' : isHk ? 'HK Public Area' : isTv ? 'TV Fleet / DisplayGrid' : 'Meal & Kantin'} ({scriptFilename})
+                Google Apps Script Khusus {scriptLabel} ({scriptFilename})
               </span>
             </div>
             {showScript ? (
@@ -482,7 +522,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
                   Buka{' '}
                   <strong className="text-white">Google Spreadsheet khusus</strong> untuk{' '}
                   <strong className="text-[#E7C675]">
-                    {isFo ? 'Menu FO & Work Order' : isMod ? 'Menu MOD Report' : isDashboard ? 'Dashboard & Pengguna' : isHk ? 'Menu HK Public Area (ID: 1zchx_B31spDAEyX3wMXRp9scvtmuqyX9jpvYWHhXgQ)' : isTv ? 'Menu TV / DisplayGrid (ID: 1U25V1Z_CMmbAlmeNYxqgzH1pPJbgd0AZQjo9AwlxPLs)' : 'Menu Meal & Kantin'}
+                    {scriptLabel}
                   </strong>{' '}
                   di Google Drive Anda.
                 </li>

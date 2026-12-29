@@ -1,4 +1,5 @@
 import { authFetch } from './authClient';
+import type { SheetsSyncConfig, SheetsSyncUpdateInput } from './foClient';
 
 export interface SalesCallRecord {
   id: string;
@@ -149,3 +150,79 @@ export async function loadSalesPhotoObjectUrl(photoId: string): Promise<string> 
   photoPendingMap.set(photoId, promise);
   return promise;
 }
+
+export async function fetchSalesSheetsConfig(): Promise<SheetsSyncConfig> {
+  const res = await authFetch('/api/sales/sheets-config', { cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memuat konfigurasi Spreadsheet Sales.');
+  }
+  return data.sheetsSync as SheetsSyncConfig;
+}
+
+export async function saveSalesSheetsConfig(
+  payload: SheetsSyncUpdateInput
+): Promise<SheetsSyncConfig> {
+  const res = await authFetch('/api/sales/sheets-config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyimpan konfigurasi Spreadsheet Sales.');
+  }
+  return data.sheetsSync as SheetsSyncConfig;
+}
+
+export async function testSalesSheetsConnection(): Promise<{
+  ok: boolean;
+  spreadsheetName?: string;
+  sheetsSync: SheetsSyncConfig;
+}> {
+  const res = await authFetch('/api/sales/sheets/test', { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menguji koneksi Spreadsheet Sales.');
+  }
+  return data as { ok: boolean; spreadsheetName?: string; sheetsSync: SheetsSyncConfig };
+}
+
+export async function syncSalesSheetsNow(): Promise<{
+  ok: boolean;
+  spreadsheetName?: string;
+  syncedCounts?: Record<string, number>;
+  sheetsSync: SheetsSyncConfig;
+}> {
+  const res = await authFetch('/api/sales/sheets/sync', { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyinkronkan data Sales Call ke Spreadsheet.');
+  }
+  return data as {
+    ok: boolean;
+    spreadsheetName?: string;
+    syncedCounts?: Record<string, number>;
+    sheetsSync: SheetsSyncConfig;
+  };
+}
+
+export async function pullSalesSheets(): Promise<{
+  ok: boolean;
+  spreadsheetName?: string;
+  restoredCounts?: Record<string, number>;
+  sheetsSync: SheetsSyncConfig;
+}> {
+  const res = await authFetch('/api/sales/sheets/pull', { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memulihkan data Sales Call dari Spreadsheet.');
+  }
+  return data as {
+    ok: boolean;
+    spreadsheetName?: string;
+    restoredCounts?: Record<string, number>;
+    sheetsSync: SheetsSyncConfig;
+  };
+}
+

@@ -5,8 +5,10 @@ import {
   ArrowUpFromLine,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Download,
   Edit3,
+  FileSpreadsheet,
   Loader2,
   Package,
   Plus,
@@ -16,6 +18,7 @@ import {
   Settings,
   Trash2,
   Upload,
+  User as UserIcon,
   Wallet,
   X,
 } from 'lucide-react';
@@ -27,21 +30,16 @@ import {
   downloadFinanceCsvFile,
   fetchFinanceState,
   importFbArticlesCsv,
-  pullFinanceFromSheets,
   recordFbAdjustment,
   recordFbStockIn,
   recordFbStockOut,
-  syncFinanceSheetsNow,
-  testFinanceSheetsConnection,
   updateFbArticle,
-  updateFinanceSheetsConfig,
   type CsvImportSummary,
   type FbArticle,
   type FbMovement,
   type FinanceSnapshot,
 } from '../../services/financeClient';
 import type { SupportedLocale } from '../../types/fleet';
-import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 
 export type FinanceSubTab = 'stock' | 'in' | 'out' | 'adjust' | 'settings';
 
@@ -91,6 +89,78 @@ function formatNumber(n: number): string {
 
 function formatRupiah(n: number): string {
   return `Rp ${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Math.round(n))}`;
+}
+
+function formatWitaDateTime(input?: string | Date): string {
+  try {
+    const dt = input ? new Date(input) : new Date();
+    if (Number.isNaN(dt.getTime())) return '-';
+    return `${new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'Asia/Makassar',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(dt)} WITA`;
+  } catch {
+    return '-';
+  }
+}
+
+function escapeCsvCell(val: string | number): string {
+  const s = String(val ?? '');
+  if (/[",;\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function parseCsvLine(line: string, delimiter: string): string[] {
+  const cells: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+interface AdjCsvPreviewRow {
+  rowNum: number;
+  sku: string;
+  name: string;
+  articleId: string | null;
+  unit: string;
+  systemStock: number | null;
+  physicalStock: number | null;
+  delta: number | null;
+  referenceNo: string;
+  note: string;
+  status: 'apply' | 'unchanged' | 'invalid';
+  reason?: string;
 }
 
 function movementTypeLabel(type: FbMovement['type']): string {
@@ -362,6 +432,23 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
   const [confirmVoidId, setConfirmVoidId] = useState<string | null>(null);
   const [voidingId, setVoidingId] = useState<string | null>(null);
 
+  // Adjustment CSV bulk upload state
+  const adjCsvInputRef = useRef<HTMLInputElement | null>(null);
+  const [adjCsvRows, setAdjCsvRows] = useState<AdjCsvPreviewRow[]>([]);
+  const [adjCsvFilename, setAdjCsvFilename] = useState<string>('');
+  const [applyingAdjCsv, setApplyingAdjCsv] = useState(false);
+  const [adjCsvProgress, setAdjCsvProgress] = useState<{ done: number; total: number } | null>(null);
+
+  // Live WITA posting clock + logged-in user label
+  const currentActorName = (user?.name || user?.email || 'User').trim();
+  const [nowWitaLabel, setNowWitaLabel] = useState<string>(() => formatWitaDateTime());
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowWitaLabel(formatWitaDateTime());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
   // Settings: Article CRUD state
   const [artSearch, setArtSearch] = useState('');
   const [artStatusFilter, setArtStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -384,22 +471,8 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
   const [importingCsv, setImportingCsv] = useState(false);
   const [csvSummary, setCsvSummary] = useState<CsvImportSummary | null>(null);
 
-  // Settings: Google Sheets Sync
-  const [sheetsEnabled, setSheetsEnabled] = useState(false);
-  const [sheetsUrl, setSheetsUrl] = useState('');
-  const [sheetsSecret, setSheetsSecret] = useState('');
-  const [sheetsClearSecret, setSheetsClearSecret] = useState(false);
-  const [savingSheets, setSavingSheets] = useState(false);
-  const [testingSheets, setTestingSheets] = useState(false);
-  const [syncingSheets, setSyncingSheets] = useState(false);
-  const [pullingSheets, setPullingSheets] = useState(false);
-
-  const hydrateSheetsForm = useCallback((snap: FinanceSnapshot) => {
-    if (!snap.sheetsSync) return;
-    setSheetsEnabled(Boolean(snap.sheetsSync.enabled));
-    setSheetsUrl(snap.sheetsSync.scriptUrl || '');
-    setSheetsSecret('');
-    setSheetsClearSecret(false);
+  const hydrateSheetsForm = useCallback((_snap: FinanceSnapshot) => {
+    // Google Spreadsheet sync settings moved to IT -> Database
   }, []);
 
   const loadState = useCallback(
@@ -797,72 +870,6 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
     }
   };
 
-  const handleSaveSheets = async () => {
-    setSavingSheets(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await updateFinanceSheetsConfig({
-        enabled: sheetsEnabled,
-        scriptUrl: sheetsUrl.trim(),
-        scriptSecret: sheetsSecret.trim() || undefined,
-        clearSecret: sheetsClearSecret,
-      });
-      setSnapshot(res.state);
-      hydrateSheetsForm(res.state);
-      setNotice('Konfigurasi Spreadsheet Finance FB Store berhasil disimpan.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi.');
-    } finally {
-      setSavingSheets(false);
-    }
-  };
-
-  const handleTestSheets = async () => {
-    setTestingSheets(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await testFinanceSheetsConnection();
-      setSnapshot(res.state);
-      setNotice(res.message);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menguji koneksi.');
-    } finally {
-      setTestingSheets(false);
-    }
-  };
-
-  const handleSyncSheets = async () => {
-    setSyncingSheets(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await syncFinanceSheetsNow();
-      setSnapshot(res.state);
-      setNotice(res.message);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal sinkronisasi.');
-    } finally {
-      setSyncingSheets(false);
-    }
-  };
-
-  const handlePullSheets = async () => {
-    setPullingSheets(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await pullFinanceFromSheets();
-      setSnapshot(res.state);
-      setNotice(res.message);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memulihkan data.');
-    } finally {
-      setPullingSheets(false);
-    }
-  };
-
   const renderMovementCard = (m: FbMovement, showVoidButton = false) => {
     const qtyText =
       m.type === 'in'
@@ -918,7 +925,16 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
           </p>
         )}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-400">
-          <span className="truncate">Oleh: {m.actorName}</span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
+            <span className="inline-flex items-center gap-1 truncate">
+              <UserIcon className="w-3 h-3 text-[#E7C675] shrink-0" />
+              <strong className="text-slate-200 font-semibold">{m.actorName}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+              <span>Posting: {formatWitaDateTime(m.createdAt)}</span>
+            </span>
+          </div>
           {showVoidButton && canVoid && (
             confirmVoidId === m.id ? (
               <div className="flex items-center gap-1.5">
@@ -952,6 +968,303 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
         </div>
       </div>
     );
+  };
+
+  const renderPostingMetaBar = (
+    accent: 'emerald' | 'amber' | 'sky' | 'gold' = 'gold'
+  ) => {
+    const borderCls =
+      accent === 'emerald'
+        ? 'border-emerald-400/25 bg-emerald-500/5'
+        : accent === 'amber'
+          ? 'border-amber-400/25 bg-amber-500/5'
+          : accent === 'sky'
+            ? 'border-sky-400/25 bg-sky-500/5'
+            : 'border-[#254578] bg-[#0B1B36]';
+    return (
+      <div
+        className={`rounded-xl border ${borderCls} px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-200`}
+      >
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          <UserIcon className="w-3.5 h-3.5 text-[#E7C675] shrink-0" />
+          <span className="text-slate-400">Nama User:</span>
+          <strong className="text-white font-semibold truncate">
+            {currentActorName}
+          </strong>
+        </span>
+        <span className="inline-flex items-center gap-1.5 tabular-nums shrink-0">
+          <Clock className="w-3.5 h-3.5 text-[#E7C675] shrink-0" />
+          <span className="text-slate-400">Waktu Posting:</span>
+          <strong className="text-[#E7C675] font-semibold">
+            {nowWitaLabel}
+          </strong>
+        </span>
+      </div>
+    );
+  };
+
+  const handleDownloadAdjTemplateCsv = () => {
+    const activeArticles = articles.filter((a) => a.active !== false);
+    const header = [
+      'sku',
+      'name',
+      'category',
+      'unit',
+      'systemStock',
+      'physicalStock',
+      'referenceNo',
+      'note',
+    ].join(',');
+    const rows = activeArticles.map((art) =>
+      [
+        escapeCsvCell(art.sku),
+        escapeCsvCell(art.name),
+        escapeCsvCell(art.category),
+        escapeCsvCell(art.unit),
+        escapeCsvCell(art.currentStock),
+        escapeCsvCell(art.currentStock),
+        '',
+        '',
+      ].join(',')
+    );
+    const csv = `\uFEFF${[header, ...rows].join('\r\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `format-adjustment-fb-store-${snapshot?.stats.todayDateWita || 'audit'}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setNotice(
+      `Format CSV adjustment diunduh (${activeArticles.length} artikel aktif). Isi kolom physicalStock dan note lalu upload kembali.`
+    );
+  };
+
+  const handleAdjCsvSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const rawText = (await file.text()).replace(/^\uFEFF/, '');
+      const lines = rawText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0);
+      if (lines.length < 2) {
+        setError('File CSV kosong atau tidak memiliki baris data.');
+        return;
+      }
+      const firstLine = lines[0];
+      const delimiter =
+        (firstLine.match(/;/g)?.length ?? 0) >
+        (firstLine.match(/,/g)?.length ?? 0)
+          ? ';'
+          : ',';
+      const headers = parseCsvLine(firstLine, delimiter).map((h) =>
+        h.toLowerCase().replace(/[^a-z0-9]/g, '')
+      );
+      const findCol = (aliases: string[]) =>
+        headers.findIndex((h) => aliases.includes(h));
+      const skuIdx = findCol(['sku', 'kodesku', 'kode']);
+      const physIdx = findCol([
+        'physicalstock',
+        'stokfisik',
+        'actualstock',
+        'fisik',
+        'stockfisik',
+      ]);
+      const refIdx = findCol(['referenceno', 'ref', 'noref', 'noberitaacara']);
+      const noteIdx = findCol(['note', 'catatan', 'alasan', 'temuan']);
+
+      if (skuIdx === -1 || physIdx === -1) {
+        setError(
+          'Format header CSV tidak dikenali. Pastikan ada kolom "sku" dan "physicalStock".'
+        );
+        return;
+      }
+
+      const bySku = new Map<string, FbArticle>();
+      for (const art of articles) {
+        bySku.set(art.sku.trim().toLowerCase(), art);
+      }
+
+      const preview: AdjCsvPreviewRow[] = [];
+      for (let i = 1; i < lines.length; i++) {
+        const cols = parseCsvLine(lines[i], delimiter);
+        const sku = (cols[skuIdx] || '').trim();
+        const rawPhys = (cols[physIdx] || '').trim().replace(',', '.');
+        const referenceNo = refIdx >= 0 ? (cols[refIdx] || '').trim() : '';
+        const note =
+          noteIdx >= 0
+            ? (cols[noteIdx] || '').trim()
+            : '';
+
+        if (!sku) continue;
+        const art = bySku.get(sku.toLowerCase());
+        if (!art) {
+          preview.push({
+            rowNum: i + 1,
+            sku,
+            name: '(Tidak ditemukan)',
+            articleId: null,
+            unit: '',
+            systemStock: null,
+            physicalStock: null,
+            delta: null,
+            referenceNo,
+            note,
+            status: 'invalid',
+            reason: 'SKU tidak ada di daftar artikel.',
+          });
+          continue;
+        }
+        if (rawPhys === '') {
+          preview.push({
+            rowNum: i + 1,
+            sku: art.sku,
+            name: art.name,
+            articleId: art.id,
+            unit: art.unit,
+            systemStock: art.currentStock,
+            physicalStock: null,
+            delta: null,
+            referenceNo,
+            note,
+            status: 'invalid',
+            reason: 'Stok fisik kosong.',
+          });
+          continue;
+        }
+        const physNum = Number(rawPhys);
+        if (!Number.isFinite(physNum) || physNum < 0) {
+          preview.push({
+            rowNum: i + 1,
+            sku: art.sku,
+            name: art.name,
+            articleId: art.id,
+            unit: art.unit,
+            systemStock: art.currentStock,
+            physicalStock: null,
+            delta: null,
+            referenceNo,
+            note,
+            status: 'invalid',
+            reason: 'Nilai physicalStock harus angka >= 0.',
+          });
+          continue;
+        }
+        const delta = Number((physNum - art.currentStock).toFixed(4));
+        if (delta === 0) {
+          preview.push({
+            rowNum: i + 1,
+            sku: art.sku,
+            name: art.name,
+            articleId: art.id,
+            unit: art.unit,
+            systemStock: art.currentStock,
+            physicalStock: physNum,
+            delta: 0,
+            referenceNo,
+            note,
+            status: 'unchanged',
+            reason: 'Sama dengan stok sistem.',
+          });
+          continue;
+        }
+        preview.push({
+          rowNum: i + 1,
+          sku: art.sku,
+          name: art.name,
+          articleId: art.id,
+          unit: art.unit,
+          systemStock: art.currentStock,
+          physicalStock: physNum,
+          delta,
+          referenceNo,
+          note: note || 'Adjustment massal via CSV Audit',
+          status: 'apply',
+        });
+      }
+
+      setAdjCsvFilename(file.name);
+      setAdjCsvRows(preview);
+      const applyCount = preview.filter((r) => r.status === 'apply').length;
+      if (preview.length === 0) {
+        setError('Tidak ada baris artikel yang terbaca dari file CSV.');
+      } else {
+        setNotice(
+          `CSV "${file.name}" terbaca: ${applyCount} artikel berubah siap diterapkan.`
+        );
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal membaca file CSV adjustment.'
+      );
+    }
+  };
+
+  const handleApplyAdjCsv = async () => {
+    const toApply = adjCsvRows.filter(
+      (r) => r.status === 'apply' && r.articleId && r.physicalStock !== null
+    );
+    if (toApply.length === 0) {
+      setError('Tidak ada baris perubahan yang siap diterapkan.');
+      return;
+    }
+    setApplyingAdjCsv(true);
+    setAdjCsvProgress({ done: 0, total: toApply.length });
+    setError(null);
+    setNotice(null);
+
+    let successCount = 0;
+    const failed: string[] = [];
+    let latestState: FinanceSnapshot | null = null;
+
+    for (let i = 0; i < toApply.length; i++) {
+      const row = toApply[i];
+      try {
+        const res = await recordFbAdjustment({
+          articleId: row.articleId!,
+          actualStock: row.physicalStock!,
+          movementDate: adjDate || undefined,
+          referenceNo: row.referenceNo || adjRef.trim() || undefined,
+          note: row.note || adjNote.trim() || 'Adjustment massal via CSV Audit',
+        });
+        latestState = res.state;
+        successCount += 1;
+      } catch (err) {
+        failed.push(
+          `${row.sku}: ${err instanceof Error ? err.message : 'gagal'}`
+        );
+      }
+      setAdjCsvProgress({ done: i + 1, total: toApply.length });
+    }
+
+    if (latestState) {
+      setSnapshot(latestState);
+    } else {
+      await loadState(true);
+    }
+    setApplyingAdjCsv(false);
+    setAdjCsvProgress(null);
+    setAdjCsvRows([]);
+    setAdjCsvFilename('');
+
+    if (failed.length > 0) {
+      setError(
+        `${successCount} adjustment berhasil, ${failed.length} gagal (${failed.slice(0, 3).join('; ')}).`
+      );
+    } else {
+      setNotice(
+        `Berhasil menerapkan ${successCount} adjustment stok dari CSV oleh ${currentActorName}.`
+      );
+    }
   };
 
   return (
@@ -1325,6 +1638,8 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                   </div>
                 </div>
 
+                {renderPostingMetaBar('emerald')}
+
                 <MobileArticlePicker
                   articles={articles}
                   selectedId={inArticleId}
@@ -1440,6 +1755,8 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                     </p>
                   </div>
                 </div>
+
+                {renderPostingMetaBar('amber')}
 
                 <MobileArticlePicker
                   articles={articles}
@@ -1568,6 +1885,162 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
           {/* ===================== TAB 4: ADJUSTMENT (ACCOUNTING) ===================== */}
           {activeTab === 'adjust' && canAdjust && (
             <div className="space-y-4">
+              {/* Bulk CSV Adjustment Card */}
+              <div className="rounded-2xl border border-sky-400/35 bg-[#0E2242] p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                      <FileSpreadsheet className="w-4 h-4 text-[#E7C675]" />
+                      <span>Adjustment Massal via CSV</span>
+                    </h2>
+                    <p className="text-xs text-slate-300">
+                      1) Download format CSV berisi stok sistem saat ini, 2) Ubah kolom{' '}
+                      <code className="text-[#E7C675]">physicalStock</code> (dan{' '}
+                      <code className="text-[#E7C675]">note</code>), 3) Upload kembali untuk pratinjau &amp; simpan sekaligus.
+                    </p>
+                  </div>
+                </div>
+
+                {renderPostingMetaBar('sky')}
+
+                <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleDownloadAdjTemplateCsv}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#132B52] hover:bg-[#193768] border border-[#254578] text-xs font-bold text-[#E7C675] inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Format CSV Adjustment</span>
+                  </button>
+
+                  <input
+                    ref={adjCsvInputRef}
+                    type="file"
+                    accept=".csv,text/csv"
+                    className="hidden"
+                    onChange={(e) => void handleAdjCsvSelected(e)}
+                  />
+                  <button
+                    type="button"
+                    disabled={applyingAdjCsv}
+                    onClick={() => adjCsvInputRef.current?.click()}
+                    className="min-h-[42px] px-4 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:bg-slate-700 disabled:text-slate-400 text-[#081428] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>Upload CSV Adjustment</span>
+                  </button>
+                </div>
+
+                {adjCsvRows.length > 0 && (
+                  <div className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="space-y-0.5">
+                        <p className="font-bold text-white">
+                          Pratinjau: {adjCsvFilename}
+                        </p>
+                        <p className="text-[11px] text-slate-300 tabular-nums">
+                          <span className="text-sky-300 font-semibold">
+                            {adjCsvRows.filter((r) => r.status === 'apply').length} berubah
+                          </span>{' '}
+                          ·{' '}
+                          <span className="text-slate-400">
+                            {adjCsvRows.filter((r) => r.status === 'unchanged').length} sama
+                          </span>{' '}
+                          ·{' '}
+                          <span className="text-rose-300">
+                            {adjCsvRows.filter((r) => r.status === 'invalid').length} tidak valid
+                          </span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={applyingAdjCsv}
+                        onClick={() => {
+                          setAdjCsvRows([]);
+                          setAdjCsvFilename('');
+                        }}
+                        className="text-[11px] text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Batal</span>
+                      </button>
+                    </div>
+
+                    <div className="max-h-60 overflow-auto rounded-lg border border-[#1E3A63]">
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="bg-[#0E2242] text-slate-300 sticky top-0">
+                          <tr>
+                            <th className="px-2.5 py-2">SKU / Artikel</th>
+                            <th className="px-2.5 py-2 text-right">Sistem</th>
+                            <th className="px-2.5 py-2 text-right">Fisik</th>
+                            <th className="px-2.5 py-2 text-right">Selisih</th>
+                            <th className="px-2.5 py-2">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#1E3A63]">
+                          {adjCsvRows.map((row) => (
+                            <tr key={`${row.rowNum}-${row.sku}`}>
+                              <td className="px-2.5 py-1.5 text-white">
+                                <span className="font-semibold">{row.sku}</span> · {row.name}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-300">
+                                {row.systemStock !== null ? formatNumber(row.systemStock) : '-'}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums text-white font-semibold">
+                                {row.physicalStock !== null ? formatNumber(row.physicalStock) : '-'}
+                              </td>
+                              <td
+                                className={`px-2.5 py-1.5 text-right tabular-nums font-bold ${
+                                  row.delta === null || row.delta === 0
+                                    ? 'text-slate-400'
+                                    : row.delta > 0
+                                      ? 'text-emerald-300'
+                                      : 'text-rose-300'
+                                }`}
+                              >
+                                {row.delta === null
+                                  ? '-'
+                                  : `${row.delta > 0 ? '+' : ''}${formatNumber(row.delta)}`}
+                              </td>
+                              <td className="px-2.5 py-1.5">
+                                {row.status === 'apply' ? (
+                                  <span className="text-sky-300 font-semibold">Siap Ubah</span>
+                                ) : row.status === 'unchanged' ? (
+                                  <span className="text-slate-400">Sama</span>
+                                ) : (
+                                  <span className="text-rose-300">{row.reason || 'Error'}</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={
+                        applyingAdjCsv ||
+                        adjCsvRows.filter((r) => r.status === 'apply').length === 0
+                      }
+                      onClick={() => void handleApplyAdjCsv()}
+                      className="w-full sm:w-auto min-h-[42px] px-5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:bg-slate-700 disabled:text-slate-400 text-[#081428] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {applyingAdjCsv ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4" />
+                      )}
+                      <span>
+                        {applyingAdjCsv && adjCsvProgress
+                          ? `Memproses ${adjCsvProgress.done}/${adjCsvProgress.total}...`
+                          : `Terapkan Adjustment CSV (${adjCsvRows.filter((r) => r.status === 'apply').length} artikel)`}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <form
                 onSubmit={(e) => void handleSubmitAdjust(e)}
                 className="rounded-2xl border border-sky-400/40 bg-[#0E2242] p-4 sm:p-5 space-y-4"
@@ -1578,13 +2051,15 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                   </span>
                   <div className="min-w-0">
                     <h2 className="text-sm sm:text-base font-bold text-white">
-                      Adjustment Stok (Audit Accounting)
+                      Adjustment Stok Manual (Audit Accounting)
                     </h2>
                     <p className="text-[11px] text-sky-200/90">
-                      Sesuaikan stok sistem agar cocok dengan hasil hitung fisik audit.
+                      Sesuaikan stok satu per satu agar cocok dengan hasil hitung fisik audit.
                     </p>
                   </div>
                 </div>
+
+                {renderPostingMetaBar('sky')}
 
                 <MobileArticlePicker
                   articles={articles}
@@ -1876,6 +2351,8 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                   )}
                 </div>
 
+                {renderPostingMetaBar('gold')}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label className="block text-xs font-semibold text-slate-200">
@@ -2088,6 +2565,16 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                                 ? ` · Min ${formatNumber(art.minStock)}`
                                 : ''}
                             </p>
+                            <p className="text-[10px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 tabular-nums">
+                              <span className="inline-flex items-center gap-1">
+                                <UserIcon className="w-2.5 h-2.5 text-[#E7C675]" />
+                                <span>{art.updatedBy || 'System'}</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="w-2.5 h-2.5" />
+                                <span>{formatWitaDateTime(art.updatedAt)}</span>
+                              </span>
+                            </p>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <button
@@ -2148,27 +2635,14 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                 )}
               </div>
 
-              {/* Google Spreadsheet Sync Panel */}
-              <SpreadsheetSyncPanel
-                mode="finance"
-                config={snapshot?.sheetsSync ?? null}
-                enabled={sheetsEnabled}
-                webAppUrl={sheetsUrl}
-                secretInput={sheetsSecret}
-                clearSecret={sheetsClearSecret}
-                onEnabledChange={setSheetsEnabled}
-                onWebAppUrlChange={setSheetsUrl}
-                onSecretInputChange={setSheetsSecret}
-                onClearSecretChange={setSheetsClearSecret}
-                onSaveConfig={handleSaveSheets}
-                onTestConnection={handleTestSheets}
-                onSyncNow={handleSyncSheets}
-                onPullFromSheets={handlePullSheets}
-                savingConfig={savingSheets}
-                testingConnection={testingSheets}
-                syncingNow={syncingSheets}
-                pullingNow={pullingSheets}
-              />
+              {/* Google Spreadsheet Sync moved to IT -> Database */}
+              <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-4 py-3 text-xs text-slate-300 flex items-center gap-2.5">
+                <FileSpreadsheet className="w-4 h-4 text-[#E7C675] shrink-0" />
+                <span>
+                  Pengaturan koneksi Google Spreadsheet untuk FB Store kini dipusatkan di menu{' '}
+                  <strong className="text-[#E7C675]">IT → Database</strong>.
+                </span>
+              </div>
             </div>
           )}
         </>

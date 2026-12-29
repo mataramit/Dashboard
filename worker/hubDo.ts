@@ -4701,6 +4701,131 @@ export class AstonHubDO implements DurableObject {
       }
     }
 
+    if (pathname === '/api/database/sheets-overview' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(request, 'users');
+      if (errorResponse) return errorResponse;
+      try {
+        const foSettings = this.foStore.getPublicSettings();
+        const foCard = this.foStore.getPublicCardConfig();
+        const hkSnap = this.hkStore.getSnapshot(undefined, true);
+        const modSnap = this.modStore.getSnapshot(undefined, true);
+        const financeSnap = this.financeStore.getSnapshot(true);
+        const fleetSnap = this.fleetStore.getSnapshot();
+        return jsonResponse({
+          ok: true,
+          configs: {
+            dashboard: this.getDashboardSheetsPublicConfig(),
+            fo: foSettings.sheetsSync,
+            'fo-card': foCard.sheetsSync,
+            wo: foSettings.woSheetsSync,
+            hk: hkSnap.sheetsSync ?? null,
+            meal: toPublicSheetsSync(this.mealStore.getSheetsSyncConfig()),
+            mod: modSnap.sheetsSync ?? null,
+            sales: this.salesStore.getPublicSheetsSyncConfig(),
+            finance: financeSnap.sheetsSync ?? null,
+            tv: fleetSnap.sheetsSync ?? null,
+          },
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memuat ringkasan konfigurasi Google Spreadsheet.',
+          },
+          500
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/wo-sheets-config' && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo-settings', 'workorder', 'users']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const sheetsSync = this.foStore.updateWoSheetsConfig(
+          body as Parameters<FoStore['updateWoSheetsConfig']>[0],
+          this.toFoActor(authUser)
+        );
+        return jsonResponse({ ok: true, sheetsSync, state: this.foStore.getSnapshot() });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan konfigurasi Spreadsheet Work Order.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/wo-sheets/test' && method === 'POST') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'fo-settings',
+        'workorder',
+        'users',
+      ]);
+      if (errorResponse) return errorResponse;
+      try {
+        const result = await this.foStore.testWoSheetsConnection();
+        return jsonResponse({ ok: true, ...result, state: this.foStore.getSnapshot() });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menguji koneksi Spreadsheet Work Order.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/wo-sheets/sync' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo-settings', 'workorder', 'users']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const result = await this.foStore.syncWoSheetsNow(this.toFoActor(authUser));
+        return jsonResponse({ ok: true, ...result, state: this.foStore.getSnapshot() });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyinkronkan Work Order ke Spreadsheet.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/fo/wo-sheets/pull' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, ['fo-settings', 'workorder', 'users']);
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const result = await this.foStore.pullWoSheetsFromGoogle(this.toFoActor(authUser));
+        return jsonResponse({ ok: true, ...result, state: this.foStore.getSnapshot() });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memulihkan Work Order dari Spreadsheet.',
+          },
+          400
+        );
+      }
+    }
+
     if (pathname === '/api/fo/offers' && method === 'POST') {
       const { user: authUser, errorResponse } =
         await this.requireAnyMenuPermission(request, ['fo', 'fo-offer-handle']);
@@ -4846,11 +4971,19 @@ export class AstonHubDO implements DurableObject {
         for (const oldPhotoId of prunedPhotoIds) {
           void this.ctx.storage.delete(`salesPhoto:${oldPhotoId}`);
         }
-        const driveRes = await this.syncSalesCallToDashboardSheets(
-          record,
-          photoBase64,
-          photoMimeType
-        );
+        const salesCfg = this.salesStore.getSheetsSyncConfig();
+        const driveRes =
+          salesCfg.enabled && salesCfg.scriptUrl
+            ? await this.salesStore.syncSingleCallToDedicatedSheets(
+                record,
+                photoBase64,
+                photoMimeType
+              )
+            : await this.syncSalesCallToDashboardSheets(
+                record,
+                photoBase64,
+                photoMimeType
+              );
         const finalRecord =
           driveRes?.driveFileId
             ? this.salesStore.setDriveFileInfo(
@@ -4953,7 +5086,14 @@ export class AstonHubDO implements DurableObject {
           return jsonResponse({ error: 'Data Sales Call tidak ditemukan.' }, 404);
         }
         await this.ctx.storage.delete(`salesPhoto:${removed.photoId}`);
-        this.ctx.waitUntil(this.deleteSalesCallFromDashboardSheets(removed));
+        const salesCfg = this.salesStore.getSheetsSyncConfig();
+        if (salesCfg.enabled && salesCfg.scriptUrl) {
+          this.ctx.waitUntil(
+            this.salesStore.deleteCallFromDedicatedSheets(removed.id, removed.driveFileId)
+          );
+        } else {
+          this.ctx.waitUntil(this.deleteSalesCallFromDashboardSheets(removed));
+        }
         return jsonResponse({
           ok: true,
           calls: this.salesStore.listCalls({ actorKey: actor.key, isAdmin }),
@@ -4965,6 +5105,112 @@ export class AstonHubDO implements DurableObject {
               err instanceof Error ? err.message : 'Gagal menghapus Sales Call.',
           },
           403
+        );
+      }
+    }
+
+    if (pathname === '/api/sales/sheets-config' && method === 'GET') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'sales-admin',
+        'users',
+      ]);
+      if (errorResponse) return errorResponse;
+      return jsonResponse({
+        ok: true,
+        sheetsSync: this.salesStore.getPublicSheetsSyncConfig(),
+      });
+    }
+
+    if (pathname === '/api/sales/sheets-config' && method === 'PUT') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'sales-admin',
+        'users',
+      ]);
+      if (errorResponse) return errorResponse;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const sheetsSync = this.salesStore.updateSheetsConfig(
+          body as Parameters<SalesStore['updateSheetsConfig']>[0]
+        );
+        return jsonResponse({ ok: true, sheetsSync });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan konfigurasi Spreadsheet Sales.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/sales/sheets/test' && method === 'POST') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'sales-admin',
+        'users',
+      ]);
+      if (errorResponse) return errorResponse;
+      try {
+        const result = await this.salesStore.testSheetsConnection();
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menguji koneksi Spreadsheet Sales.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/sales/sheets/sync' && method === 'POST') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'sales-admin',
+        'users',
+      ]);
+      if (errorResponse) return errorResponse;
+      try {
+        const result = await this.salesStore.syncAllToSheetsNow(async (photoId) => {
+          const val = await this.ctx.storage.get<string>(`salesPhoto:${photoId}`);
+          return typeof val === 'string' ? val : null;
+        });
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyinkronkan Sales Call ke Spreadsheet.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/sales/sheets/pull' && method === 'POST') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'sales-admin',
+        'users',
+      ]);
+      if (errorResponse) return errorResponse;
+      try {
+        const result = await this.salesStore.pullFromGoogleSheets();
+        return jsonResponse({ ok: true, ...result });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memulihkan Sales Call dari Spreadsheet.',
+          },
+          400
         );
       }
     }
@@ -5019,6 +5265,7 @@ export class AstonHubDO implements DurableObject {
             actor
           ) ?? created;
         this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
+        this.ctx.waitUntil(this.foStore.autoSyncWoSheetsIfEnabled());
         const woRoomLabel = workOrder.roomNumber
           ? ` · Area ${workOrder.roomNumber}`
           : '';
@@ -5089,6 +5336,7 @@ export class AstonHubDO implements DurableObject {
           return jsonResponse({ error: 'Work Order tidak ditemukan.' }, 404);
         }
         this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
+        this.ctx.waitUntil(this.foStore.autoSyncWoSheetsIfEnabled());
         const woActor = this.toFoActor(authUser);
         if (
           (updated.status === 'in_progress' || updated.status === 'done') &&
@@ -5150,6 +5398,7 @@ export class AstonHubDO implements DurableObject {
           return jsonResponse({ error: 'Work Order tidak ditemukan.' }, 404);
         }
         this.ctx.waitUntil(this.foStore.autoSyncToGoogleSheetsIfEnabled());
+        this.ctx.waitUntil(this.foStore.autoSyncWoSheetsIfEnabled());
         return jsonResponse({ ok: true, ...this.foStore.getWorkOrdersSnapshot() });
       } catch (err) {
         const msg =
@@ -5635,7 +5884,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/meal/hr/sheets/config' && method === 'PUT') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'meal-hr');
+        await this.requireAnyMenuPermission(request, ['meal-hr', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor = this.toMealActor(authUser);
       try {
@@ -5670,7 +5919,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/meal/hr/sheets/test' && method === 'POST') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'meal-hr');
+        await this.requireAnyMenuPermission(request, ['meal-hr', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor = this.toMealActor(authUser);
       try {
@@ -5709,7 +5958,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/meal/hr/sheets/sync' && method === 'POST') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'meal-hr');
+        await this.requireAnyMenuPermission(request, ['meal-hr', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor = this.toMealActor(authUser);
       try {
@@ -5737,7 +5986,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/meal/hr/sheets/pull' && method === 'POST') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'meal-hr');
+        await this.requireAnyMenuPermission(request, ['meal-hr', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor = this.toMealActor(authUser);
       try {
@@ -6657,7 +6906,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/mod/settings/sheets/config' && method === 'PUT') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'mod-settings');
+        await this.requireAnyMenuPermission(request, ['mod-settings', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
         userKey: this.getActorKeyForUser(authUser),
@@ -6704,9 +6953,9 @@ export class AstonHubDO implements DurableObject {
     }
 
     if (pathname === '/api/mod/settings/sheets/test' && method === 'POST') {
-      const { errorResponse } = await this.requireMenuPermission(
+      const { errorResponse } = await this.requireAnyMenuPermission(
         request,
-        'mod-settings'
+        ['mod-settings', 'users']
       );
       if (errorResponse) return errorResponse;
       try {
@@ -6742,7 +6991,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/mod/settings/sheets/sync' && method === 'POST') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'mod-settings');
+        await this.requireAnyMenuPermission(request, ['mod-settings', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
         userKey: this.getActorKeyForUser(authUser),
@@ -6771,7 +7020,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/mod/settings/sheets/pull' && method === 'POST') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'mod-settings');
+        await this.requireAnyMenuPermission(request, ['mod-settings', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor: ModActorInfo = {
         userKey: this.getActorKeyForUser(authUser),
@@ -8505,7 +8754,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/hk/settings/sheets/config' && method === 'PUT') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'hk-settings');
+        await this.requireAnyMenuPermission(request, ['hk-settings', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor = toHkActor(authUser);
       try {
@@ -8548,9 +8797,9 @@ export class AstonHubDO implements DurableObject {
     }
 
     if (pathname === '/api/hk/settings/sheets/test' && method === 'POST') {
-      const { errorResponse } = await this.requireMenuPermission(
+      const { errorResponse } = await this.requireAnyMenuPermission(
         request,
-        'hk-settings'
+        ['hk-settings', 'users']
       );
       if (errorResponse) return errorResponse;
       try {
@@ -8586,7 +8835,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/hk/settings/sheets/sync' && method === 'POST') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'hk-settings');
+        await this.requireAnyMenuPermission(request, ['hk-settings', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor = toHkActor(authUser);
       try {
@@ -8614,7 +8863,7 @@ export class AstonHubDO implements DurableObject {
 
     if (pathname === '/api/hk/settings/sheets/pull' && method === 'POST') {
       const { user: authUser, errorResponse } =
-        await this.requireMenuPermission(request, 'hk-settings');
+        await this.requireAnyMenuPermission(request, ['hk-settings', 'users']);
       if (errorResponse || !authUser) return errorResponse!;
       const actor = toHkActor(authUser);
       try {
@@ -9013,9 +9262,9 @@ export class AstonHubDO implements DurableObject {
       }
 
       if (pathname === '/api/finance/fb/sheets/config' && method === 'POST') {
-        const { errorResponse } = await this.requireMenuPermission(
+        const { errorResponse } = await this.requireAnyMenuPermission(
           request,
-          'finance-fb-settings'
+          ['finance-fb-settings', 'users']
         );
         if (errorResponse) return errorResponse;
         try {
@@ -9043,9 +9292,9 @@ export class AstonHubDO implements DurableObject {
       }
 
       if (pathname === '/api/finance/fb/sheets/test' && method === 'POST') {
-        const { errorResponse } = await this.requireMenuPermission(
+        const { errorResponse } = await this.requireAnyMenuPermission(
           request,
-          'finance-fb-settings'
+          ['finance-fb-settings', 'users']
         );
         if (errorResponse) return errorResponse;
         try {
@@ -9069,9 +9318,9 @@ export class AstonHubDO implements DurableObject {
       }
 
       if (pathname === '/api/finance/fb/sheets/sync' && method === 'POST') {
-        const { errorResponse } = await this.requireMenuPermission(
+        const { errorResponse } = await this.requireAnyMenuPermission(
           request,
-          'finance-fb-settings'
+          ['finance-fb-settings', 'users']
         );
         if (errorResponse) return errorResponse;
         try {
@@ -9095,9 +9344,9 @@ export class AstonHubDO implements DurableObject {
       }
 
       if (pathname === '/api/finance/fb/sheets/pull' && method === 'POST') {
-        const { errorResponse } = await this.requireMenuPermission(
+        const { errorResponse } = await this.requireAnyMenuPermission(
           request,
-          'finance-fb-settings'
+          ['finance-fb-settings', 'users']
         );
         if (errorResponse) return errorResponse;
         try {
@@ -9629,10 +9878,10 @@ export class AstonHubDO implements DurableObject {
     }
 
     if (pathname === '/api/fleet/sheets/config' && method === 'PUT') {
-      const { errorResponse } = await this.requireMenuPermission(
-        request,
-        'dashboard-tv'
-      );
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'dashboard-tv',
+        'users',
+      ]);
       if (errorResponse) return errorResponse;
       try {
         const body = (await request.json().catch(() => ({}))) as {
@@ -9667,10 +9916,10 @@ export class AstonHubDO implements DurableObject {
     }
 
     if (pathname === '/api/fleet/sheets/test' && method === 'POST') {
-      const { errorResponse } = await this.requireMenuPermission(
-        request,
-        'dashboard-tv'
-      );
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'dashboard-tv',
+        'users',
+      ]);
       if (errorResponse) return errorResponse;
       try {
         const body = (await request.json().catch(() => ({}))) as {
@@ -9701,10 +9950,10 @@ export class AstonHubDO implements DurableObject {
     }
 
     if (pathname === '/api/fleet/sheets/sync' && method === 'POST') {
-      const { errorResponse } = await this.requireMenuPermission(
-        request,
-        'dashboard-tv'
-      );
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'dashboard-tv',
+        'users',
+      ]);
       if (errorResponse) return errorResponse;
       try {
         const result = await this.fleetStore.syncToGoogleSheetsNow();
@@ -9727,10 +9976,10 @@ export class AstonHubDO implements DurableObject {
     }
 
     if (pathname === '/api/fleet/sheets/pull' && method === 'POST') {
-      const { errorResponse } = await this.requireMenuPermission(
-        request,
-        'dashboard-tv'
-      );
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'dashboard-tv',
+        'users',
+      ]);
       if (errorResponse) return errorResponse;
       try {
         const result = await this.fleetStore.pullFromGoogleSheets();

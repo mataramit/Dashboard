@@ -13,6 +13,7 @@ import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { fleetStore, isForceLogoutExcludedPackage } from './server/fleetStore.ts';
+import { toPublicSheetsSync } from './server/appsScriptSync.ts';
 import { proxyGoogleDriveMedia } from './server/gdriveMediaProxy.ts';
 import {
   UPLOADS_DIR,
@@ -2369,6 +2370,40 @@ async function startServer() {
     }
   );
 
+  // Unified IT -> Database overview of all 10 Google Sheet configs
+  app.get('/api/database/sheets-overview', requireMenuPermission('users'), (_req, res) => {
+    try {
+      const foSettings = foStore.getPublicSettings();
+      const foCard = foStore.getPublicCardConfig();
+      const hkSnap = hkStore.getSnapshot(undefined, true);
+      const modSnap = modStore.getSnapshot(undefined, true);
+      const financeSnap = financeStore.getSnapshot(true);
+      const fleetSnap = fleetStore.getSnapshot();
+      res.json({
+        ok: true,
+        configs: {
+          dashboard: usersStore.getSheetsSyncPublicConfig(),
+          fo: foSettings.sheetsSync,
+          'fo-card': foCard.sheetsSync,
+          wo: foSettings.woSheetsSync,
+          hk: hkSnap.sheetsSync ?? null,
+          meal: toPublicSheetsSync(mealStore.getSheetsSyncConfig()),
+          mod: modSnap.sheetsSync ?? null,
+          sales: salesStore.getPublicSheetsSyncConfig(),
+          finance: financeSnap.sheetsSync ?? null,
+          tv: fleetSnap.sheetsSync ?? null,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memuat ringkasan konfigurasi Google Spreadsheet.',
+      });
+    }
+  });
+
   // ============================================================================
   // FO Operations API (Granular sub-menu guards, Offer Handle internal to FO)
   // ============================================================================
@@ -2390,7 +2425,7 @@ async function startServer() {
     'fo-car-checklist',
   ]);
   const foCardGuard = requireAnyMenuPermission(['fo', 'fo-card', 'fo-settings']);
-  const foSettingsGuard = requireAnyMenuPermission(['fo', 'fo-settings']);
+  const foSettingsGuard = requireAnyMenuPermission(['fo', 'fo-settings', 'users']);
 
   app.get('/api/fo/offers', foOfferGuard, (_req, res) => {
     res.json(foStore.getOffersSnapshot());
@@ -2657,6 +2692,56 @@ async function startServer() {
     }
   });
 
+  // Dedicated Work Order (WO) Google Spreadsheet Sync routes
+  const woSheetsGuard = requireAnyMenuPermission(['fo-settings', 'workorder', 'users']);
+
+  app.put('/api/fo/wo-sheets-config', woSheetsGuard, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const sheetsSync = foStore.updateWoSheetsConfig(req.body ?? {}, toFoActor(authUser));
+      res.json({ ok: true, sheetsSync, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi Spreadsheet Work Order.',
+      });
+    }
+  });
+
+  app.post('/api/fo/wo-sheets/test', woSheetsGuard, async (_req, res) => {
+    try {
+      const result = await foStore.testWoSheetsConnection();
+      res.json({ ok: true, ...result, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menguji koneksi Spreadsheet Work Order.',
+      });
+    }
+  });
+
+  app.post('/api/fo/wo-sheets/sync', woSheetsGuard, async (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const result = await foStore.syncWoSheetsNow(toFoActor(authUser));
+      res.json({ ok: true, ...result, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyinkronkan Work Order ke Spreadsheet.',
+      });
+    }
+  });
+
+  app.post('/api/fo/wo-sheets/pull', woSheetsGuard, async (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    try {
+      const result = await foStore.pullWoSheetsFromGoogle(toFoActor(authUser));
+      res.json({ ok: true, ...result, state: foStore.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memulihkan Work Order dari Spreadsheet.',
+      });
+    }
+  });
+
   app.post('/api/fo/offers', foOfferGuard, (req, res) => {
     const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
     const actor = toFoActor(authUser);
@@ -2754,11 +2839,20 @@ async function startServer() {
           department: authUser.department || 'Sales & Marketing',
         }
       );
-      const driveRes = await usersStore.syncSalesCallToGoogleSheets(
-        record,
-        encodeBytesToBase64(photoBytes),
-        photoMimeType
-      );
+      const photoB64 = encodeBytesToBase64(photoBytes);
+      const salesCfg = salesStore.getSheetsSyncConfig();
+      const driveRes =
+        salesCfg.enabled && salesCfg.scriptUrl
+          ? await salesStore.syncSingleCallToDedicatedSheets(
+              record,
+              photoB64,
+              photoMimeType
+            )
+          : await usersStore.syncSalesCallToGoogleSheets(
+              record,
+              photoB64,
+              photoMimeType
+            );
       const finalRecord =
         driveRes?.driveFileId
           ? salesStore.setDriveFileInfo(
@@ -2835,7 +2929,12 @@ async function startServer() {
         res.status(404).json({ error: 'Data Sales Call tidak ditemukan.' });
         return;
       }
-      void usersStore.deleteSalesCallFromGoogleSheets(removed);
+      const salesCfg = salesStore.getSheetsSyncConfig();
+      if (salesCfg.enabled && salesCfg.scriptUrl) {
+        void salesStore.deleteCallFromDedicatedSheets(removed.id, removed.driveFileId);
+      } else {
+        void usersStore.deleteSalesCallFromGoogleSheets(removed);
+      }
       res.json({
         ok: true,
         calls: salesStore.listCalls({ actorKey: actor.key, isAdmin }),
@@ -2844,6 +2943,69 @@ async function startServer() {
       res.status(403).json({
         error:
           err instanceof Error ? err.message : 'Gagal menghapus Sales Call.',
+      });
+    }
+  });
+
+  // Dedicated Sales Call Google Spreadsheet Sync routes
+  const salesSheetsGuard = requireAnyMenuPermission(['sales-admin', 'users']);
+
+  app.get('/api/sales/sheets-config', salesSheetsGuard, (_req, res) => {
+    res.json({ ok: true, sheetsSync: salesStore.getPublicSheetsSyncConfig() });
+  });
+
+  app.put('/api/sales/sheets-config', salesSheetsGuard, (req, res) => {
+    try {
+      const sheetsSync = salesStore.updateSheetsConfig(req.body ?? {});
+      res.json({ ok: true, sheetsSync });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan konfigurasi Spreadsheet Sales.',
+      });
+    }
+  });
+
+  app.post('/api/sales/sheets/test', salesSheetsGuard, async (_req, res) => {
+    try {
+      const result = await salesStore.testSheetsConnection();
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menguji koneksi Spreadsheet Sales.',
+      });
+    }
+  });
+
+  app.post('/api/sales/sheets/sync', salesSheetsGuard, async (_req, res) => {
+    try {
+      const result = await salesStore.syncAllToSheetsNow();
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyinkronkan Sales Call ke Spreadsheet.',
+      });
+    }
+  });
+
+  app.post('/api/sales/sheets/pull', salesSheetsGuard, async (_req, res) => {
+    try {
+      const result = await salesStore.pullFromGoogleSheets();
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memulihkan Sales Call dari Spreadsheet.',
       });
     }
   });
@@ -2882,6 +3044,7 @@ async function startServer() {
         foStore.attachWorkOrderWaDispatch(created.id, waNotification, actor) ??
         created;
       void foStore.autoSyncToGoogleSheetsIfEnabled();
+      void foStore.autoSyncWoSheetsIfEnabled();
       const woRoomLabel = workOrder.roomNumber
         ? ` · Area ${workOrder.roomNumber}`
         : '';
@@ -2933,6 +3096,7 @@ async function startServer() {
         return;
       }
       void foStore.autoSyncToGoogleSheetsIfEnabled();
+      void foStore.autoSyncWoSheetsIfEnabled();
       const woActor = toFoActor(authUser);
       if (
         (updated.status === 'in_progress' || updated.status === 'done') &&
@@ -2978,6 +3142,7 @@ async function startServer() {
         return;
       }
       void foStore.autoSyncToGoogleSheetsIfEnabled();
+      void foStore.autoSyncWoSheetsIfEnabled();
       res.json({ ok: true, ...foStore.getWorkOrdersSnapshot() });
     } catch (err) {
       const msg =
@@ -3358,7 +3523,7 @@ async function startServer() {
 
   app.put(
     '/api/meal/hr/sheets/config',
-    requireMenuPermission('meal-hr'),
+    requireAnyMenuPermission(['meal-hr', 'users']),
     (req, res) => {
       const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
       const actor = toMealActor(authUser);
@@ -3383,7 +3548,7 @@ async function startServer() {
 
   app.post(
     '/api/meal/hr/sheets/test',
-    requireMenuPermission('meal-hr'),
+    requireAnyMenuPermission(['meal-hr', 'users']),
     async (req, res) => {
       const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
       const actor = toMealActor(authUser);
@@ -3414,7 +3579,7 @@ async function startServer() {
 
   app.post(
     '/api/meal/hr/sheets/sync',
-    requireMenuPermission('meal-hr'),
+    requireAnyMenuPermission(['meal-hr', 'users']),
     async (req, res) => {
       const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
       const actor = toMealActor(authUser);
@@ -3438,7 +3603,7 @@ async function startServer() {
 
   app.post(
     '/api/meal/hr/sheets/pull',
-    requireMenuPermission('meal-hr'),
+    requireAnyMenuPermission(['meal-hr', 'users']),
     async (req, res) => {
       const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
       const actor = toMealActor(authUser);
@@ -4220,7 +4385,7 @@ async function startServer() {
 
   app.put(
     '/api/mod/settings/sheets/config',
-    requireMenuPermission('mod-settings'),
+    requireAnyMenuPermission(['mod-settings', 'users']),
     (req, res) => {
       const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
       const actor = toModActor(authUser);
@@ -4257,7 +4422,7 @@ async function startServer() {
 
   app.post(
     '/api/mod/settings/sheets/test',
-    requireMenuPermission('mod-settings'),
+    requireAnyMenuPermission(['mod-settings', 'users']),
     async (req, res) => {
       try {
         const result = await modStore.testGoogleSheetsConnection({
@@ -4286,7 +4451,7 @@ async function startServer() {
 
   app.post(
     '/api/mod/settings/sheets/sync',
-    requireMenuPermission('mod-settings'),
+    requireAnyMenuPermission(['mod-settings', 'users']),
     async (req, res) => {
       const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
       const actor = toModActor(authUser);
@@ -4310,7 +4475,7 @@ async function startServer() {
 
   app.post(
     '/api/mod/settings/sheets/pull',
-    requireMenuPermission('mod-settings'),
+    requireAnyMenuPermission(['mod-settings', 'users']),
     async (req, res) => {
       const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
       const actor = toModActor(authUser);
@@ -5679,7 +5844,7 @@ async function startServer() {
 
   app.put(
     '/api/hk/settings/sheets/config',
-    requireMenuPermission('hk-settings'),
+    requireAnyMenuPermission(['hk-settings', 'users']),
     (req, res) => {
       const authUser = (
         req as express.Request & { authUser: ResolvedSessionUser }
@@ -5722,7 +5887,7 @@ async function startServer() {
 
   app.post(
     '/api/hk/settings/sheets/test',
-    requireMenuPermission('hk-settings'),
+    requireAnyMenuPermission(['hk-settings', 'users']),
     async (req, res) => {
       try {
         const result = await hkStore.testGoogleSheetsConnection({
@@ -5753,7 +5918,7 @@ async function startServer() {
 
   app.post(
     '/api/hk/settings/sheets/sync',
-    requireMenuPermission('hk-settings'),
+    requireAnyMenuPermission(['hk-settings', 'users']),
     async (req, res) => {
       const authUser = (
         req as express.Request & { authUser: ResolvedSessionUser }
@@ -5779,7 +5944,7 @@ async function startServer() {
 
   app.post(
     '/api/hk/settings/sheets/pull',
-    requireMenuPermission('hk-settings'),
+    requireAnyMenuPermission(['hk-settings', 'users']),
     async (req, res) => {
       const authUser = (
         req as express.Request & { authUser: ResolvedSessionUser }
@@ -6092,7 +6257,7 @@ async function startServer() {
 
   app.post(
     '/api/finance/fb/sheets/config',
-    requireMenuPermission('finance-fb-settings'),
+    requireAnyMenuPermission(['finance-fb-settings', 'users']),
     (req, res) => {
       try {
         const sheetsSync = financeStore.updateSheetsSyncConfig(req.body ?? {});
@@ -6114,7 +6279,7 @@ async function startServer() {
 
   app.post(
     '/api/finance/fb/sheets/test',
-    requireMenuPermission('finance-fb-settings'),
+    requireAnyMenuPermission(['finance-fb-settings', 'users']),
     async (_req, res) => {
       try {
         const result = await financeStore.testSheetsConnection();
@@ -6136,7 +6301,7 @@ async function startServer() {
 
   app.post(
     '/api/finance/fb/sheets/sync',
-    requireMenuPermission('finance-fb-settings'),
+    requireAnyMenuPermission(['finance-fb-settings', 'users']),
     async (_req, res) => {
       try {
         const result = await financeStore.syncToGoogleSheetsNow();
@@ -6158,7 +6323,7 @@ async function startServer() {
 
   app.post(
     '/api/finance/fb/sheets/pull',
-    requireMenuPermission('finance-fb-settings'),
+    requireAnyMenuPermission(['finance-fb-settings', 'users']),
     async (_req, res) => {
       try {
         const result = await financeStore.pullFromGoogleSheets();
@@ -7119,7 +7284,7 @@ async function startServer() {
     res.json(fleetStore.getSnapshot());
   });
 
-  app.put('/api/fleet/sheets/config', requireMenuPermission('dashboard-tv'), (req, res) => {
+  app.put('/api/fleet/sheets/config', requireAnyMenuPermission(['dashboard-tv', 'users']), (req, res) => {
     try {
       const sheetsSync = fleetStore.updateSheetsSyncConfig({
         enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
@@ -7143,7 +7308,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/fleet/sheets/test', requireMenuPermission('dashboard-tv'), async (req, res) => {
+  app.post('/api/fleet/sheets/test', requireAnyMenuPermission(['dashboard-tv', 'users']), async (req, res) => {
     try {
       const result = await fleetStore.testGoogleSheetsConnection({
         scriptUrl: typeof req.body?.scriptUrl === 'string' ? req.body.scriptUrl : undefined,
@@ -7163,7 +7328,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/fleet/sheets/sync', requireMenuPermission('dashboard-tv'), async (_req, res) => {
+  app.post('/api/fleet/sheets/sync', requireAnyMenuPermission(['dashboard-tv', 'users']), async (_req, res) => {
     try {
       const result = await fleetStore.syncToGoogleSheetsNow();
       res.json({
@@ -7181,7 +7346,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/fleet/sheets/pull', requireMenuPermission('dashboard-tv'), async (_req, res) => {
+  app.post('/api/fleet/sheets/pull', requireAnyMenuPermission(['dashboard-tv', 'users']), async (_req, res) => {
     try {
       const result = await fleetStore.pullFromGoogleSheets();
       res.json({

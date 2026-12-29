@@ -63,7 +63,6 @@ import type { SupportedLocale } from '../../types/fleet';
 import type { ReportExportPayload } from '../../utils/reportExporter';
 import { FeatureManualButton } from '../FeatureManualButton';
 import { ReportExportActions } from '../reports/ReportExportActions';
-import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 import { MealFeedbackCharts } from './MealFeedbackCharts';
 import { MealQrScanner } from './MealQrScanner';
 
@@ -2367,29 +2366,15 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
             </div>
           </section>
 
-          {/* 4. Penyimpanan Google Spreadsheet Terpisah (Meal & Kantin) */}
+          {/* 4. Penyimpanan Google Spreadsheet dipusatkan di IT -> Database */}
           <div className={printQrPosterOnly ? 'print:hidden' : ''}>
-            <SpreadsheetSyncPanel
-              mode="meal"
-              sectionNumber="4"
-              config={state.sheetsSync}
-              enabled={sheetsEnabled}
-              webAppUrl={sheetsWebAppUrl}
-              secretInput={sheetsSecretInput}
-              clearSecret={sheetsClearSecret}
-              onEnabledChange={setSheetsEnabled}
-              onWebAppUrlChange={setSheetsWebAppUrl}
-              onSecretInputChange={setSheetsSecretInput}
-              onClearSecretChange={setSheetsClearSecret}
-              onSaveConfig={handleSaveMealSheetsConfig}
-              onTestConnection={handleTestMealSheets}
-              onSyncNow={handleSyncMealSheetsNow}
-              onPullFromSheets={handlePullMealSheets}
-              savingConfig={savingSheetsConfig}
-              testingConnection={testingSheets}
-              syncingNow={syncingSheets}
-              pullingNow={pullingSheets}
-            />
+            <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-4 py-3 text-xs text-slate-300 flex items-center gap-2.5">
+              <FileSpreadsheet className="w-4 h-4 text-[#E7C675] shrink-0" />
+              <span>
+                Pengaturan koneksi Google Spreadsheet untuk Meal &amp; Kantin kini dipusatkan di menu{' '}
+                <strong className="text-[#E7C675]">IT → Database</strong>.
+              </span>
+            </div>
           </div>
         </div>
       )}

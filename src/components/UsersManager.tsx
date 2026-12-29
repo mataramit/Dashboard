@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  FileSpreadsheet,
   Loader2,
   Mail,
   Pencil,
@@ -39,7 +40,6 @@ import {
 import type { SheetsSyncConfig } from '../services/foClient';
 import type { SupportedLocale } from '../types/fleet';
 import { FeatureManualButton } from './FeatureManualButton';
-import { SpreadsheetSyncPanel } from './SpreadsheetSyncPanel';
 
 interface UsersManagerProps {
   currentUserEmail?: string;
@@ -1608,95 +1608,13 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
         </div>
       )}
 
-      <SpreadsheetSyncPanel
-        mode="dashboard"
-        config={sheetsConfig}
-        enabled={sheetsEnabled}
-        webAppUrl={sheetsUrl}
-        secretInput={sheetsSecret}
-        clearSecret={sheetsClearSecret}
-        onEnabledChange={setSheetsEnabled}
-        onWebAppUrlChange={setSheetsUrl}
-        onSecretInputChange={setSheetsSecret}
-        onClearSecretChange={setSheetsClearSecret}
-        onSaveConfig={async () => {
-          setSavingSheetsConfig(true);
-          setError(null);
-          setSheetsBanner(null);
-          try {
-            const updated = await updateDashboardSheetsConfig({
-              enabled: sheetsEnabled,
-              scriptUrl: sheetsUrl,
-              ...(sheetsSecret.trim() ? { scriptSecret: sheetsSecret.trim() } : {}),
-              clearSecret: sheetsClearSecret,
-            });
-            applySheetsConfig(updated);
-            setSheetsSecret('');
-            setSheetsBanner('Konfigurasi Spreadsheet Dashboard berhasil disimpan.');
-          } catch (err) {
-            setError(formatFirebaseAuthError(err));
-          } finally {
-            setSavingSheetsConfig(false);
-          }
-        }}
-        onTestConnection={async () => {
-          setTestingSheets(true);
-          setError(null);
-          setSheetsBanner(null);
-          try {
-            const res = await testDashboardSheetsConnection({
-              scriptUrl: sheetsUrl,
-              ...(sheetsSecret.trim() ? { scriptSecret: sheetsSecret.trim() } : {}),
-            });
-            applySheetsConfig(res.sheetsSync);
-            setSheetsBanner(
-              `Koneksi berhasil ke Spreadsheet "${res.spreadsheetName}".`
-            );
-          } catch (err) {
-            setError(formatFirebaseAuthError(err));
-          } finally {
-            setTestingSheets(false);
-          }
-        }}
-        onSyncNow={async () => {
-          setSyncingSheets(true);
-          setError(null);
-          setSheetsBanner(null);
-          try {
-            const res = await syncDashboardSheetsNow();
-            applySheetsConfig(res.sheetsSync);
-            setSheetsBanner(
-              `Sinkronisasi Dashboard selesai ke "${res.spreadsheetName}".`
-            );
-          } catch (err) {
-            setError(formatFirebaseAuthError(err));
-          } finally {
-            setSyncingSheets(false);
-          }
-        }}
-        onPullFromSheets={async () => {
-          setPullingSheets(true);
-          setError(null);
-          setSheetsBanner(null);
-          try {
-            const res = await pullDashboardSheetsNow();
-            applySheetsConfig(res.sheetsSync);
-            await loadDirectory();
-            onUsersChanged?.();
-            setSheetsBanner(
-              `Data berhasil dipulihkan dari "${res.spreadsheetName}".`
-            );
-          } catch (err) {
-            setError(formatFirebaseAuthError(err));
-          } finally {
-            setPullingSheets(false);
-          }
-        }}
-        savingConfig={savingSheetsConfig}
-        testingConnection={testingSheets}
-        syncingNow={syncingSheets}
-        pullingNow={pullingSheets}
-      />
+      <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-4 py-3 text-xs text-slate-300 flex items-center gap-2.5">
+        <FileSpreadsheet className="w-4 h-4 text-[#E7C675] shrink-0" />
+        <span>
+          Pengaturan koneksi Google Spreadsheet untuk Dashboard &amp; Pengguna kini dipusatkan di menu{' '}
+          <strong className="text-[#E7C675]">IT → Database</strong>.
+        </span>
+      </div>
     </div>
   );
 };

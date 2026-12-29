@@ -80,11 +80,10 @@ import type { SupportedLocale } from '../../types/fleet';
 import { getHkStatusMeta, HkReportPrintView } from './HkReportPrintView';
 import { HkPhotoThumb } from './HkPhotoThumb';
 import { HkRoomInspectionPanel } from './HkRoomInspectionPanel';
-import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 
 export type HkSubTab = 'pa' | 'room' | 'leader' | 'report' | 'settings';
-type HkMainTab = 'pa' | 'room' | 'approval';
-type PaMode = 'checklist' | 'report' | 'settings';
+type HkMainTab = 'pa' | 'room' | 'approval' | 'settings';
+type PaMode = 'checklist' | 'report';
 type ApprovalFilter = 'all' | 'pa' | 'room';
 
 interface HkWorkspaceProps {
@@ -173,11 +172,14 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     if (canAnyApproval) {
       list.push({ id: 'approval', label: 'Approval' });
     }
+    if (canSettings) {
+      list.push({ id: 'settings', label: 'Pengaturan' });
+    }
     return list;
-  }, [canAnyApproval, canPa, canRoom]);
+  }, [canAnyApproval, canPa, canRoom, canSettings]);
 
   const [activeSubTab, setActiveSubTab] = useState<HkMainTab>(() =>
-    canPa ? 'pa' : canRoom ? 'room' : 'approval'
+    canPa ? 'pa' : canRoom ? 'room' : canAnyApproval ? 'approval' : 'settings'
   );
   const [paMode, setPaMode] = useState<PaMode>(() =>
     canPa ? 'checklist' : 'report'
@@ -303,9 +305,8 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       return;
     }
     if (requestedSubTab.tab === 'settings') {
-      if (canSettings && canPa) {
-        setActiveSubTab('pa');
-        setPaMode('settings');
+      if (canSettings) {
+        setActiveSubTab('settings');
       }
       return;
     }
@@ -320,10 +321,6 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       setActiveSubTab(availableTabs[0].id);
     }
   }, [activeSubTab, availableTabs]);
-
-  useEffect(() => {
-    if (paMode === 'settings' && !canSettings) setPaMode('checklist');
-  }, [canSettings, paMode]);
 
   const loadState = useCallback(
     async (dateOverride?: string, silent = false) => {
@@ -1154,6 +1151,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 {tab.id === 'pa' && <ClipboardCheck className="w-4 h-4" />}
                 {tab.id === 'room' && <BedDouble className="w-4 h-4" />}
                 {tab.id === 'approval' && <ShieldCheck className="w-4 h-4" />}
+                {tab.id === 'settings' && <Settings className="w-4 h-4" />}
                 <span>{tab.label}</span>
                 {typeof badgeCount === 'number' && badgeCount > 0 && (
                   <span
@@ -1376,20 +1374,6 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   <span>Laporan</span>
                 </button>
-                {canSettings && (
-                  <button
-                    type="button"
-                    onClick={() => setPaMode('settings')}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      paMode === 'settings'
-                        ? 'bg-[#D4A853] text-[#081428]'
-                        : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
-                    }`}
-                  >
-                    <Settings className="w-3.5 h-3.5" />
-                    <span>Pengaturan</span>
-                  </button>
-                )}
               </div>
             </div>
           </section>
@@ -2726,11 +2710,13 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
           onApplyFilter={handleApplyReportFilter}
         />
       )}
+        </div>
+      )}
 
       {/* ==================================================================== */}
-      {/* PA MODE 4: PENGATURAN PERTANYAAN & AREA PA                           */}
+      {/* SUB-MENU TOP-LEVEL: PENGATURAN HK                                    */}
       {/* ==================================================================== */}
-      {activeSubTab === 'pa' && canPa && paMode === 'settings' && canSettings && (
+      {activeSubTab === 'settings' && canSettings && snapshot && (
         <div className="space-y-4">
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
             <div>
@@ -3501,28 +3487,13 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
             </div>
           </section>
 
-          <SpreadsheetSyncPanel
-            mode="hk"
-            config={snapshot.sheetsSync}
-            enabled={sheetsEnabled}
-            webAppUrl={sheetsUrl}
-            secretInput={sheetsSecretInput}
-            clearSecret={sheetsClearSecret}
-            onEnabledChange={setSheetsEnabled}
-            onWebAppUrlChange={setSheetsUrl}
-            onSecretInputChange={setSheetsSecretInput}
-            onClearSecretChange={setSheetsClearSecret}
-            onSaveConfig={handleSaveSheetsConfig}
-            onTestConnection={handleTestSheets}
-            onSyncNow={handleSyncSheets}
-            onPullFromSheets={handlePullSheets}
-            savingConfig={savingSheets}
-            testingConnection={testingSheets}
-            syncingNow={syncingSheets}
-            pullingNow={pullingSheets}
-          />
-        </div>
-      )}
+          <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-4 py-3 text-xs text-slate-300 flex items-center gap-2.5">
+            <FileSpreadsheet className="w-4 h-4 text-[#E7C675] shrink-0" />
+            <span>
+              Pengaturan koneksi Google Spreadsheet untuk modul Housekeeping kini dipusatkan di menu{' '}
+              <strong className="text-[#E7C675]">IT → Database</strong>.
+            </span>
+          </div>
         </div>
       )}
 

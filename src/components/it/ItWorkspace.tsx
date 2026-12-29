@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Database,
   Monitor,
   ShieldCheck,
   Tv,
@@ -14,6 +15,7 @@ import { FeatureManualButton } from '../FeatureManualButton';
 import { SignageManager } from '../SignageManager';
 import { SpeedtestPanel } from '../SpeedtestPanel';
 import { UsersManager } from '../UsersManager';
+import { DatabaseSettingsPanel } from './DatabaseSettingsPanel';
 import { WifiAnalyzerPanel } from './WifiAnalyzerPanel';
 
 export type ItSubTab =
@@ -21,7 +23,8 @@ export type ItSubTab =
   | 'dashboard-tv'
   | 'it-speedtest'
   | 'it-wifi'
-  | 'users';
+  | 'users'
+  | 'database';
 
 interface ItWorkspaceProps {
   canSignage: boolean;
@@ -86,6 +89,11 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
         label: appT.nav.users,
         icon: Users,
         badge: pendingAccessCount > 0 ? pendingAccessCount : undefined,
+      });
+      list.push({
+        id: 'database',
+        label: 'Database',
+        icon: Database,
       });
     }
     return list;
@@ -243,6 +251,8 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
           locale={locale}
         />
       )}
+
+      {subTab === 'database' && canUsers && <DatabaseSettingsPanel />}
     </div>
   );
 };

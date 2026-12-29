@@ -147,6 +147,7 @@ export interface FoSettings {
   priorities: string[];
   whatsappGateway?: FoWaGatewayConfig;
   sheetsSync?: SheetsSyncConfig;
+  woSheetsSync?: SheetsSyncConfig;
   updatedAt: string;
 }
 
@@ -798,3 +799,50 @@ export async function pullCardSheets(): Promise<SheetsSyncActionResult> {
   return data as SheetsSyncActionResult;
 }
 
+export async function saveWoSheetsConfig(
+  payload: SheetsSyncUpdateInput
+): Promise<{ ok: boolean; sheetsSync: SheetsSyncConfig; state: FoStateResponse }> {
+  const res = await authFetch('/api/fo/wo-sheets-config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyimpan konfigurasi Spreadsheet Work Order.');
+  }
+  return data as { ok: boolean; sheetsSync: SheetsSyncConfig; state: FoStateResponse };
+}
+
+export async function testWoSheetsConnection(): Promise<SheetsSyncActionResult> {
+  const res = await authFetch('/api/fo/wo-sheets/test', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menguji koneksi Spreadsheet Work Order.');
+  }
+  return data as SheetsSyncActionResult;
+}
+
+export async function syncWoSheetsNow(): Promise<SheetsSyncActionResult> {
+  const res = await authFetch('/api/fo/wo-sheets/sync', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyinkronkan Work Order ke Spreadsheet.');
+  }
+  return data as SheetsSyncActionResult;
+}
+
+export async function pullWoSheets(): Promise<SheetsSyncActionResult> {
+  const res = await authFetch('/api/fo/wo-sheets/pull', {
+    method: 'POST',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memulihkan Work Order dari Spreadsheet.');
+  }
+  return data as SheetsSyncActionResult;
+}

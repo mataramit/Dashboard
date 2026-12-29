@@ -13,6 +13,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  FileSpreadsheet,
   History as HistoryIcon,
   Image as ImageIcon,
   ListChecks,
@@ -89,7 +90,6 @@ import {
 } from '../../utils/modScheduleUtils';
 import type { SupportedLocale } from '../../types/fleet';
 import { FeatureManualButton } from '../FeatureManualButton';
-import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 import { ModReportPrintView } from './ModReportPrintView';
 import { ModVerificationModal } from './ModVerificationModal';
 
@@ -4036,28 +4036,14 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
             </div>
           </section>
 
-          {/* Section 4: Dedicated MOD Spreadsheet Storage */}
-          <SpreadsheetSyncPanel
-            mode="mod"
-            sectionNumber="4"
-            config={snapshot.sheetsSync}
-            enabled={sheetsEnabled}
-            webAppUrl={sheetsUrl}
-            secretInput={sheetsSecretInput}
-            clearSecret={sheetsClearSecret}
-            onEnabledChange={setSheetsEnabled}
-            onWebAppUrlChange={setSheetsUrl}
-            onSecretInputChange={setSheetsSecretInput}
-            onClearSecretChange={setSheetsClearSecret}
-            onSaveConfig={handleSaveSheetsConfig}
-            onTestConnection={handleTestSheets}
-            onSyncNow={handleSyncSheets}
-            onPullFromSheets={handlePullSheets}
-            savingConfig={savingSheets}
-            testingConnection={testingSheets}
-            syncingNow={syncingSheets}
-            pullingNow={pullingSheets}
-          />
+          {/* Section 4: Dedicated MOD Spreadsheet Storage dipusatkan di IT -> Database */}
+          <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-4 py-3 text-xs text-slate-300 flex items-center gap-2.5">
+            <FileSpreadsheet className="w-4 h-4 text-[#E7C675] shrink-0" />
+            <span>
+              Pengaturan koneksi Google Spreadsheet untuk MOD Report kini dipusatkan di menu{' '}
+              <strong className="text-[#E7C675]">IT → Database</strong>.
+            </span>
+          </div>
         </div>
       )}
 

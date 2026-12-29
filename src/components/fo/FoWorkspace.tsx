@@ -66,7 +66,6 @@ import { uploadFuelReceiptToGoogleDrive } from '../../services/googleDriveFoServ
 import { GoogleDriveAuthExpiredError } from '../../services/googleDriveSignageService';
 import type { SupportedLocale } from '../../types/fleet';
 import { FeatureManualButton } from '../FeatureManualButton';
-import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 import {
   OperationalReportPrintView,
   type ReportModuleKey,
@@ -3118,28 +3117,14 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
             )}
           </section>
 
-          {/* 7. Google Spreadsheet Sync Terpisah (FO & Work Order) */}
-          <SpreadsheetSyncPanel
-            mode="fo"
-            sectionNumber="7"
-            config={draftSettings.sheetsSync}
-            enabled={sheetsEnabled}
-            webAppUrl={sheetsWebAppUrl}
-            secretInput={sheetsSecretInput}
-            clearSecret={sheetsClearSecret}
-            onEnabledChange={setSheetsEnabled}
-            onWebAppUrlChange={setSheetsWebAppUrl}
-            onSecretInputChange={setSheetsSecretInput}
-            onClearSecretChange={setSheetsClearSecret}
-            onSaveConfig={handleSaveSheetsOnly}
-            onTestConnection={handleTestFoSheets}
-            onSyncNow={handleSyncFoSheetsNow}
-            onPullFromSheets={handlePullFoSheets}
-            savingConfig={savingSheetsConfig}
-            testingConnection={testingSheets}
-            syncingNow={syncingSheets}
-            pullingNow={pullingSheets}
-          />
+          {/* 7. Google Spreadsheet Sync dipusatkan di IT -> Database */}
+          <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-4 py-3 text-xs text-slate-300 flex items-center gap-2.5">
+            <FileSpreadsheet className="w-4 h-4 text-[#E7C675] shrink-0" />
+            <span>
+              Pengaturan koneksi Google Spreadsheet untuk Front Office (FO) &amp; Work Order (WO) kini dipusatkan di menu{' '}
+              <strong className="text-[#E7C675]">IT → Database</strong>.
+            </span>
+          </div>
 
           {/* 8. Baseline & Google Spreadsheet FO Card Inventory (Khusus Pengaturan FO) */}
           <section className="space-y-4 rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 sm:p-6">
@@ -3184,27 +3169,13 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
               </button>
             </form>
 
-            <SpreadsheetSyncPanel
-              mode="fo-card"
-              sectionNumber="8B"
-              config={state?.cardConfig?.sheetsSync ?? null}
-              enabled={cardSheetsEnabled}
-              webAppUrl={cardSheetsWebAppUrl}
-              secretInput={cardSheetsSecretInput}
-              clearSecret={cardSheetsClearSecret}
-              onEnabledChange={setCardSheetsEnabled}
-              onWebAppUrlChange={setCardSheetsWebAppUrl}
-              onSecretInputChange={setCardSheetsSecretInput}
-              onClearSecretChange={setCardSheetsClearSecret}
-              onSaveConfig={handleSaveCardSheetsOnly}
-              onTestConnection={handleTestCardSheets}
-              onSyncNow={handleSyncCardSheetsNow}
-              onPullFromSheets={handlePullCardSheets}
-              savingConfig={savingCardSheets}
-              testingConnection={testingCardSheets}
-              syncingNow={syncingCardSheets}
-              pullingNow={pullingCardSheets}
-            />
+            <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-4 py-3 text-xs text-slate-300 flex items-center gap-2.5">
+              <FileSpreadsheet className="w-4 h-4 text-[#E7C675] shrink-0" />
+              <span>
+                Pengaturan koneksi Google Spreadsheet untuk FO Card Inventory kini dipusatkan di menu{' '}
+                <strong className="text-[#E7C675]">IT → Database</strong>.
+              </span>
+            </div>
           </section>
 
           <div className="flex justify-end">

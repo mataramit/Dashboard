@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileSpreadsheet,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -18,7 +19,6 @@ import type {
   FleetSnapshot,
   TVDevice,
 } from '../../types/fleet';
-import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 
 interface TvSetupGuideViewProps {
   devices: TVDevice[];
@@ -474,26 +474,13 @@ export function TvSetupGuideView({
         </div>
       )}
 
-      <SpreadsheetSyncPanel
-        mode="tv"
-        config={sheetsSync ?? null}
-        enabled={sheetsEnabled}
-        webAppUrl={sheetsUrl}
-        secretInput={sheetsSecretInput}
-        clearSecret={sheetsClearSecret}
-        onEnabledChange={setSheetsEnabled}
-        onWebAppUrlChange={setSheetsUrl}
-        onSecretInputChange={setSheetsSecretInput}
-        onClearSecretChange={setSheetsClearSecret}
-        onSaveConfig={handleSaveSheetsConfig}
-        onTestConnection={handleTestSheets}
-        onSyncNow={handleSyncSheetsNow}
-        onPullFromSheets={handlePullSheets}
-        savingConfig={savingSheets}
-        testingConnection={testingSheets}
-        syncingNow={syncingSheets}
-        pullingNow={pullingSheets}
-      />
+      <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-4 py-3 text-xs text-slate-300 flex items-center gap-2.5">
+        <FileSpreadsheet className="w-4 h-4 text-[#E7C675] shrink-0" />
+        <span>
+          Pengaturan koneksi Google Spreadsheet untuk TV / DisplayGrid kini dipusatkan di menu{' '}
+          <strong className="text-[#E7C675]">IT → Database</strong>.
+        </span>
+      </div>
     </div>
   );
 }

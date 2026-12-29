@@ -1,5 +1,13 @@
 import fs from 'fs';
 import path from 'path';
+import {
+  callGoogleAppsScript,
+  sanitizeStoredSheetsSync,
+  toPublicSheetsSync,
+  validateGoogleAppsScriptUrl,
+  type SheetsSyncPublicConfig,
+  type SheetsSyncStoredConfig,
+} from './appsScriptSync';
 
 export interface SalesCallRecord {
   id: string;
@@ -23,6 +31,7 @@ export interface SalesCallRecord {
 
 export interface SalesDatabaseState {
   calls: SalesCallRecord[];
+  sheetsSync?: SheetsSyncStoredConfig;
 }
 
 export interface SalesActorInfo {
@@ -42,6 +51,8 @@ const SALES_DB_FILE = path.join(DATA_DIR, 'sales-db.json');
 const SALES_PHOTOS_DIR = path.join(DATA_DIR, 'sales-photos');
 const MAX_SALES_CALLS = 1500;
 const MAX_PHOTO_BYTES = 950 * 1024; // ~950 KB JPEG max
+const DEFAULT_SALES_SHEETS_URL =
+  'https://script.google.com/macros/s/AKfycbxApL3evlkE9d6INfYfCIw-pV1IuKUoWM4nfKux-3F2dl4Nhdw0edHroKFTPabwsjPIhw/exec';
 
 const IS_CLOUDFLARE_RUNTIME =
   typeof (globalThis as Record<string, unknown>).WebSocketPair !== 'undefined' ||
@@ -271,7 +282,18 @@ function sanitizeState(raw: Partial<SalesDatabaseState> | null | undefined): Sal
         )
         .slice(0, MAX_SALES_CALLS)
     : [];
-  return { calls };
+  const sanitizedSheets = sanitizeStoredSheetsSync(raw?.sheetsSync);
+  const sheetsSync: SheetsSyncStoredConfig = sanitizedSheets.scriptUrl
+    ? sanitizedSheets
+    : {
+        ...sanitizedSheets,
+        enabled: true,
+        scriptUrl: DEFAULT_SALES_SHEETS_URL,
+      };
+  return {
+    calls,
+    sheetsSync,
+  };
 }
 
 export class SalesStore {
@@ -287,7 +309,7 @@ export class SalesStore {
     } else if (!this.skipDisk) {
       this.state = this.loadFromDisk();
     } else {
-      this.state = { calls: [] };
+      this.state = sanitizeState({ calls: [] });
     }
   }
 
@@ -302,7 +324,7 @@ export class SalesStore {
     } catch {
       // Fallback to empty DB
     }
-    return { calls: [] };
+    return sanitizeState({ calls: [] });
   }
 
   private saveState(): void {
@@ -549,6 +571,245 @@ export class SalesStore {
     } catch {
       // Ignore cleanup errors
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // Dedicated Sales Call Google Spreadsheet Sync (+ Drive Photo Upload)
+  // --------------------------------------------------------------------------
+  getSheetsSyncConfig(): SheetsSyncStoredConfig {
+    return sanitizeStoredSheetsSync(this.state.sheetsSync);
+  }
+
+  getPublicSheetsSyncConfig(): SheetsSyncPublicConfig {
+    return toPublicSheetsSync(this.state.sheetsSync);
+  }
+
+  updateSheetsConfig(input: {
+    enabled?: boolean;
+    scriptUrl?: string;
+    scriptSecret?: string;
+    clearSecret?: boolean;
+  }): SheetsSyncPublicConfig {
+    const prev = this.getSheetsSyncConfig();
+    const nextUrl =
+      input.scriptUrl !== undefined
+        ? String(input.scriptUrl || '').trim().slice(0, 400)
+        : prev.scriptUrl;
+    if (nextUrl) {
+      validateGoogleAppsScriptUrl(nextUrl);
+    }
+    const nextSecret = input.clearSecret
+      ? ''
+      : typeof input.scriptSecret === 'string' && input.scriptSecret.trim()
+        ? input.scriptSecret.trim().slice(0, 200)
+        : prev.scriptSecret;
+    const nextEnabled =
+      input.enabled !== undefined
+        ? Boolean(input.enabled) && Boolean(nextUrl)
+        : prev.enabled && Boolean(nextUrl);
+
+    this.state.sheetsSync = {
+      ...prev,
+      enabled: nextEnabled,
+      scriptUrl: nextUrl,
+      scriptSecret: nextSecret,
+    };
+    this.saveState();
+    return this.getPublicSheetsSyncConfig();
+  }
+
+  private recordSheetsSyncStatus(
+    status: 'ok' | 'error',
+    message: string,
+    spreadsheetName?: string
+  ): void {
+    const prev = this.getSheetsSyncConfig();
+    this.state.sheetsSync = {
+      ...prev,
+      lastSyncAt: new Date().toISOString(),
+      lastSyncStatus: status,
+      lastSyncMessage: message.slice(0, 300),
+      lastSyncedSpreadsheetName: spreadsheetName || prev.lastSyncedSpreadsheetName,
+    };
+    this.saveState();
+  }
+
+  async testSheetsConnection(): Promise<{
+    spreadsheetName: string;
+    sheetsSync: SheetsSyncPublicConfig;
+  }> {
+    const cfg = this.getSheetsSyncConfig();
+    if (!cfg.scriptUrl) {
+      throw new Error('URL Web App Google Apps Script Sales Call belum diisi.');
+    }
+    const result = await callGoogleAppsScript({
+      scriptUrl: cfg.scriptUrl,
+      scriptSecret: cfg.scriptSecret,
+      action: 'ping',
+    });
+    if (result.app && result.app !== 'SALES' && result.app !== 'DASHBOARD') {
+      throw new Error(
+        `Script yang terpasang adalah untuk ${result.app}, bukan script khusus SALES.`
+      );
+    }
+    const ssName = result.spreadsheetName || 'Spreadsheet Sales Call';
+    this.recordSheetsSyncStatus('ok', `Terhubung ke "${ssName}".`, ssName);
+    return {
+      spreadsheetName: ssName,
+      sheetsSync: this.getPublicSheetsSyncConfig(),
+    };
+  }
+
+  async syncSingleCallToDedicatedSheets(
+    call: SalesCallRecord,
+    photoBase64?: string,
+    photoMimeType = 'image/jpeg'
+  ): Promise<{ driveFileId?: string; driveUrl?: string } | null> {
+    const cfg = this.getSheetsSyncConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return null;
+    try {
+      const result = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'sync_sales_call',
+        payload: {
+          call,
+          ...(photoBase64 ? { photoBase64, photoMimeType } : {}),
+        },
+        timeoutMs: 25000,
+      });
+      this.recordSheetsSyncStatus(
+        'ok',
+        `Tersinkron Sales Call "${call.clientLocation}".`,
+        result.spreadsheetName
+      );
+      return {
+        driveFileId: result.driveFileId || undefined,
+        driveUrl: result.driveUrl || undefined,
+      };
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal sinkronisasi Sales Call.';
+      this.recordSheetsSyncStatus('error', msg);
+      return null;
+    }
+  }
+
+  async deleteCallFromDedicatedSheets(
+    id: string,
+    driveFileId?: string
+  ): Promise<void> {
+    const cfg = this.getSheetsSyncConfig();
+    if (!cfg.enabled || !cfg.scriptUrl) return;
+    try {
+      await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'delete_sales_call',
+        payload: { id, driveFileId: driveFileId || '' },
+      });
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  async syncAllToSheetsNow(
+    readPhotoBase64?: (photoId: string) => Promise<string | null>
+  ): Promise<{
+    spreadsheetName: string;
+    syncedCounts: Record<string, number>;
+    sheetsSync: SheetsSyncPublicConfig;
+  }> {
+    const cfg = this.getSheetsSyncConfig();
+    if (!cfg.scriptUrl) {
+      throw new Error('URL Web App Google Apps Script Sales Call belum diisi.');
+    }
+    const salesPhotosById: Record<string, string> = {};
+    for (const c of this.state.calls) {
+      if (c.driveFileId) continue;
+      let b64: string | null = null;
+      if (readPhotoBase64) {
+        b64 = await readPhotoBase64(c.photoId);
+      } else {
+        const bytes = this.readDiskPhoto(c.photoId);
+        if (bytes) b64 = encodeBytesToBase64(bytes);
+      }
+      if (b64) {
+        salesPhotosById[c.id] = b64;
+      }
+    }
+    const meta = {
+      id: 'sales-meta',
+      updatedAt: new Date().toISOString(),
+      totalCalls: this.state.calls.length,
+      totalWithPhotoDrive: this.state.calls.filter((c) => Boolean(c.driveFileId)).length,
+    };
+    try {
+      const result = await callGoogleAppsScript({
+        scriptUrl: cfg.scriptUrl,
+        scriptSecret: cfg.scriptSecret,
+        action: 'sync_all',
+        payload: {
+          salesCalls: this.state.calls,
+          salesPhotosById,
+          meta,
+        },
+        timeoutMs: 30000,
+      });
+      const uploaded = (result.payload?.uploadedDrivePhotos ?? {}) as Record<
+        string,
+        { driveFileId?: string; driveUrl?: string }
+      >;
+      for (const [callId, info] of Object.entries(uploaded)) {
+        if (info?.driveFileId) {
+          this.setDriveFileInfo(callId, info.driveFileId, info.driveUrl || '');
+        }
+      }
+      const ssName = result.spreadsheetName || 'Spreadsheet Sales Call';
+      this.recordSheetsSyncStatus('ok', `Tersinkron ke "${ssName}".`, ssName);
+      return {
+        spreadsheetName: ssName,
+        syncedCounts: result.syncedCounts || {},
+        sheetsSync: this.getPublicSheetsSyncConfig(),
+      };
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal sinkronisasi Spreadsheet Sales Call.';
+      this.recordSheetsSyncStatus('error', msg);
+      throw err;
+    }
+  }
+
+  async pullFromGoogleSheets(): Promise<{
+    spreadsheetName: string;
+    restoredCounts: Record<string, number>;
+    sheetsSync: SheetsSyncPublicConfig;
+  }> {
+    const cfg = this.getSheetsSyncConfig();
+    if (!cfg.scriptUrl) {
+      throw new Error('URL Web App Google Apps Script Sales Call belum diisi.');
+    }
+    const result = await callGoogleAppsScript({
+      scriptUrl: cfg.scriptUrl,
+      scriptSecret: cfg.scriptSecret,
+      action: 'pull_all',
+      timeoutMs: 25000,
+    });
+    const rawList = result.payload?.salesCalls;
+    const restoredCount = Array.isArray(rawList)
+      ? this.restoreCalls(rawList as SalesCallRecord[])
+      : 0;
+    const ssName = result.spreadsheetName || 'Spreadsheet Sales Call';
+    this.recordSheetsSyncStatus(
+      'ok',
+      `Data dipulihkan dari "${ssName}" (${restoredCount} Sales Call).`,
+      ssName
+    );
+    return {
+      spreadsheetName: ssName,
+      restoredCounts: { salesCalls: restoredCount },
+      sheetsSync: this.getPublicSheetsSyncConfig(),
+    };
   }
 }
 

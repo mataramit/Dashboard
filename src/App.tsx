@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   LogIn,
   MessageSquare,
+  QrCode,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -39,6 +40,7 @@ import {
   PWAInstallButton,
 } from './components/PWAInstallButton';
 import { RequestAccessPanel } from './components/RequestAccessPanel';
+import { PublicQrScannerView } from './components/qr/PublicQrScannerView';
 import { SalesWorkspace } from './components/sales/SalesWorkspace';
 import { TvSignagePlayer } from './components/TvSignagePlayer';
 import { WorkOrderWorkspace } from './components/workorder/WorkOrderWorkspace';
@@ -60,6 +62,7 @@ import type { SupportedLocale } from './types/fleet';
 
 type TabKey =
   | 'dashboard'
+  | 'qr'
   | 'fo'
   | 'workorder'
   | 'meal'
@@ -76,6 +79,7 @@ const ASTON_AUTO_OPEN_SESSION_KEY = 'aston_ai_auto_opened_v1';
 
 const ALL_TAB_KEYS: readonly TabKey[] = [
   'dashboard',
+  'qr',
   'fo',
   'workorder',
   'meal',
@@ -89,6 +93,14 @@ const ALL_TAB_KEYS: readonly TabKey[] = [
 
 function loadSavedTab(): TabKey {
   try {
+    const pathClean = normalizeAppPathname();
+    if (/^\/qr\/?$/i.test(pathClean)) {
+      return 'qr';
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'qr') {
+      return 'qr';
+    }
     const saved = sessionStorage.getItem(ACTIVE_TAB_SESSION_KEY);
     if (saved && ALL_TAB_KEYS.includes(saved as TabKey)) {
       return saved as TabKey;
@@ -335,6 +347,11 @@ function AdminApp() {
         label: appT.nav.dashboard,
         icon: LayoutDashboard,
         badge: dashboardBadge > 0 ? dashboardBadge : undefined,
+      },
+      {
+        id: 'qr',
+        label: 'Scan QR',
+        icon: QrCode,
       },
     ];
 
@@ -1103,6 +1120,26 @@ function AdminApp() {
             </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Public 1-Tap QR Scanner Button (No Login Required) */}
+            <button
+              type="button"
+              onClick={() => {
+                closeAllMenus();
+                navigateToTab('qr');
+              }}
+              aria-pressed={activeTab === 'qr'}
+              aria-label="Buka Scanner QR Code"
+              title="Scan QR Code"
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1 sm:py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'qr'
+                  ? 'bg-[#D4A853] border-[#E7C675] text-[#081428]'
+                  : 'bg-[#132B52] border-[#254578] text-[#E7C675] hover:bg-[#193768] hover:border-[#D4A853]/70'
+              }`}
+            >
+              <QrCode className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">QR</span>
+            </button>
+
             {/* Non-Closable Aston Chat AI Button */}
             <button
               type="button"
@@ -1274,6 +1311,8 @@ function AdminApp() {
         {activeTab === 'dashboard' && (
           <DashboardOverview t={appT} locale={locale} />
         )}
+
+        {activeTab === 'qr' && <PublicQrScannerView />}
 
         {activeTab === 'request-access' && canRequestAccess && (
           <RequestAccessPanel

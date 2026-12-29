@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { RowInput } from 'jspdf-autotable';
 import {
@@ -44,14 +44,48 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
   sections = MOD_SECTIONS_TEMPLATE,
   submissions,
 }) => {
+  const [statusFilter, setStatusFilter] = useState<'all' | 'done' | 'pending'>('all');
+  const [sortBy, setSortBy] = useState<'default' | 'section_asc' | 'status'>('default');
+
   const totalSubCount = sections.reduce(
     (sum, sec) => sum + sec.subSections.length,
     0
   );
-  const submissionBySubId = new Map<string, ModSubSectionSubmission>();
-  for (const s of submissions) {
-    submissionBySubId.set(s.subSectionId, s);
-  }
+  const submissionBySubId = useMemo(() => {
+    const map = new Map<string, ModSubSectionSubmission>();
+    for (const s of submissions) {
+      map.set(s.subSectionId, s);
+    }
+    return map;
+  }, [submissions]);
+
+  const filteredSections = useMemo(() => {
+    const list = sections
+      .map((sec) => {
+        const subs = sec.subSections.filter((sub) => {
+          const isDone = submissionBySubId.has(sub.id);
+          if (statusFilter === 'done') return isDone;
+          if (statusFilter === 'pending') return !isDone;
+          return true;
+        });
+        const sortedSubs =
+          sortBy === 'status'
+            ? subs.slice().sort((a, b) => {
+                const da = submissionBySubId.has(a.id) ? 0 : 1;
+                const db = submissionBySubId.has(b.id) ? 0 : 1;
+                return da - db;
+              })
+            : sortBy === 'section_asc'
+              ? subs.slice().sort((a, b) => a.title.localeCompare(b.title, 'id'))
+              : subs;
+        return { ...sec, subSections: sortedSubs };
+      })
+      .filter((sec) => sec.subSections.length > 0);
+    if (sortBy === 'section_asc') {
+      return list.slice().sort((a, b) => a.title.localeCompare(b.title, 'id'));
+    }
+    return list;
+  }, [sections, sortBy, statusFilter, submissionBySubId]);
 
   const distinctStaff = Array.from(
     new Set(submissions.map((s) => s.staffName).filter(Boolean))
@@ -66,7 +100,7 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
     const exportRows: (string | number)[][] = [];
     const summaryRows: (string | number)[][] = [];
 
-    for (const sec of sections) {
+    for (const sec of filteredSections) {
       let secDone = 0;
       for (const sub of sec.subSections) {
         const submission = submissionBySubId.get(sub.id);
@@ -377,21 +411,54 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
         }
       },
     };
-  }, [reportDate, reportStaffName, sections, submissionBySubId, submissions.length, totalSubCount]);
+  }, [filteredSections, reportDate, reportStaffName, submissionBySubId, submissions.length, totalSubCount]);
 
   return (
     <div className="space-y-4">
-      <div className="print:hidden flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4">
-        <div className="flex items-center gap-3">
-          <h3 className="font-display text-sm sm:text-base font-bold text-white">
-            MOD Report
-          </h3>
-          <span className="text-xs text-[#E7C675] font-semibold tabular-nums">
-            {submissions.length}/{totalSubCount} Done
-          </span>
+      <div className="print:hidden space-y-3 rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <h3 className="font-display text-sm sm:text-base font-bold text-white">
+              MOD Report
+            </h3>
+            <span className="text-xs text-[#E7C675] font-semibold tabular-nums">
+              {submissions.length}/{totalSubCount} Done
+            </span>
+          </div>
+
+          <ReportExportActions buildExportPayload={buildExportPayload} />
         </div>
 
-        <ReportExportActions buildExportPayload={buildExportPayload} />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2.5 border-t border-[#1E3A63]">
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+              Filter Status
+            </label>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | 'done' | 'pending')}
+              className="w-full min-h-[38px] px-2.5 rounded-xl bg-[#132B52] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+            >
+              <option value="all">Semua Sub-Section</option>
+              <option value="done">Sudah Selesai (Done)</option>
+              <option value="pending">Belum Selesai</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+              Urutkan (Sort By)
+            </label>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'default' | 'section_asc' | 'status')}
+              className="w-full min-h-[38px] px-2.5 rounded-xl bg-[#132B52] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+            >
+              <option value="default">Urutan Form Standar</option>
+              <option value="section_asc">Nama Section (A–Z)</option>
+              <option value="status">Status (Done dulu)</option>
+            </select>
+          </div>
+        </div>
       </div>
 
       {/* Printable Official White Sheet */}
@@ -462,7 +529,7 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
               </tr>
             </thead>
             <tbody>
-              {sections.map((sec) => {
+              {filteredSections.map((sec) => {
                 return (
                   <React.Fragment key={sec.id}>
                     <tr className="bg-[#D9D9D9] font-bold">

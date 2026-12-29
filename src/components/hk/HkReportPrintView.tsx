@@ -349,6 +349,10 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
   const [draftShiftFilter, setDraftShiftFilter] = useState<'all' | HkShiftKey>(
     initialShiftFilter
   );
+  const [sortBy, setSortBy] = useState<
+    'date_asc' | 'date_desc' | 'area_asc' | 'staff_asc' | 'issues_desc'
+  >('date_asc');
+  const [keywordFilter, setKeywordFilter] = useState<string>('');
 
   // Starts null so user MUST apply filter before Download or Print is enabled
   const [appliedFilter, setAppliedFilter] =
@@ -517,23 +521,50 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
         set.add(a.reportDate);
       }
     }
-    return Array.from(set).sort();
-  }, [appliedFilter, approvals, submissions]);
+    const arr = Array.from(set).sort();
+    return sortBy === 'date_desc' ? arr.reverse() : arr;
+  }, [appliedFilter, approvals, sortBy, submissions]);
 
   const filteredSubmissions = useMemo(() => {
     if (!appliedFilter) return [];
     const shiftSet = new Set<HkShiftKey>(visibleShifts);
+    const q = keywordFilter.trim().toLowerCase();
     return submissions
-      .filter(
-        (sub) =>
-          sub.reportDate >= appliedFilter.startDate &&
-          sub.reportDate <= appliedFilter.endDate &&
-          shiftSet.has(sub.shift)
-      )
+      .filter((sub) => {
+        if (
+          sub.reportDate < appliedFilter.startDate ||
+          sub.reportDate > appliedFilter.endDate ||
+          !shiftSet.has(sub.shift)
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        const areaTitle = (areaById.get(sub.areaId)?.title || sub.areaTitleSnapshot || '').toLowerCase();
+        return (
+          areaTitle.includes(q) ||
+          (sub.staffName || '').toLowerCase().includes(q) ||
+          (sub.shift || '').toLowerCase().includes(q)
+        );
+      })
       .slice()
       .sort((a, b) => {
+        if (sortBy === 'area_asc') {
+          const tA = areaById.get(a.areaId)?.title || a.areaTitleSnapshot || '';
+          const tB = areaById.get(b.areaId)?.title || b.areaTitleSnapshot || '';
+          return tA.localeCompare(tB, 'id');
+        }
+        if (sortBy === 'staff_asc') {
+          return (a.staffName || '').localeCompare(b.staffName || '', 'id');
+        }
+        if (sortBy === 'issues_desc') {
+          const noA = Object.values(a.answers || {}).filter((x) => x.yesNo === 'no').length;
+          const noB = Object.values(b.answers || {}).filter((x) => x.yesNo === 'no').length;
+          return noB - noA;
+        }
         if (a.reportDate !== b.reportDate) {
-          return a.reportDate.localeCompare(b.reportDate);
+          return sortBy === 'date_desc'
+            ? b.reportDate.localeCompare(a.reportDate)
+            : a.reportDate.localeCompare(b.reportDate);
         }
         const sa = SHIFT_ORDER[a.shift] ?? 9;
         const sb = SHIFT_ORDER[b.shift] ?? 9;
@@ -542,7 +573,7 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
         const noB = areaById.get(b.areaId)?.no ?? b.areaNoSnapshot;
         return noA - noB;
       });
-  }, [appliedFilter, areaById, submissions, visibleShifts]);
+  }, [appliedFilter, areaById, keywordFilter, sortBy, submissions, visibleShifts]);
 
   const approvalLookup = useMemo(() => {
     const map = new Map<string, HkPaShiftApproval>();
@@ -1573,6 +1604,46 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                   : 'Terapkan Filter Laporan'}
               </span>
             </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2.5 border-t border-[#1E3A63]">
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Filter Area / Nama Petugas
+              </label>
+              <input
+                type="search"
+                value={keywordFilter}
+                onChange={(e) => setKeywordFilter(e.target.value)}
+                placeholder="Cari area (mis. Lobby) atau nama staf..."
+                className="w-full min-h-[38px] px-3 rounded-xl bg-[#132B52] border border-[#254578] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Urutkan (Sort By)
+              </label>
+              <select
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(
+                    e.target.value as
+                      | 'date_asc'
+                      | 'date_desc'
+                      | 'area_asc'
+                      | 'staff_asc'
+                      | 'issues_desc'
+                  )
+                }
+                className="w-full min-h-[38px] px-2.5 rounded-xl bg-[#132B52] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+              >
+                <option value="date_asc">Tanggal Terlama → Terbaru</option>
+                <option value="date_desc">Tanggal Terbaru → Terlama</option>
+                <option value="area_asc">Nama Area (A–Z)</option>
+                <option value="staff_asc">Nama Petugas (A–Z)</option>
+                <option value="issues_desc">Temuan No Terbanyak</option>
+              </select>
+            </div>
           </div>
 
           {filterError && (

@@ -40,8 +40,9 @@ import {
   type FinanceSnapshot,
 } from '../../services/financeClient';
 import type { SupportedLocale } from '../../types/fleet';
+import { FinanceReportPanel } from './FinanceReportPanel';
 
-export type FinanceSubTab = 'stock' | 'in' | 'out' | 'adjust' | 'settings';
+export type FinanceSubTab = 'stock' | 'in' | 'out' | 'adjust' | 'report' | 'settings';
 
 interface FinanceWorkspaceProps {
   user: AuthUserSession | null;
@@ -377,6 +378,12 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
         activeClass: 'bg-sky-500 text-[#081428] border-sky-400',
       });
     }
+    list.push({
+      id: 'report',
+      label: 'Report',
+      icon: FileSpreadsheet,
+      activeClass: 'bg-[#D4A853] text-[#081428] border-[#D4A853]',
+    });
     if (canSettings) {
       list.push({
         id: 'settings',
@@ -2644,6 +2651,14 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
                 </span>
               </div>
             </div>
+          )}
+
+          {activeTab === 'report' && snapshot && (
+            <FinanceReportPanel
+              articles={snapshot.articles}
+              movements={snapshot.movements}
+              categories={snapshot.categories}
+            />
           )}
         </>
       )}

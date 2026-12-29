@@ -108,6 +108,8 @@ export const OperationalReportPrintView: React.FC<
   const [startDate, setStartDate] = useState<string>(monthStartWita);
   const [endDate, setEndDate] = useState<string>(todayWita);
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'in_progress' | 'done'>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'name_asc' | 'value_desc' | 'status'>('newest');
 
   const activeModule = useMemo(() => {
     if (availableModules.some((m) => m.key === selectedModule)) {
@@ -127,67 +129,91 @@ export const OperationalReportPrintView: React.FC<
 
   const filteredFuel = useMemo(
     () =>
-      fuelLogs.filter((item) => {
-        if (
-          !isWithinWitaDateRange(
-            item.submittedAt,
-            normalizedRange.start,
-            normalizedRange.end
-          )
-        ) {
-          return false;
-        }
-        if (!queryLower) return true;
-        return (
-          item.vehicleName.toLowerCase().includes(queryLower) ||
-          item.plateNumber.toLowerCase().includes(queryLower) ||
-          item.fuelTypeName.toLowerCase().includes(queryLower) ||
-          item.operatorName.toLowerCase().includes(queryLower) ||
-          item.locationLabel.toLowerCase().includes(queryLower)
-        );
-      }),
-    [fuelLogs, normalizedRange.end, normalizedRange.start, queryLower]
+      fuelLogs
+        .filter((item) => {
+          if (
+            !isWithinWitaDateRange(
+              item.submittedAt,
+              normalizedRange.start,
+              normalizedRange.end
+            )
+          ) {
+            return false;
+          }
+          if (!queryLower) return true;
+          return (
+            item.vehicleName.toLowerCase().includes(queryLower) ||
+            item.plateNumber.toLowerCase().includes(queryLower) ||
+            item.fuelTypeName.toLowerCase().includes(queryLower) ||
+            item.operatorName.toLowerCase().includes(queryLower) ||
+            item.locationLabel.toLowerCase().includes(queryLower)
+          );
+        })
+        .slice()
+        .sort((a, b) => {
+          if (sortBy === 'oldest') return a.submittedAt.localeCompare(b.submittedAt);
+          if (sortBy === 'name_asc') return a.vehicleName.localeCompare(b.vehicleName, 'id');
+          if (sortBy === 'value_desc') return (b.totalAmountIdr || 0) - (a.totalAmountIdr || 0);
+          return b.submittedAt.localeCompare(a.submittedAt);
+        }),
+    [fuelLogs, normalizedRange.end, normalizedRange.start, queryLower, sortBy]
   );
 
   const filteredCarLogs = useMemo(
     () =>
-      carLogs.filter((item) => {
-        if (
-          !isWithinWitaDateRange(
-            item.submittedAt,
-            normalizedRange.start,
-            normalizedRange.end
-          )
-        ) {
-          return false;
-        }
-        if (!queryLower) return true;
-        return (
-          item.vehicleName.toLowerCase().includes(queryLower) ||
-          item.plateNumber.toLowerCase().includes(queryLower) ||
-          item.driverName.toLowerCase().includes(queryLower) ||
-          item.department.toLowerCase().includes(queryLower) ||
-          (item.notes || '').toLowerCase().includes(queryLower)
-        );
-      }),
-    [carLogs, normalizedRange.end, normalizedRange.start, queryLower]
+      carLogs
+        .filter((item) => {
+          if (
+            !isWithinWitaDateRange(
+              item.submittedAt,
+              normalizedRange.start,
+              normalizedRange.end
+            )
+          ) {
+            return false;
+          }
+          if (!queryLower) return true;
+          return (
+            item.vehicleName.toLowerCase().includes(queryLower) ||
+            item.plateNumber.toLowerCase().includes(queryLower) ||
+            item.driverName.toLowerCase().includes(queryLower) ||
+            item.department.toLowerCase().includes(queryLower) ||
+            (item.notes || '').toLowerCase().includes(queryLower)
+          );
+        })
+        .slice()
+        .sort((a, b) => {
+          if (sortBy === 'oldest') return a.submittedAt.localeCompare(b.submittedAt);
+          if (sortBy === 'name_asc') return a.driverName.localeCompare(b.driverName, 'id');
+          if (sortBy === 'value_desc') return (b.currentKm || 0) - (a.currentKm || 0);
+          if (sortBy === 'status') return a.direction.localeCompare(b.direction);
+          return b.submittedAt.localeCompare(a.submittedAt);
+        }),
+    [carLogs, normalizedRange.end, normalizedRange.start, queryLower, sortBy]
   );
 
   const filteredCarChecklists = useMemo(
     () =>
-      carChecklists.filter((item) => {
-        const d = item.checkDate || getWitaDateString(item.submittedAt);
-        if (normalizedRange.start && d < normalizedRange.start) return false;
-        if (normalizedRange.end && d > normalizedRange.end) return false;
-        if (!queryLower) return true;
-        return (
-          item.plateNumber.toLowerCase().includes(queryLower) ||
-          item.carType.toLowerCase().includes(queryLower) ||
-          item.inspectorName.toLowerCase().includes(queryLower) ||
-          (item.note || '').toLowerCase().includes(queryLower)
-        );
-      }),
-    [carChecklists, normalizedRange.end, normalizedRange.start, queryLower]
+      carChecklists
+        .filter((item) => {
+          const d = item.checkDate || getWitaDateString(item.submittedAt);
+          if (normalizedRange.start && d < normalizedRange.start) return false;
+          if (normalizedRange.end && d > normalizedRange.end) return false;
+          if (!queryLower) return true;
+          return (
+            item.plateNumber.toLowerCase().includes(queryLower) ||
+            item.carType.toLowerCase().includes(queryLower) ||
+            item.inspectorName.toLowerCase().includes(queryLower) ||
+            (item.note || '').toLowerCase().includes(queryLower)
+          );
+        })
+        .slice()
+        .sort((a, b) => {
+          if (sortBy === 'oldest') return (a.checkDate || a.submittedAt).localeCompare(b.checkDate || b.submittedAt);
+          if (sortBy === 'name_asc') return a.plateNumber.localeCompare(b.plateNumber, 'id');
+          return (b.checkDate || b.submittedAt).localeCompare(a.checkDate || a.submittedAt);
+        }),
+    [carChecklists, normalizedRange.end, normalizedRange.start, queryLower, sortBy]
   );
 
   const checklistPlateMatrix = useMemo(
@@ -197,52 +223,70 @@ export const OperationalReportPrintView: React.FC<
 
   const filteredOffers = useMemo(
     () =>
-      offerHandles.filter((item) => {
-        if (
-          !isWithinWitaDateRange(
-            item.createdAt,
-            normalizedRange.start,
-            normalizedRange.end
-          )
-        ) {
-          return false;
-        }
-        if (!queryLower) return true;
-        return (
-          item.roomNumber.toLowerCase().includes(queryLower) ||
-          item.guestName.toLowerCase().includes(queryLower) ||
-          item.detail.toLowerCase().includes(queryLower) ||
-          item.category.toLowerCase().includes(queryLower) ||
-          item.department.toLowerCase().includes(queryLower) ||
-          item.createdByName.toLowerCase().includes(queryLower)
-        );
-      }),
-    [normalizedRange.end, normalizedRange.start, offerHandles, queryLower]
+      offerHandles
+        .filter((item) => {
+          if (
+            !isWithinWitaDateRange(
+              item.createdAt,
+              normalizedRange.start,
+              normalizedRange.end
+            )
+          ) {
+            return false;
+          }
+          if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+          if (!queryLower) return true;
+          return (
+            item.roomNumber.toLowerCase().includes(queryLower) ||
+            item.guestName.toLowerCase().includes(queryLower) ||
+            item.detail.toLowerCase().includes(queryLower) ||
+            item.category.toLowerCase().includes(queryLower) ||
+            item.department.toLowerCase().includes(queryLower) ||
+            item.createdByName.toLowerCase().includes(queryLower)
+          );
+        })
+        .slice()
+        .sort((a, b) => {
+          if (sortBy === 'oldest') return a.createdAt.localeCompare(b.createdAt);
+          if (sortBy === 'name_asc') return a.department.localeCompare(b.department, 'id');
+          if (sortBy === 'status') return a.status.localeCompare(b.status);
+          return b.createdAt.localeCompare(a.createdAt);
+        }),
+    [normalizedRange.end, normalizedRange.start, offerHandles, queryLower, sortBy, statusFilter]
   );
 
   const filteredWorkOrders = useMemo(
     () =>
-      workOrders.filter((item) => {
-        if (
-          !isWithinWitaDateRange(
-            item.createdAt,
-            normalizedRange.start,
-            normalizedRange.end
-          )
-        ) {
-          return false;
-        }
-        if (!queryLower) return true;
-        return (
-          item.roomNumber.toLowerCase().includes(queryLower) ||
-          item.title.toLowerCase().includes(queryLower) ||
-          item.detail.toLowerCase().includes(queryLower) ||
-          item.category.toLowerCase().includes(queryLower) ||
-          item.department.toLowerCase().includes(queryLower) ||
-          item.createdByName.toLowerCase().includes(queryLower)
-        );
-      }),
-    [normalizedRange.end, normalizedRange.start, queryLower, workOrders]
+      workOrders
+        .filter((item) => {
+          if (
+            !isWithinWitaDateRange(
+              item.createdAt,
+              normalizedRange.start,
+              normalizedRange.end
+            )
+          ) {
+            return false;
+          }
+          if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+          if (!queryLower) return true;
+          return (
+            item.roomNumber.toLowerCase().includes(queryLower) ||
+            item.title.toLowerCase().includes(queryLower) ||
+            item.detail.toLowerCase().includes(queryLower) ||
+            item.category.toLowerCase().includes(queryLower) ||
+            item.department.toLowerCase().includes(queryLower) ||
+            item.createdByName.toLowerCase().includes(queryLower)
+          );
+        })
+        .slice()
+        .sort((a, b) => {
+          if (sortBy === 'oldest') return a.createdAt.localeCompare(b.createdAt);
+          if (sortBy === 'name_asc') return a.department.localeCompare(b.department, 'id');
+          if (sortBy === 'status') return a.status.localeCompare(b.status);
+          return b.createdAt.localeCompare(a.createdAt);
+        }),
+    [normalizedRange.end, normalizedRange.start, queryLower, sortBy, statusFilter, workOrders]
   );
 
   const applyPreset = (preset: 'today' | '7d' | 'month') => {
@@ -674,6 +718,70 @@ export const OperationalReportPrintView: React.FC<
               />
             </div>
           </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="report-sort-by"
+              className="block text-[11px] font-semibold text-slate-300"
+            >
+              Urutkan (Sort By)
+            </label>
+            <select
+              id="report-sort-by"
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(
+                  e.target.value as
+                    | 'newest'
+                    | 'oldest'
+                    | 'name_asc'
+                    | 'value_desc'
+                    | 'status'
+                )
+              }
+              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+            >
+              <option value="newest">Terbaru</option>
+              <option value="oldest">Terlama</option>
+              <option value="name_asc">Nama / Dept / Unit (A–Z)</option>
+              {(activeModule === 'fuel' || activeModule === 'car_log') && (
+                <option value="value_desc">
+                  {activeModule === 'fuel' ? 'Nominal Terbesar' : 'KM Terbesar'}
+                </option>
+              )}
+              {(activeModule === 'offer_handle' ||
+                activeModule === 'work_order' ||
+                activeModule === 'car_log') && (
+                <option value="status">Status / Arah</option>
+              )}
+            </select>
+          </div>
+
+          {(activeModule === 'offer_handle' || activeModule === 'work_order') && (
+            <div className="space-y-1">
+              <label
+                htmlFor="report-status-filter"
+                className="block text-[11px] font-semibold text-slate-300"
+              >
+                Filter Status
+              </label>
+              <select
+                id="report-status-filter"
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(
+                    e.target.value as 'all' | 'pending' | 'in_progress' | 'done'
+                  )
+                }
+                className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+              >
+                <option value="all">Semua Status</option>
+                <option value="pending">Pending</option>
+                <option value="in_progress">In Progress</option>
+                <option value="done">Done</option>
+              </select>
+            </div>
+          )}
         </div>
       </section>
 

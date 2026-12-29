@@ -841,25 +841,39 @@ export const SalesWorkspace: React.FC<SalesWorkspaceProps> = ({
     return Array.from(names).sort((a, b) => a.localeCompare(b));
   }, [calls]);
 
+  const [sortBy, setSortBy] = useState<
+    'newest' | 'oldest' | 'sales_asc' | 'client_asc'
+  >('newest');
+
   const filteredCalls = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    return calls.filter((c) => {
-      if (!isWithinWitaDateRange(c.capturedAt || c.createdAt, startDate, endDate)) {
-        return false;
-      }
-      if (isAdmin && salesFilter !== 'all' && c.salesName !== salesFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        c.salesName.toLowerCase().includes(q) ||
-        c.clientLocation.toLowerCase().includes(q) ||
-        (c.gpsAddress || '').toLowerCase().includes(q) ||
-        (c.contactPerson || '').toLowerCase().includes(q) ||
-        (c.notes || '').toLowerCase().includes(q)
-      );
-    });
-  }, [calls, endDate, isAdmin, salesFilter, searchText, startDate]);
+    return calls
+      .filter((c) => {
+        if (!isWithinWitaDateRange(c.capturedAt || c.createdAt, startDate, endDate)) {
+          return false;
+        }
+        if (isAdmin && salesFilter !== 'all' && c.salesName !== salesFilter) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          c.salesName.toLowerCase().includes(q) ||
+          c.clientLocation.toLowerCase().includes(q) ||
+          (c.gpsAddress || '').toLowerCase().includes(q) ||
+          (c.contactPerson || '').toLowerCase().includes(q) ||
+          (c.notes || '').toLowerCase().includes(q)
+        );
+      })
+      .slice()
+      .sort((a, b) => {
+        if (sortBy === 'oldest') {
+          return (a.capturedAt || a.createdAt).localeCompare(b.capturedAt || b.createdAt);
+        }
+        if (sortBy === 'sales_asc') return a.salesName.localeCompare(b.salesName, 'id');
+        if (sortBy === 'client_asc') return a.clientLocation.localeCompare(b.clientLocation, 'id');
+        return (b.capturedAt || b.createdAt).localeCompare(a.capturedAt || a.createdAt);
+      });
+  }, [calls, endDate, isAdmin, salesFilter, searchText, sortBy, startDate]);
 
   const todayWita = getWitaDateString();
   const todayCallsCount = useMemo(
@@ -1476,6 +1490,24 @@ export const SalesWorkspace: React.FC<SalesWorkspaceProps> = ({
                   </select>
                 </div>
               )}
+
+              <div className="min-w-0">
+                <select
+                  aria-label="Urutkan laporan sales"
+                  value={sortBy}
+                  onChange={(e) =>
+                    setSortBy(
+                      e.target.value as 'newest' | 'oldest' | 'sales_asc' | 'client_asc'
+                    )
+                  }
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                >
+                  <option value="newest">Urut: Terbaru</option>
+                  <option value="oldest">Urut: Terlama</option>
+                  <option value="sales_asc">Urut: Nama Sales (A–Z)</option>
+                  <option value="client_asc">Urut: Lokasi Klien (A–Z)</option>
+                </select>
+              </div>
             </div>
 
             <ReportExportActions buildExportPayload={buildReportPayload} />

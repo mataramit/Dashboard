@@ -82,9 +82,9 @@ import { HkPhotoThumb } from './HkPhotoThumb';
 import { HkRoomInspectionPanel } from './HkRoomInspectionPanel';
 
 export type HkSubTab = 'pa' | 'room' | 'leader' | 'report' | 'settings';
-type HkMainTab = 'pa' | 'room' | 'approval' | 'settings';
-type PaMode = 'checklist' | 'report';
+type HkMainTab = 'pa' | 'room' | 'report' | 'approval' | 'settings';
 type ApprovalFilter = 'all' | 'pa' | 'room';
+type ReportSource = 'pa' | 'room';
 
 interface HkWorkspaceProps {
   user: AuthUserSession | null;
@@ -169,6 +169,9 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     if (canRoom) {
       list.push({ id: 'room', label: 'Room Inspection' });
     }
+    if (canPa || canRoom) {
+      list.push({ id: 'report', label: 'Report' });
+    }
     if (canAnyApproval) {
       list.push({ id: 'approval', label: 'Approval' });
     }
@@ -181,8 +184,8 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<HkMainTab>(() =>
     canPa ? 'pa' : canRoom ? 'room' : canAnyApproval ? 'approval' : 'settings'
   );
-  const [paMode, setPaMode] = useState<PaMode>(() =>
-    canPa ? 'checklist' : 'report'
+  const [reportSource, setReportSource] = useState<ReportSource>(() =>
+    canPa ? 'pa' : 'room'
   );
   const [approvalFilter, setApprovalFilter] = useState<ApprovalFilter>('all');
   const [selectedDate, setSelectedDate] = useState<string>('');
@@ -298,9 +301,9 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       return;
     }
     if (requestedSubTab.tab === 'report') {
-      if (canPa) {
-        setActiveSubTab('pa');
-        setPaMode('report');
+      if (canPa || canRoom) {
+        setActiveSubTab('report');
+        setReportSource(canPa ? 'pa' : 'room');
       }
       return;
     }
@@ -312,7 +315,6 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     }
     if (canPa) {
       setActiveSubTab('pa');
-      setPaMode('checklist');
     }
   }, [canAnyApproval, canLeader, canPa, canRoom, canRoomLeader, canSettings, requestedSubTab]);
 
@@ -1150,6 +1152,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
               >
                 {tab.id === 'pa' && <ClipboardCheck className="w-4 h-4" />}
                 {tab.id === 'room' && <BedDouble className="w-4 h-4" />}
+                {tab.id === 'report' && <FileSpreadsheet className="w-4 h-4" />}
                 {tab.id === 'approval' && <ShieldCheck className="w-4 h-4" />}
                 {tab.id === 'settings' && <Settings className="w-4 h-4" />}
                 <span>{tab.label}</span>
@@ -1221,6 +1224,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
           onNotify={(msg) => setNotice(msg)}
           onError={(msg) => setError(msg)}
           hideApprovalTab
+          hideReportTab
         />
       )}
 
@@ -1343,46 +1347,19 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                   <h3 className="text-sm sm:text-base font-bold text-white">
                     PA · Public Area Check List
                   </h3>
-                  <p className="text-[11px] text-slate-300">
+              <p className="text-[11px] text-slate-300">
                     {areas.length} area · Shift Pagi, Sore, Malam · Submit partial per area · Approval HK Leader
                   </p>
                 </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPaMode('checklist')}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    paMode === 'checklist'
-                      ? 'bg-[#D4A853] text-[#081428]'
-                      : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
-                  }`}
-                >
-                  <ClipboardCheck className="w-3.5 h-3.5" />
-                  <span>Checklist PA</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaMode('report')}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    paMode === 'report'
-                      ? 'bg-[#D4A853] text-[#081428]'
-                      : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
-                  }`}
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Laporan</span>
-                </button>
               </div>
             </div>
           </section>
           )}
 
       {/* ==================================================================== */}
-      {/* PA MODE 1: CHECKLIST (PAGI / SORE / MALAM + PARTIAL SUBMIT)          */}
+      {/* PA CHECKLIST (PAGI / SORE / MALAM + PARTIAL SUBMIT)                  */}
       {/* ==================================================================== */}
-      {activeSubTab === 'pa' && canPa && paMode === 'checklist' && currentShiftSummary && (
+      {activeSubTab === 'pa' && canPa && currentShiftSummary && (
         <div className="space-y-4">
           {/* Date & Shift Section Selector */}
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
@@ -2696,20 +2673,92 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
           )}
         </div>
       )}
+        </div>
+      )}
 
       {/* ==================================================================== */}
-      {/* PA MODE 3: BEAUTIFUL REPORT + EXCEL / PDF / GSHEET / PRINT           */}
+      {/* UNIFIED REPORT MENU (PA + ROOM INSPECTION)                           */}
       {/* ==================================================================== */}
-      {activeSubTab === 'pa' && canPa && paMode === 'report' && (
-        <HkReportPrintView
-          todayDate={snapshot.todayDate}
-          reportDate={effectiveDate}
-          areas={areas}
-          submissions={snapshot.reportSubmissions}
-          approvals={snapshot.reportApprovals}
-          onApplyFilter={handleApplyReportFilter}
-        />
-      )}
+      {activeSubTab === 'report' && (canPa || canRoom) && snapshot && (
+        <div className="space-y-4">
+          <section className="print:hidden bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#D4A853]/15 border border-[#D4A853]/40 flex items-center justify-center">
+                  <FileSpreadsheet className="w-4.5 h-4.5 text-[#E7C675]" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-white">
+                    Report Housekeeping
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Pilih jenis report di samping · Mendukung filter, sort by, download Excel, PDF, &amp; Print
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canPa && (
+                  <button
+                    type="button"
+                    onClick={() => setReportSource('pa')}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      reportSource === 'pa'
+                        ? 'bg-[#D4A853] text-[#081428]'
+                        : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    <span>Public Area (PA)</span>
+                  </button>
+                )}
+                {canRoom && (
+                  <button
+                    type="button"
+                    onClick={() => setReportSource('room')}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      reportSource === 'room'
+                        ? 'bg-[#D4A853] text-[#081428]'
+                        : 'bg-[#132B52] text-slate-200 border border-[#254578] hover:bg-[#193768]'
+                    }`}
+                  >
+                    <BedDouble className="w-3.5 h-3.5" />
+                    <span>Room Inspection</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {reportSource === 'pa' && canPa && (
+            <HkReportPrintView
+              todayDate={snapshot.todayDate}
+              reportDate={effectiveDate}
+              areas={areas}
+              submissions={snapshot.reportSubmissions}
+              approvals={snapshot.reportApprovals}
+              onApplyFilter={handleApplyReportFilter}
+            />
+          )}
+
+          {reportSource === 'room' && canRoom && (
+            <HkRoomInspectionPanel
+              user={user}
+              snapshot={snapshot}
+              canRoom={canRoom}
+              canRoomLeader={canRoomLeader}
+              canSettings={canSettings}
+              currentActorKey={currentActorKey}
+              onSnapshotUpdate={(next) => {
+                setSnapshot(next);
+                syncSheetsStateFromSnapshot(next);
+              }}
+              onPreviewPhoto={(photo) => setPreviewPhoto(photo)}
+              onNotify={(msg) => setNotice(msg)}
+              onError={(msg) => setError(msg)}
+              reportOnly
+            />
+          )}
         </div>
       )}
 

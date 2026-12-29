@@ -208,6 +208,9 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
   const [reportEndDate, setReportEndDate] = useState<string>(() =>
     getWitaDateString()
   );
+  const [reportSortBy, setReportSortBy] = useState<
+    'newest' | 'oldest' | 'name_asc' | 'dept_asc'
+  >('newest');
   const [reportSectionFilter, setReportSectionFilter] = useState<string>('all');
   const [reportDepartmentFilter, setReportDepartmentFilter] = useState<string>('all');
   const [reportStaffSearch, setReportStaffSearch] = useState<string>('');
@@ -812,12 +815,18 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
         if (!item.staffName.toLowerCase().includes(q)) return false;
       }
       return true;
+    }).slice().sort((a, b) => {
+      if (reportSortBy === 'oldest') return (a.scannedAt || '').localeCompare(b.scannedAt || '');
+      if (reportSortBy === 'name_asc') return a.staffName.localeCompare(b.staffName, 'id');
+      if (reportSortBy === 'dept_asc') return a.department.localeCompare(b.department, 'id');
+      return (b.scannedAt || '').localeCompare(a.scannedAt || '');
     });
   }, [
     attendanceFilterMode,
     reportDepartmentFilter,
     reportEndDate,
     reportSectionFilter,
+    reportSortBy,
     reportStaffSearch,
     reportStartDate,
     state?.attendances,
@@ -1830,6 +1839,25 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
                           {d}
                         </option>
                       ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-300">
+                      Urutkan (Sort By)
+                    </label>
+                    <select
+                      value={reportSortBy}
+                      onChange={(e) =>
+                        setReportSortBy(
+                          e.target.value as 'newest' | 'oldest' | 'name_asc' | 'dept_asc'
+                        )
+                      }
+                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white"
+                    >
+                      <option value="newest">Terbaru</option>
+                      <option value="oldest">Terlama</option>
+                      <option value="name_asc">Nama Staff (A–Z)</option>
+                      <option value="dept_asc">Departemen (A–Z)</option>
                     </select>
                   </div>
                   {attendanceFilterMode === 'per_staff' && (

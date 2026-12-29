@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileText,
   Languages,
+  QrCode,
   Quote,
   Smile,
   Sparkles,
@@ -10,22 +11,42 @@ import { getDailyInspiration } from '../data/dailyInspiration';
 import { appTranslations, type AppTranslation } from '../i18n/appTranslations';
 import type { SupportedLocale } from '../types/fleet';
 import { FileToPdfConverter } from './FileToPdfConverter';
+import { PublicQrScannerView } from './qr/PublicQrScannerView';
 import { TranslatorPanel } from './TranslatorPanel';
+
+export type DashboardToolTab = 'translator' | 'pdf' | 'qr';
 
 interface DashboardOverviewProps {
   t?: AppTranslation;
   locale?: SupportedLocale;
+  requestedTool?: { tool: DashboardToolTab; nonce: number } | null;
 }
-
-type DashboardToolTab = 'translator' | 'pdf';
 
 export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   t = appTranslations.id,
   locale = 'id',
+  requestedTool = null,
 }) => {
   const isId = locale === 'id';
-  const [activeTool, setActiveTool] = useState<DashboardToolTab>('translator');
+  const [activeTool, setActiveTool] = useState<DashboardToolTab>(() => {
+    if (requestedTool?.tool) return requestedTool.tool;
+    try {
+      const pathClean = window.location.pathname.replace(/^\/ris(?=\/|$)/, '') || '/';
+      if (/^\/qr\/?$/i.test(pathClean)) return 'qr';
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('tab') === 'qr') return 'qr';
+    } catch {
+      // Ignore URL access errors
+    }
+    return 'translator';
+  });
   const daily = useMemo(() => getDailyInspiration(), []);
+
+  useEffect(() => {
+    if (requestedTool?.tool) {
+      setActiveTool(requestedTool.tool);
+    }
+  }, [requestedTool]);
 
   const DailyIcon =
     daily.item.type === 'pantun'
@@ -48,6 +69,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       key: 'pdf',
       label: isId ? 'File ke PDF' : 'File to PDF',
       icon: FileText,
+    },
+    {
+      key: 'qr',
+      label: isId ? 'Scan QR' : 'QR Scan',
+      icon: QrCode,
     },
   ];
 
@@ -83,7 +109,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
       <nav
         aria-label={isId ? 'Menu Alat Dashboard' : 'Dashboard Tool Menu'}
-        className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-1.5 grid grid-cols-2 sm:inline-flex gap-1.5 w-full sm:w-auto"
+        className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-1.5 grid grid-cols-3 sm:inline-flex gap-1.5 w-full sm:w-auto"
       >
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -112,7 +138,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       )}
 
       {activeTool === 'pdf' && <FileToPdfConverter locale={locale} />}
+
+      {activeTool === 'qr' && <PublicQrScannerView />}
     </div>
   );
 };
-

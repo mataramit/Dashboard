@@ -68,6 +68,8 @@ interface HkRoomInspectionPanelProps {
   onError: (msg: string | null) => void;
   hideApprovalTab?: boolean;
   approvalOnly?: boolean;
+  hideReportTab?: boolean;
+  reportOnly?: boolean;
 }
 
 const MAX_PHOTOS_PER_ITEM = 3;
@@ -156,6 +158,8 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   onError,
   hideApprovalTab = false,
   approvalOnly = false,
+  hideReportTab = false,
+  reportOnly = false,
 }) => {
   const sections: HkRoomSectionTemplate[] = useMemo(
     () => snapshot.roomSections ?? [],
@@ -171,27 +175,37 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   );
 
   const [mode, setMode] = useState<RoomMode>(() =>
-    approvalOnly
-      ? 'approval'
-      : !hideApprovalTab && canRoomLeader && pendingInspections.length > 0
+    reportOnly
+      ? 'report'
+      : approvalOnly
         ? 'approval'
-        : canRoom
-          ? 'form'
-          : 'report'
+        : !hideApprovalTab && canRoomLeader && pendingInspections.length > 0
+          ? 'approval'
+          : canRoom
+            ? 'form'
+            : hideReportTab
+              ? 'form'
+              : 'report'
   );
 
   useEffect(() => {
+    if (reportOnly) {
+      if (mode !== 'report') setMode('report');
+      return;
+    }
     if (approvalOnly) {
       if (mode !== 'approval') setMode('approval');
       return;
     }
-    if (mode === 'form' && !canRoom) setMode('report');
+    if (mode === 'form' && !canRoom) setMode(hideReportTab ? 'settings' : 'report');
     else if (mode === 'approval' && (hideApprovalTab || !canRoomLeader)) {
-      setMode(canRoom ? 'form' : 'report');
+      setMode(canRoom ? 'form' : hideReportTab ? 'settings' : 'report');
+    } else if (mode === 'report' && hideReportTab) {
+      setMode(canRoom ? 'form' : canSettings ? 'settings' : 'form');
     } else if (mode === 'settings' && !canSettings) {
-      setMode(canRoom ? 'form' : 'report');
+      setMode(canRoom ? 'form' : hideReportTab ? 'form' : 'report');
     }
-  }, [approvalOnly, canRoom, canRoomLeader, canSettings, hideApprovalTab, mode]);
+  }, [approvalOnly, canRoom, canRoomLeader, canSettings, hideApprovalTab, hideReportTab, mode, reportOnly]);
 
   // Form State
   const [roomNumber, setRoomNumber] = useState('');
@@ -222,6 +236,9 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   const [filterStatus, setFilterStatus] = useState<
     'all' | 'pending_approval' | 'approved'
   >('all');
+  const [sortBy, setSortBy] = useState<
+    'newest' | 'oldest' | 'room_asc' | 'staff_asc' | 'issues_desc' | 'status'
+  >('newest');
   const [reportExpandedId, setReportExpandedId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -589,10 +606,10 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
     }
   };
 
-  // Filtered reports
+  // Filtered & sorted reports
   const filteredInspections = useMemo(() => {
     const qRoom = filterRoom.trim().toLowerCase();
-    return inspections.filter((item) => {
+    const list = inspections.filter((item) => {
       if (filterStart && item.reportDate < filterStart) return false;
       if (filterEnd && item.reportDate > filterEnd) return false;
       if (filterStatus !== 'all' && item.status !== filterStatus) return false;
@@ -605,7 +622,27 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
       }
       return true;
     });
-  }, [filterEnd, filterRoom, filterStart, filterStatus, inspections]);
+    return list.slice().sort((a, b) => {
+      switch (sortBy) {
+        case 'oldest':
+          return `${a.reportDate} ${a.submittedTimeWita}`.localeCompare(
+            `${b.reportDate} ${b.submittedTimeWita}`
+          );
+        case 'room_asc':
+          return a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true });
+        case 'staff_asc':
+          return a.checkedByName.localeCompare(b.checkedByName, 'id');
+        case 'issues_desc':
+          return (b.noCount || 0) - (a.noCount || 0);
+        case 'status':
+          return a.status.localeCompare(b.status);
+        default:
+          return `${b.reportDate} ${b.submittedTimeWita}`.localeCompare(
+            `${a.reportDate} ${a.submittedTimeWita}`
+          );
+      }
+    });
+  }, [filterEnd, filterRoom, filterStart, filterStatus, inspections, sortBy]);
 
   const reportStats = useMemo(() => {
     let pending = 0;
@@ -1191,7 +1228,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
   return (
     <div className="space-y-4">
       {/* Mode Header */}
-      {!approvalOnly && (
+      {!approvalOnly && !reportOnly && (
       <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -1248,6 +1285,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                 )}
               </button>
             )}
+            {!hideReportTab && (
             <button
               type="button"
               onClick={() => setMode('report')}
@@ -1260,6 +1298,7 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>Laporan</span>
             </button>
+            )}
             {canSettings && (
               <button
                 type="button"
@@ -1817,7 +1856,34 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                 <option value="approved">Approved</option>
               </select>
             </div>
-            <div className="sm:col-span-2">
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Urutkan (Sort By)
+              </label>
+              <select
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(
+                    e.target.value as
+                      | 'newest'
+                      | 'oldest'
+                      | 'room_asc'
+                      | 'staff_asc'
+                      | 'issues_desc'
+                      | 'status'
+                  )
+                }
+                className="w-full min-h-[38px] px-2.5 rounded-xl bg-[#132B52] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+              >
+                <option value="newest">Terbaru</option>
+                <option value="oldest">Terlama</option>
+                <option value="room_asc">No. Kamar (A–Z)</option>
+                <option value="staff_asc">Petugas (A–Z)</option>
+                <option value="issues_desc">Temuan Terbanyak</option>
+                <option value="status">Status Approval</option>
+              </select>
+            </div>
+            <div>
               <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
                 Cari No. Kamar / Nama Petugas
               </label>

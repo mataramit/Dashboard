@@ -165,6 +165,10 @@ const keyEnvPath = path.resolve(__dirname, 'Key.env');
 if (fs.existsSync(keyEnvPath)) {
   dotenv.config({ path: keyEnvPath });
 }
+const sasongkoEnvPath = path.resolve(__dirname, 'sasongko.env');
+if (fs.existsSync(sasongkoEnvPath)) {
+  dotenv.config({ path: sasongkoEnvPath });
+}
 
 const PORT = Number(process.env.PORT) || 3000;
 const PMS_HOST = 'apse1.pms.sentec.io';

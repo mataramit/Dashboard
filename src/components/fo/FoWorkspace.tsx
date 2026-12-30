@@ -3130,9 +3130,10 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
 
             {waProvider === 'webhook' && (
               <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-3.5 py-2.5 text-[11px] text-slate-300 leading-relaxed">
-                Bot WA Lokal Gratis tersedia di folder <strong className="text-[#E7C675]">wa-bot/</strong>. Klik dua kali{' '}
-                <code className="text-[#E7C675]">wa-bot/start-wa-bot.bat</code> di server Windows, lalu scan QR di{' '}
-                <code className="text-[#E7C675]">http://127.0.0.1:3010/qr</code> dengan HP operasional hotel.
+                Bot WA Lokal Gratis (<strong className="text-[#E7C675]">astonim-wa-bot</strong>) otomatis dijalankan di belakang layar oleh PM2 saat Anda klik{' '}
+                <code className="text-[#E7C675]">update-server.bat</code> (tanpa perlu buka CMD). Cek status di{' '}
+                <code className="text-[#E7C675]">http://127.0.0.1:3010/health</code> atau scan QR pertama kali di{' '}
+                <code className="text-[#E7C675]">http://127.0.0.1:3010/qr</code>.
               </div>
             )}
 

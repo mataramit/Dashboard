@@ -301,7 +301,11 @@ async function sendSingleGatewayMessage(params: {
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
-      return { ok: false, error: `HTTP ${res.status}` };
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      return {
+        ok: false,
+        error: (typeof json.error === 'string' && json.error.trim()) || `HTTP ${res.status}`,
+      };
     }
     return { ok: true };
   } catch (err) {

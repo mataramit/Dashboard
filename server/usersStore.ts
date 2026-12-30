@@ -9,6 +9,12 @@ import {
   type SheetsSyncPublicConfig,
   type SheetsSyncStoredConfig,
 } from './appsScriptSync.ts';
+import {
+  sanitizeApprovalEmailConfig,
+  toPublicApprovalEmailConfig,
+  type ApprovalEmailPublicConfig,
+  type ApprovalEmailStoredConfig,
+} from './approvalEmailService.ts';
 import { hashPasswordPbkdf2, verifyPasswordPbkdf2 } from './passwordHash.ts';
 import {
   generateVapidKeyPair,
@@ -163,6 +169,8 @@ interface UsersDatabase {
   sheetsSync?: SheetsSyncStoredConfig;
   notificationReads?: Record<string, UserNotificationReadEntry>;
   seenAppUpdateIds?: Record<string, string[]>;
+  approvalEmailConfig?: ApprovalEmailStoredConfig;
+  approvalEmailUsedNonces?: string[];
   vapidKeys?: VapidKeyPairStored;
   pushSubscriptions?: PushSubscriptionRecord[];
 }
@@ -620,6 +628,12 @@ function loadDatabase(): UsersDatabase {
         parsed.seenAppUpdateIds && typeof parsed.seenAppUpdateIds === 'object'
           ? parsed.seenAppUpdateIds
           : {},
+      approvalEmailConfig: parsed.approvalEmailConfig
+        ? sanitizeApprovalEmailConfig(parsed.approvalEmailConfig)
+        : undefined,
+      approvalEmailUsedNonces: Array.isArray(parsed.approvalEmailUsedNonces)
+        ? parsed.approvalEmailUsedNonces.filter((n) => typeof n === 'string').slice(0, 500)
+        : [],
       vapidKeys: isValidStoredVapidKeys(parsed.vapidKeys)
         ? parsed.vapidKeys
         : undefined,
@@ -1065,16 +1079,12 @@ export const usersStore = {
       throw new Error('Kata sandi minimal 4 karakter.');
     }
 
-    let cleanContactEmail: string | undefined;
-    const rawContactInput = input.contactEmail ?? input.email;
-    if (rawContactInput !== undefined) {
-      const trimmed = normalizeEmail(rawContactInput);
-      if (trimmed) {
-        if (!isValidEmailFormat(trimmed)) {
-          throw new Error('Format alamat email tidak valid.');
-        }
-        cleanContactEmail = trimmed;
-      }
+    const rawContactInput = (input.contactEmail ?? input.email ?? '').trim();
+    const cleanContactEmail = normalizeEmail(rawContactInput);
+    if (!cleanContactEmail || !isValidEmailFormat(cleanContactEmail)) {
+      throw new Error(
+        'Email kontak wajib diisi dengan format yang valid (contoh: budi@email.com).'
+      );
     }
 
     const existsStaff = db.users.some(
@@ -1113,6 +1123,174 @@ export const usersStore = {
     db.accessRequests.unshift(created);
     saveDatabase(db);
     return toPublicAccessRequest(created);
+  },
+
+  updateAccessRequest(
+    requestId: string,
+    patch: {
+      displayName?: string;
+      username?: string;
+      department?: string;
+      whatsappNumber?: string;
+      contactEmail?: string;
+    }
+  ): PublicAccessRequestRecord {
+    const db = loadDatabase();
+    const idx = db.accessRequests.findIndex((r) => r.id === requestId);
+    if (idx === -1) {
+      throw new Error('Permintaan akses tidak ditemukan.');
+    }
+    const existing = db.accessRequests[idx];
+    if (existing.status !== 'pending') {
+      throw new Error('Hanya permintaan berstatus Pending yang dapat diedit.');
+    }
+
+    const displayName =
+      patch.displayName !== undefined
+        ? patch.displayName.trim().slice(0, 100)
+        : existing.displayName;
+    if (!displayName) throw new Error('Nama lengkap wajib diisi.');
+
+    const department =
+      patch.department !== undefined
+        ? patch.department.trim().slice(0, 80)
+        : existing.department;
+    if (!department) throw new Error('Departemen wajib diisi.');
+
+    const whatsappNumber =
+      patch.whatsappNumber !== undefined
+        ? normalizeWhatsAppNumber(patch.whatsappNumber)
+        : existing.whatsappNumber;
+    if (!isValidWhatsAppNumber(whatsappNumber)) {
+      throw new Error('Nomor WhatsApp wajib valid (8–16 digit).');
+    }
+
+    const contactEmail =
+      patch.contactEmail !== undefined
+        ? normalizeEmail(patch.contactEmail)
+        : existing.contactEmail || existing.email || '';
+    if (!contactEmail || !isValidEmailFormat(contactEmail)) {
+      throw new Error('Email kontak wajib valid.');
+    }
+
+    const username =
+      patch.username !== undefined
+        ? normalizeUsername(patch.username)
+        : existing.username || '';
+    if (!isValidUsernameFormat(username)) {
+      throw new Error(
+        'Username minimal 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau hubung).'
+      );
+    }
+
+    const dupUser = db.users.some(
+      (u) => normalizeUsername(u.username || '') === username
+    );
+    if (dupUser) {
+      throw new Error(`Username "${username}" sudah digunakan akun aktif.`);
+    }
+    const dupReq = db.accessRequests.some(
+      (r) =>
+        r.id !== requestId &&
+        r.status === 'pending' &&
+        normalizeUsername(r.username || '') === username
+    );
+    if (dupReq) {
+      throw new Error(`Username "${username}" sudah dipakai permintaan pending lain.`);
+    }
+
+    const updated: AccessRequestRecord = {
+      ...existing,
+      displayName,
+      username,
+      department,
+      whatsappNumber,
+      contactEmail,
+    };
+    db.accessRequests[idx] = updated;
+    saveDatabase(db);
+    return toPublicAccessRequest(updated);
+  },
+
+  getApprovalEmailConfig(): ApprovalEmailStoredConfig {
+    const db = loadDatabase();
+    return sanitizeApprovalEmailConfig(db.approvalEmailConfig);
+  },
+
+  getApprovalEmailPublicConfig(): ApprovalEmailPublicConfig {
+    return toPublicApprovalEmailConfig(this.getApprovalEmailConfig());
+  },
+
+  saveApprovalEmailConfig(
+    patch: Partial<ApprovalEmailStoredConfig> & { clearSecret?: boolean }
+  ): ApprovalEmailPublicConfig {
+    const db = loadDatabase();
+    const prev = sanitizeApprovalEmailConfig(db.approvalEmailConfig);
+    const nextSecret = patch.clearSecret
+      ? ''
+      : typeof patch.secretToken === 'string' && patch.secretToken.trim()
+        ? patch.secretToken.trim()
+        : prev.secretToken || '';
+    const next = sanitizeApprovalEmailConfig({
+      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : prev.enabled,
+      scriptUrl:
+        patch.scriptUrl !== undefined ? patch.scriptUrl : prev.scriptUrl,
+      secretToken: nextSecret,
+      appBaseUrl:
+        patch.appBaseUrl !== undefined ? patch.appBaseUrl : prev.appBaseUrl,
+      extraLeaderEmails:
+        patch.extraLeaderEmails !== undefined
+          ? patch.extraLeaderEmails
+          : prev.extraLeaderEmails,
+    });
+    db.approvalEmailConfig = next;
+    saveDatabase(db);
+    return toPublicApprovalEmailConfig(next);
+  },
+
+  isApprovalNonceUsed(jti: string): boolean {
+    const db = loadDatabase();
+    return Boolean(db.approvalEmailUsedNonces?.includes(jti));
+  },
+
+  markApprovalNonceUsed(jti: string): void {
+    const db = loadDatabase();
+    const list = Array.isArray(db.approvalEmailUsedNonces)
+      ? [...db.approvalEmailUsedNonces]
+      : [];
+    if (!list.includes(jti)) {
+      list.unshift(jti);
+    }
+    db.approvalEmailUsedNonces = list.slice(0, 500);
+    saveDatabase(db);
+  },
+
+  findApprovalLeaderEmails(
+    matcher: (user: PublicUserAccessRecord) => boolean
+  ): Array<{ email: string; name: string }> {
+    const db = loadDatabase();
+    const results: Array<{ email: string; name: string }> = [];
+    const seen = new Set<string>();
+    for (const raw of db.users) {
+      if (!raw.isActive) continue;
+      const pub = toPublicUserRecord(raw);
+      if (!matcher(pub)) continue;
+      const candidate = normalizeEmail(raw.contactEmail || '');
+      const fallback = normalizeEmail(raw.email || '');
+      const validEmail =
+        candidate && isValidEmailFormat(candidate)
+          ? candidate
+          : fallback &&
+              isValidEmailFormat(fallback) &&
+              !fallback.endsWith('.local')
+            ? fallback
+            : '';
+      if (validEmail && !seen.has(validEmail)) {
+        seen.add(validEmail);
+        results.push({ email: validEmail, name: raw.displayName || raw.username || 'Leader' });
+      }
+    }
+    return results;
   },
 
   approveAccessRequest(

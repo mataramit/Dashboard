@@ -12,6 +12,7 @@ import type {
 } from '../../services/financeClient';
 import type { ReportExportPayload } from '../../utils/reportExporter';
 import { ReportExportActions } from '../reports/ReportExportActions';
+import { ReportDatePicker } from '../common/ReportDatePicker';
 
 interface FinanceReportPanelProps {
   articles: FbArticle[];
@@ -396,22 +397,30 @@ export const FinanceReportPanel: React.FC<FinanceReportPanelProps> = ({
                   <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
                     Dari
                   </label>
-                  <input
-                    type="date"
+                  <ReportDatePicker
+                    ariaLabel="Dari Tanggal Transaksi FB Store"
                     value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="w-full min-h-[38px] px-2 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                    dataDates={movements.map((m) => m.movementDate)}
+                    compact
+                    clearable
+                    placeholder="Awal"
+                    onChange={setStartDate}
+                    className="w-full"
                   />
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
                     Sampai
                   </label>
-                  <input
-                    type="date"
+                  <ReportDatePicker
+                    ariaLabel="Sampai Tanggal Transaksi FB Store"
                     value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    className="w-full min-h-[38px] px-2 rounded-xl bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                    dataDates={movements.map((m) => m.movementDate)}
+                    compact
+                    clearable
+                    placeholder="Akhir"
+                    onChange={setEndDate}
+                    className="w-full"
                   />
                 </div>
               </div>

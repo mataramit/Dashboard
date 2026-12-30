@@ -31,6 +31,7 @@ import type {
   HkRoomSectionTemplate,
 } from '../../data/hkRoomTemplate';
 import type { AuthUserSession } from '../../services/authClient';
+import { ReportDatePicker } from '../common/ReportDatePicker';
 import {
   approveHkRoomInspection,
   compressHkPhotoToDataUrl,
@@ -605,6 +606,14 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
       setDeletingId(null);
     }
   };
+
+  const roomDatesWithData = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const item of inspections) {
+      if (item.reportDate) map[item.reportDate] = (map[item.reportDate] ?? 0) + 1;
+    }
+    return map;
+  }, [inspections]);
 
   // Filtered & sorted reports
   const filteredInspections = useMemo(() => {
@@ -1820,22 +1829,30 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
               <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
                 Dari Tanggal
               </label>
-              <input
-                type="date"
+              <ReportDatePicker
+                ariaLabel="Dari Tanggal Room Inspection"
                 value={filterStart}
-                onChange={(e) => setFilterStart(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 rounded-xl bg-[#132B52] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                dataDates={roomDatesWithData}
+                compact
+                clearable
+                placeholder="Semua awal"
+                onChange={setFilterStart}
+                className="w-full"
               />
             </div>
             <div>
               <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
                 Sampai Tanggal
               </label>
-              <input
-                type="date"
+              <ReportDatePicker
+                ariaLabel="Sampai Tanggal Room Inspection"
                 value={filterEnd}
-                onChange={(e) => setFilterEnd(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 rounded-xl bg-[#132B52] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                dataDates={roomDatesWithData}
+                compact
+                clearable
+                placeholder="Semua akhir"
+                onChange={setFilterEnd}
+                className="w-full"
               />
             </div>
             <div>

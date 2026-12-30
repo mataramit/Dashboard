@@ -67,7 +67,10 @@ import type {
   ModQuestionType,
   ModVerificationType,
 } from '../src/data/modTemplate';
-import { dispatchWorkOrderWhatsApp } from '../server/waNotifier';
+import {
+  dispatchWorkOrderWhatsApp,
+  testWhatsAppGateway,
+} from '../server/waNotifier';
 import {
   hashPasswordPbkdf2,
   verifyPasswordPbkdf2,
@@ -118,6 +121,21 @@ import {
   type UserNotificationReadState,
 } from '../server/notificationsBuilder';
 import { APP_UPDATES } from '../src/shared/appUpdates';
+import { getDailyGoldPrices } from '../server/goldPriceService';
+import {
+  buildApprovalEmailHtml,
+  isValidAppsScriptUrl,
+  parseEmailList,
+  renderApprovalResultPage,
+  sanitizeApprovalEmailConfig,
+  sendViaApprovalAppsScript,
+  signApprovalToken,
+  toPublicApprovalEmailConfig,
+  verifyApprovalToken,
+  type ApprovalEmailPublicConfig,
+  type ApprovalEmailStoredConfig,
+  type ApprovalEmailTargetType,
+} from '../server/approvalEmailService';
 import {
   doesDepartmentMatch,
   generateVapidKeyPair,
@@ -242,6 +260,8 @@ interface UsersDatabase {
   seenAppUpdateIds?: Record<string, string[]>;
   vapidKeys?: VapidKeyPairStored;
   pushSubscriptions?: PushSubscriptionRecord[];
+  approvalEmailConfig?: ApprovalEmailStoredConfig;
+  approvalEmailUsedNonces?: string[];
 }
 
 interface SignageDatabase {
@@ -1509,16 +1529,12 @@ export class AstonHubDO implements DurableObject {
       throw new Error('Kata sandi minimal 4 karakter.');
     }
 
-    let cleanContactEmail: string | undefined;
     const rawContactSource = input.contactEmail ?? input.email;
-    if (rawContactSource !== undefined) {
-      const trimmed = normalizeEmail(rawContactSource);
-      if (trimmed) {
-        if (!isValidEmailFormat(trimmed)) {
-          throw new Error('Format alamat email tidak valid.');
-        }
-        cleanContactEmail = trimmed;
-      }
+    const cleanContactEmail = normalizeEmail(rawContactSource || '');
+    if (!cleanContactEmail || !isValidEmailFormat(cleanContactEmail)) {
+      throw new Error(
+        'Email Kontak wajib diisi dengan format alamat email yang valid.'
+      );
     }
 
     const existsStaff = this.usersDb.users.some(
@@ -1675,6 +1691,247 @@ export class AstonHubDO implements DurableObject {
     this.usersDb.accessRequests[idx] = updatedReq;
     this.saveUsersDb();
     return toPublicAccessRequest(updatedReq);
+  }
+
+  private updateAccessRequest(
+    requestId: string,
+    patch: {
+      displayName?: string;
+      username?: string;
+      department?: string;
+      whatsappNumber?: string;
+      contactEmail?: string;
+    }
+  ): PublicAccessRequestRecord {
+    const idx = this.usersDb.accessRequests.findIndex((r) => r.id === requestId);
+    if (idx === -1) {
+      throw new Error('Permintaan akses tidak ditemukan.');
+    }
+    const reqItem = this.usersDb.accessRequests[idx];
+    if (reqItem.status !== 'pending') {
+      throw new Error('Hanya permintaan berstatus pending yang dapat diedit.');
+    }
+
+    const displayName = (
+      patch.displayName !== undefined ? patch.displayName : reqItem.displayName
+    )
+      .trim()
+      .slice(0, 100);
+    if (!displayName) {
+      throw new Error('Nama lengkap wajib diisi.');
+    }
+
+    const department = sanitizeDepartment(
+      patch.department !== undefined ? patch.department : reqItem.department
+    );
+    if (!department) {
+      throw new Error('Departemen wajib dipilih atau diisi.');
+    }
+
+    const whatsappNumber = normalizeWhatsAppNumber(
+      patch.whatsappNumber !== undefined
+        ? patch.whatsappNumber
+        : reqItem.whatsappNumber
+    );
+    if (!isValidWhatsAppNumber(whatsappNumber)) {
+      throw new Error(
+        'Nomor WhatsApp wajib diisi dan valid (8–16 digit, contoh: 081234567890).'
+      );
+    }
+
+    const username = normalizeUsername(
+      patch.username !== undefined ? patch.username : reqItem.username || ''
+    );
+    if (!isValidUsernameFormat(username)) {
+      throw new Error(
+        'Username minimal 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau hubung).'
+      );
+    }
+
+    const contactEmail = normalizeEmail(
+      patch.contactEmail !== undefined
+        ? patch.contactEmail
+        : reqItem.contactEmail || reqItem.email || ''
+    );
+    if (!contactEmail || !isValidEmailFormat(contactEmail)) {
+      throw new Error(
+        'Email Kontak wajib diisi dengan format alamat email yang valid.'
+      );
+    }
+
+    const existsStaff = this.usersDb.users.some(
+      (u) => normalizeUsername(u.username || '') === username
+    );
+    if (existsStaff) {
+      throw new Error(`Username "${username}" sudah digunakan oleh akun lain.`);
+    }
+    const dupPending = this.usersDb.accessRequests.some(
+      (r) =>
+        r.id !== requestId &&
+        r.status === 'pending' &&
+        normalizeUsername(r.username || '') === username
+    );
+    if (dupPending) {
+      throw new Error(
+        `Username "${username}" sudah dipakai permintaan pending lainnya.`
+      );
+    }
+
+    const updated: AccessRequestRecord = {
+      ...reqItem,
+      displayName,
+      username,
+      department,
+      whatsappNumber,
+      contactEmail,
+    };
+    this.usersDb.accessRequests[idx] = updated;
+    this.saveUsersDb();
+    return toPublicAccessRequest(updated);
+  }
+
+  private getApprovalEmailConfig(): ApprovalEmailStoredConfig {
+    return sanitizeApprovalEmailConfig(this.usersDb.approvalEmailConfig);
+  }
+
+  private getApprovalEmailPublicConfig(): ApprovalEmailPublicConfig {
+    return toPublicApprovalEmailConfig(this.getApprovalEmailConfig());
+  }
+
+  private saveApprovalEmailConfig(
+    patch: Partial<ApprovalEmailStoredConfig> & { clearSecret?: boolean }
+  ): ApprovalEmailPublicConfig {
+    const prev = sanitizeApprovalEmailConfig(this.usersDb.approvalEmailConfig);
+    const nextSecret = patch.clearSecret
+      ? ''
+      : typeof patch.secretToken === 'string' && patch.secretToken.trim()
+        ? patch.secretToken.trim()
+        : prev.secretToken || '';
+    const next = sanitizeApprovalEmailConfig({
+      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : prev.enabled,
+      scriptUrl:
+        patch.scriptUrl !== undefined ? patch.scriptUrl : prev.scriptUrl,
+      secretToken: nextSecret,
+      appBaseUrl:
+        patch.appBaseUrl !== undefined ? patch.appBaseUrl : prev.appBaseUrl,
+      extraLeaderEmails:
+        patch.extraLeaderEmails !== undefined
+          ? patch.extraLeaderEmails
+          : prev.extraLeaderEmails,
+    });
+    this.usersDb.approvalEmailConfig = next;
+    this.saveUsersDb();
+    return toPublicApprovalEmailConfig(next);
+  }
+
+  private isApprovalNonceUsed(jti: string): boolean {
+    return Boolean(this.usersDb.approvalEmailUsedNonces?.includes(jti));
+  }
+
+  private markApprovalNonceUsed(jti: string): void {
+    const list = Array.isArray(this.usersDb.approvalEmailUsedNonces)
+      ? [...this.usersDb.approvalEmailUsedNonces]
+      : [];
+    if (!list.includes(jti)) {
+      list.unshift(jti);
+    }
+    this.usersDb.approvalEmailUsedNonces = list.slice(0, 500);
+    this.saveUsersDb();
+  }
+
+  private findApprovalLeaderEmails(
+    matcher: (user: PublicUserAccessRecord) => boolean
+  ): Array<{ email: string; name: string }> {
+    const results: Array<{ email: string; name: string }> = [];
+    const seen = new Set<string>();
+    for (const raw of this.usersDb.users) {
+      if (!raw.isActive) continue;
+      const pub = toPublicUserRecord(raw);
+      if (!matcher(pub)) continue;
+      const candidate = normalizeEmail(raw.contactEmail || '');
+      const fallback = normalizeEmail(raw.email || '');
+      const validEmail =
+        candidate && isValidEmailFormat(candidate)
+          ? candidate
+          : fallback &&
+              isValidEmailFormat(fallback) &&
+              !fallback.endsWith('.local')
+            ? fallback
+            : '';
+      if (validEmail && !seen.has(validEmail)) {
+        seen.add(validEmail);
+        results.push({
+          email: validEmail,
+          name: raw.displayName || raw.username || 'Leader',
+        });
+      }
+    }
+    return results;
+  }
+
+  private async sendApprovalEmailForTarget(params: {
+    type: ApprovalEmailTargetType;
+    targetId: string;
+    meta?: string;
+    badge: string;
+    title: string;
+    summary: string;
+    subject: string;
+    rows: Array<{ label: string; value: string }>;
+    note?: string;
+    matcher: (user: PublicUserAccessRecord) => boolean;
+  }): Promise<void> {
+    try {
+      const cfg = this.getApprovalEmailConfig();
+      if (!cfg.enabled || !cfg.scriptUrl || !isValidAppsScriptUrl(cfg.scriptUrl)) {
+        return;
+      }
+      const matched = this.findApprovalLeaderEmails(params.matcher);
+      const recipients: Array<{ email: string; name: string }> = [...matched];
+      const seen = new Set(recipients.map((r) => r.email));
+      for (const extraEmail of parseEmailList(cfg.extraLeaderEmails)) {
+        if (!seen.has(extraEmail)) {
+          seen.add(extraEmail);
+          recipients.push({ email: extraEmail, name: 'Leader (Email)' });
+        }
+      }
+      if (recipients.length === 0) return;
+      const signingSecret = cfg.secretToken || this.getSessionSecret();
+      const baseUrl = (cfg.appBaseUrl || 'https://astonim.my.id').replace(/\/+$/, '');
+      await Promise.allSettled(
+        recipients.map((recipient) => {
+          const token = signApprovalToken(
+            {
+              type: params.type,
+              targetId: params.targetId,
+              ...(params.meta ? { meta: params.meta } : {}),
+              approverName: recipient.name,
+              approverEmail: recipient.email,
+              summary: params.summary,
+            },
+            signingSecret
+          );
+          const approveUrl = `${baseUrl}/api/approval-email/confirm?token=${encodeURIComponent(token)}`;
+          const { htmlBody, textBody } = buildApprovalEmailHtml({
+            badge: params.badge,
+            title: params.title,
+            rows: params.rows,
+            approveUrl,
+            openAppUrl: baseUrl,
+            note: params.note,
+          });
+          return sendViaApprovalAppsScript({
+            config: cfg,
+            to: [recipient.email],
+            subject: params.subject,
+            htmlBody,
+            textBody,
+          });
+        })
+      );
+    } catch {
+      // Non-blocking
+    }
   }
 
   private getDashboardSheetsStoredConfig(): SheetsSyncStoredConfig {
@@ -3663,6 +3920,22 @@ export class AstonHubDO implements DurableObject {
       });
     }
 
+    if (pathname === '/api/gold-prices' && method === 'GET') {
+      try {
+        const prices = await getDailyGoldPrices();
+        return jsonResponse({ ok: true, ...prices });
+      } catch {
+        return jsonResponse({
+          ok: false,
+          date: '',
+          antam: null,
+          ubs: null,
+          galeri24: null,
+          source: 'galeri24.co.id',
+        });
+      }
+    }
+
     if (pathname === '/api/app-updates/seen' && method === 'POST') {
       const { user: authUser, errorResponse } =
         await this.requireRegisteredUser(request);
@@ -3686,6 +3959,38 @@ export class AstonHubDO implements DurableObject {
         allUpdates: APP_UPDATES,
         seenIds,
       });
+    }
+
+    if (pathname === '/api/gold-prices' && method === 'GET') {
+      try {
+        const prices = await getDailyGoldPrices();
+        return jsonResponse({ ok: true, ...prices });
+      } catch {
+        return jsonResponse({
+          ok: false,
+          date: '',
+          antam: null,
+          ubs: null,
+          galeri24: null,
+          source: 'galeri24.co.id',
+        });
+      }
+    }
+
+    if (pathname === '/api/gold-prices' && method === 'GET') {
+      try {
+        const prices = await getDailyGoldPrices();
+        return jsonResponse({ ok: true, ...prices });
+      } catch {
+        return jsonResponse({
+          ok: false,
+          date: '',
+          antam: null,
+          ubs: null,
+          galeri24: null,
+          source: 'galeri24.co.id',
+        });
+      }
     }
 
     if (pathname === '/api/push/public-key' && method === 'GET') {
@@ -4049,6 +4354,26 @@ export class AstonHubDO implements DurableObject {
             }
           )
         );
+        this.ctx.waitUntil(
+          this.sendApprovalEmailForTarget({
+            type: 'access_request',
+            targetId: requestItem.id,
+            badge: 'Request Access',
+            title: `Permintaan Akses: ${requestItem.displayName}`,
+            summary: `Request Access ${requestItem.displayName} (${requestItem.department} · ${identityLabel})`,
+            subject: `[Aston Inn] Approval Request Access: ${requestItem.displayName} (${requestItem.department})`,
+            rows: [
+              { label: 'Nama Lengkap', value: requestItem.displayName },
+              { label: 'Username', value: identityLabel },
+              { label: 'Departemen', value: requestItem.department },
+              { label: 'WhatsApp', value: `+${requestItem.whatsappNumber}` },
+              { label: 'Email Kontak', value: requestItem.contactEmail || '-' },
+              { label: 'Waktu Pengajuan', value: new Date(requestItem.createdAt).toLocaleString('id-ID') },
+            ],
+            note: 'Setelah disetujui, akun akan aktif otomatis. Atur hak akses menu di IT → Users.',
+            matcher: (u) => u.isOwner || u.permissions.includes('users'),
+          })
+        );
         return jsonResponse({ ok: true, request: requestItem }, 201);
       } catch (err) {
         return jsonResponse(
@@ -4073,6 +4398,354 @@ export class AstonHubDO implements DurableObject {
         accessRequests: this.listAccessRequestsSorted(),
         pendingCount: this.getPendingAccessRequestsCount(),
       });
+    }
+
+    if (
+      pathname.startsWith('/api/access-requests/') &&
+      !pathname.endsWith('/approve') &&
+      !pathname.endsWith('/reject') &&
+      pathname !== '/api/access-requests/departments' &&
+      method === 'PATCH'
+    ) {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      const reqId = decodeURIComponent(
+        pathname.slice('/api/access-requests/'.length)
+      ).trim();
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      try {
+        const updated = this.updateAccessRequest(reqId, {
+          displayName:
+            typeof body.displayName === 'string' ? body.displayName : undefined,
+          username:
+            typeof body.username === 'string' ? body.username : undefined,
+          department:
+            typeof body.department === 'string' ? body.department : undefined,
+          whatsappNumber:
+            typeof body.whatsappNumber === 'string'
+              ? body.whatsappNumber
+              : undefined,
+          contactEmail:
+            typeof body.contactEmail === 'string'
+              ? body.contactEmail
+              : undefined,
+        });
+        this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+        return jsonResponse({
+          ok: true,
+          request: updated,
+          pendingCount: this.getPendingAccessRequestsCount(),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memperbarui permintaan akses.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/it/approval-email/config' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      return jsonResponse({ config: this.getApprovalEmailPublicConfig() });
+    }
+
+    if (pathname === '/api/it/approval-email/config' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const enabled =
+        typeof body.enabled === 'boolean' ? body.enabled : undefined;
+      const scriptUrl =
+        typeof body.scriptUrl === 'string' ? body.scriptUrl.trim() : undefined;
+      if (scriptUrl && !isValidAppsScriptUrl(scriptUrl)) {
+        return jsonResponse(
+          {
+            error:
+              'URL Google Apps Script tidak valid. Harus diawali https://script.google.com/...',
+          },
+          400
+        );
+      }
+      if (enabled) {
+        const effectiveUrl =
+          scriptUrl !== undefined
+            ? scriptUrl
+            : this.getApprovalEmailConfig().scriptUrl;
+        if (!effectiveUrl || !isValidAppsScriptUrl(effectiveUrl)) {
+          return jsonResponse(
+            {
+              error:
+                'Masukkan URL Web App Google Apps Script yang valid sebelum mengaktifkan Email Approval.',
+            },
+            400
+          );
+        }
+      }
+      const saved = this.saveApprovalEmailConfig({
+        enabled,
+        scriptUrl,
+        secretToken:
+          typeof body.secretToken === 'string'
+            ? body.secretToken.trim()
+            : undefined,
+        clearSecret: Boolean(body.clearSecret),
+        appBaseUrl:
+          typeof body.appBaseUrl === 'string'
+            ? body.appBaseUrl.trim()
+            : undefined,
+        extraLeaderEmails:
+          typeof body.extraLeaderEmails === 'string'
+            ? body.extraLeaderEmails.trim()
+            : undefined,
+      });
+      return jsonResponse({ ok: true, config: saved });
+    }
+
+    if (pathname === '/api/it/approval-email/test' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const recipients = parseEmailList(
+        typeof body.to === 'string' ? body.to : ''
+      );
+      if (recipients.length === 0) {
+        return jsonResponse(
+          { error: 'Masukkan alamat email tujuan tes yang valid.' },
+          400
+        );
+      }
+      const cfg = this.getApprovalEmailConfig();
+      const baseUrl = (cfg.appBaseUrl || 'https://astonim.my.id').replace(/\/+$/, '');
+      const { htmlBody, textBody } = buildApprovalEmailHtml({
+        badge: 'Tes Email Approval',
+        title: 'Koneksi Google Apps Script Berhasil',
+        rows: [
+          { label: 'Status', value: 'Terhubung' },
+          { label: 'Aplikasi', value: baseUrl },
+          { label: 'Tujuan Tes', value: recipients.join(', ') },
+          { label: 'Waktu Tes', value: new Date().toLocaleString('id-ID') },
+        ],
+        approveUrl: baseUrl,
+        openAppUrl: baseUrl,
+        note: 'Ini adalah email uji coba. Tidak ada persetujuan nyata yang diubah.',
+      });
+      const result = await sendViaApprovalAppsScript({
+        config: { ...cfg, enabled: true },
+        to: recipients,
+        subject: '[Aston Inn] Tes Koneksi Email Approval',
+        htmlBody,
+        textBody,
+      });
+      if (!result.ok) {
+        return jsonResponse(
+          { error: result.error || 'Gagal mengirim email tes.' },
+          400
+        );
+      }
+      return jsonResponse({
+        ok: true,
+        sentCount: result.sentCount ?? recipients.length,
+        message: `Email tes berhasil dikirim ke ${recipients.join(', ')}.`,
+      });
+    }
+
+    if (pathname === '/api/approval-email/confirm' && method === 'GET') {
+      const token = (url.searchParams.get('token') || '').trim();
+      const cfg = this.getApprovalEmailConfig();
+      const baseUrl = cfg.appBaseUrl || 'https://astonim.my.id';
+      const signingSecret = cfg.secretToken || this.getSessionSecret();
+      const verified = verifyApprovalToken(token, signingSecret);
+      if (!verified.ok) {
+        return new Response(
+          renderApprovalResultPage({
+            ok: false,
+            title: 'Tautan Tidak Valid',
+            message: verified.error,
+            appUrl: baseUrl,
+          }),
+          { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+        );
+      }
+      if (this.isApprovalNonceUsed(verified.payload.jti)) {
+        return new Response(
+          renderApprovalResultPage({
+            ok: true,
+            title: 'Sudah Diproses',
+            message: 'Tautan approval ini sudah pernah digunakan sebelumnya.',
+            appUrl: baseUrl,
+          }),
+          { status: 409, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+        );
+      }
+      return new Response(
+        renderApprovalResultPage({
+          ok: true,
+          title: 'Konfirmasi Persetujuan',
+          message:
+            'Klik tombol di bawah untuk menyelesaikan persetujuan. Langkah ini mencegah scanner keamanan email menyetujui secara otomatis.',
+          appUrl: baseUrl,
+          actionToken: token,
+          summary: verified.payload.summary,
+          approverName: verified.payload.approverName,
+        }),
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      );
+    }
+
+    if (pathname === '/api/approval-email/execute' && method === 'POST') {
+      const contentType = request.headers.get('content-type') || '';
+      let token = '';
+      if (contentType.includes('application/x-www-form-urlencoded')) {
+        const rawForm = await request.text();
+        token = (new URLSearchParams(rawForm).get('token') || '').trim();
+      } else {
+        const body = (await request.json().catch(() => ({}))) as {
+          token?: string;
+        };
+        token = typeof body.token === 'string' ? body.token.trim() : '';
+      }
+      const cfg = this.getApprovalEmailConfig();
+      const baseUrl = cfg.appBaseUrl || 'https://astonim.my.id';
+      const signingSecret = cfg.secretToken || this.getSessionSecret();
+      const verified = verifyApprovalToken(token, signingSecret);
+      if (!verified.ok) {
+        return new Response(
+          renderApprovalResultPage({
+            ok: false,
+            title: 'Tautan Tidak Valid',
+            message: verified.error,
+            appUrl: baseUrl,
+          }),
+          { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+        );
+      }
+      const { payload } = verified;
+      if (this.isApprovalNonceUsed(payload.jti)) {
+        return new Response(
+          renderApprovalResultPage({
+            ok: true,
+            title: 'Sudah Diproses',
+            message: 'Tautan approval ini sudah pernah digunakan sebelumnya.',
+            appUrl: baseUrl,
+          }),
+          { status: 409, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+        );
+      }
+      const approverLabel = `${payload.approverName || 'Leader'} (Email)`;
+      try {
+        if (payload.type === 'access_request') {
+          const result = this.approveAccessRequest(
+            payload.targetId,
+            approverLabel
+          );
+          this.markApprovalNonceUsed(payload.jti);
+          this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+          return new Response(
+            renderApprovalResultPage({
+              ok: true,
+              title: 'Request Access Disetujui',
+              message: `Akun ${result.user.displayName} berhasil diaktifkan. Atur hak akses menu di IT → Users.`,
+              appUrl: baseUrl,
+            }),
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
+        }
+        const emailActor: HkActorInfo = {
+          userKey: `email:${(payload.approverEmail || 'leader').toLowerCase()}`,
+          displayName: approverLabel,
+          department: 'Housekeeping',
+        };
+        const emailHkPhotoLoader = async (photoId: string): Promise<string | null> => {
+          const stored = await this.ctx.storage.get<string>(`hkPhoto:${photoId}`);
+          return typeof stored === 'string' && stored ? stored : null;
+        };
+        if (payload.type === 'hk_pa') {
+          const [reportDate = '', shift = ''] = String(payload.meta || '').split('__');
+          if (!reportDate || !shift) {
+            throw new Error('Data shift HK PA pada tautan tidak lengkap.');
+          }
+          const result = this.hkStore.approveShift(
+            reportDate,
+            shift as Parameters<HkStore['approveShift']>[1],
+            emailActor,
+            'Disetujui melalui Email Approval'
+          );
+          this.markApprovalNonceUsed(payload.jti);
+          this.ctx.waitUntil(
+            this.hkStore.autoSyncToGoogleSheetsIfEnabled(emailHkPhotoLoader)
+          );
+          return new Response(
+            renderApprovalResultPage({
+              ok: true,
+              title: 'HK PA Berhasil Disetujui',
+              message: `Laporan HK PA ${result.shiftSummary.shiftLabel} tanggal ${result.approval.reportDate} telah di-Approve.`,
+              appUrl: baseUrl,
+            }),
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
+        }
+        if (payload.type === 'hk_room') {
+          const inspection = this.hkStore.approveRoomInspection(
+            payload.targetId,
+            emailActor,
+            'Disetujui melalui Email Approval'
+          );
+          this.markApprovalNonceUsed(payload.jti);
+          this.ctx.waitUntil(
+            this.hkStore.autoSyncToGoogleSheetsIfEnabled(emailHkPhotoLoader)
+          );
+          return new Response(
+            renderApprovalResultPage({
+              ok: true,
+              title: 'Room Inspection Disetujui',
+              message: `Inspeksi kamar ${inspection.roomNumber} tanggal ${inspection.reportDate} telah di-Approve.`,
+              appUrl: baseUrl,
+            }),
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
+        }
+        throw new Error('Jenis approval tidak dikenali.');
+      } catch (err) {
+        return new Response(
+          renderApprovalResultPage({
+            ok: false,
+            title: 'Approval Gagal',
+            message:
+              err instanceof Error
+                ? err.message
+                : 'Gagal memproses persetujuan.',
+            appUrl: baseUrl,
+          }),
+          { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+        );
+      }
     }
 
     if (
@@ -4438,6 +5111,72 @@ export class AstonHubDO implements DurableObject {
           400
         );
       }
+    }
+
+    if (pathname === '/api/fo/wa/test' && method === 'POST') {
+      const { errorResponse } = await this.requireAnyMenuPermission(request, [
+        'fo',
+        'fo-settings',
+      ]);
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const toPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+      const stored = this.foStore.getWaGatewayConfig();
+      const overrideProvider =
+        typeof body.provider === 'string' ? body.provider : undefined;
+      const overrideUrl =
+        typeof body.apiUrl === 'string' ? body.apiUrl.trim() : undefined;
+      const overrideToken =
+        typeof body.apiToken === 'string' ? body.apiToken.trim() : undefined;
+      const overridePhoneId =
+        typeof body.phoneNumberId === 'string'
+          ? body.phoneNumberId.trim()
+          : undefined;
+      const effectiveGateway = {
+        enabled: true,
+        provider:
+          overrideProvider === 'fonnte' ||
+          overrideProvider === 'webhook' ||
+          overrideProvider === 'meta_cloud'
+            ? overrideProvider
+            : stored.provider,
+        apiUrl:
+          overrideUrl !== undefined && overrideUrl
+            ? overrideUrl
+            : stored.apiUrl,
+        apiToken:
+          overrideToken !== undefined && overrideToken
+            ? overrideToken
+            : stored.apiToken,
+        phoneNumberId:
+          overridePhoneId !== undefined && overridePhoneId
+            ? overridePhoneId
+            : stored.phoneNumberId,
+      };
+      const result = await testWhatsAppGateway({
+        targetPhone: toPhone,
+        gateway: effectiveGateway,
+        envFallback: {
+          fonnteToken: this.env.FONNTE_TOKEN,
+          webhookUrl: this.env.WA_GATEWAY_URL,
+          webhookToken: this.env.WA_GATEWAY_TOKEN,
+        },
+      });
+      if (!result.ok) {
+        return jsonResponse(
+          { error: result.error || 'Gagal mengirim pesan WhatsApp tes.' },
+          400
+        );
+      }
+      return jsonResponse({
+        ok: true,
+        provider: result.provider,
+        targetPhone: result.targetPhone,
+        message: `Pesan WhatsApp tes berhasil dikirim ke +${result.targetPhone} via ${result.provider}.`,
+      });
     }
 
     if (pathname === '/api/fo/sheets/test' && method === 'POST') {
@@ -7246,6 +7985,27 @@ export class AstonHubDO implements DurableObject {
         this.ctx.waitUntil(
           this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
         );
+        if (isPendingApproval) {
+          this.ctx.waitUntil(
+            this.sendApprovalEmailForTarget({
+              type: 'hk_pa',
+              targetId: `${result.submission.reportDate}__${result.submission.shift}`,
+              meta: `${result.submission.reportDate}__${result.submission.shift}`,
+              badge: 'HK Public Area Approval',
+              title: `Siap Approve HK PA · ${result.shiftSummary.shiftLabel}`,
+              summary: `HK PA ${result.shiftSummary.shiftLabel} tanggal ${result.submission.reportDate} (${result.shiftSummary.submittedCount}/${result.shiftSummary.totalAreas} area)`,
+              subject: `[Aston Inn] Approval HK PA ${result.shiftSummary.shiftLabel} · ${result.submission.reportDate}`,
+              rows: [
+                { label: 'Tanggal Laporan', value: result.submission.reportDate },
+                { label: 'Shift', value: result.shiftSummary.shiftLabel },
+                { label: 'Area Selesai', value: `${result.shiftSummary.submittedCount} / ${result.shiftSummary.totalAreas} area` },
+                { label: 'Terakhir Submit', value: `${result.submission.staffName} (${result.submission.submittedTimeWita})` },
+              ],
+              note: 'Semua area pada shift ini telah disubmit dan siap di-Approve oleh HK Leader.',
+              matcher: (u) => u.isOwner || u.permissions.includes('hk-leader'),
+            })
+          );
+        }
         return jsonResponse(
           {
             ok: true,
@@ -7576,6 +8336,24 @@ export class AstonHubDO implements DurableObject {
         );
         this.ctx.waitUntil(
           this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
+        );
+        this.ctx.waitUntil(
+          this.sendApprovalEmailForTarget({
+            type: 'hk_room',
+            targetId: result.inspection.id,
+            badge: 'HK Room Inspection Approval',
+            title: `Room Inspection · Kamar ${result.inspection.roomNumber}`,
+            summary: `Room Inspection Kamar ${result.inspection.roomNumber} (${result.inspection.reportDate} · Yes ${result.inspection.yesCount} · No ${result.inspection.noCount})`,
+            subject: `[Aston Inn] Approval Room Inspection Kamar ${result.inspection.roomNumber} · ${result.inspection.reportDate}`,
+            rows: [
+              { label: 'Nomor Kamar', value: String(result.inspection.roomNumber) },
+              { label: 'Tanggal', value: result.inspection.reportDate },
+              { label: 'Diperiksa Oleh', value: `${result.inspection.checkedByName} (${result.inspection.submittedTimeWita})` },
+              { label: 'Ringkasan', value: `Yes ${result.inspection.yesCount} · No ${result.inspection.noCount}` },
+            ],
+            note: 'Silakan tinjau detail atau langsung Approve inspeksi kamar ini.',
+            matcher: (u) => u.isOwner || u.permissions.includes('hk-room-leader'),
+          })
         );
         return jsonResponse(
           {

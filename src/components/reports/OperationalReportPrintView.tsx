@@ -22,6 +22,7 @@ import {
   CarChecklistSheetReport,
 } from '../fo/CarChecklistSheetReport';
 import { ReportExportActions } from './ReportExportActions';
+import { ReportDatePicker } from '../common/ReportDatePicker';
 
 export type ReportModuleKey =
   | 'fuel'
@@ -126,6 +127,31 @@ export const OperationalReportPrintView: React.FC<
   }, [endDate, startDate]);
 
   const queryLower = searchQuery.trim().toLowerCase();
+
+  const activeDataDates = useMemo(() => {
+    const map: Record<string, number> = {};
+    const add = (d: string | undefined) => {
+      if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
+        map[d] = (map[d] ?? 0) + 1;
+      }
+    };
+    if (activeModule === 'fuel') {
+      for (const item of fuelLogs) add(getWitaDateString(item.submittedAt));
+    } else if (activeModule === 'car_log') {
+      for (const item of carLogs) add(getWitaDateString(item.submittedAt));
+    } else if (activeModule === 'car_checklist') {
+      for (const item of carChecklists) {
+        add(item.checkDate || getWitaDateString(item.submittedAt));
+      }
+    } else if (activeModule === 'offer_handle') {
+      for (const item of offerHandles) {
+        add(getWitaDateString(item.createdAt));
+      }
+    } else if (activeModule === 'work_order') {
+      for (const item of workOrders) add(getWitaDateString(item.createdAt));
+    }
+    return map;
+  }, [activeModule, carChecklists, carLogs, fuelLogs, offerHandles, workOrders]);
 
   const filteredFuel = useMemo(
     () =>
@@ -639,16 +665,14 @@ export const OperationalReportPrintView: React.FC<
             >
               Dari Tanggal
             </label>
-            <div className="relative flex items-center">
-              <Calendar className="w-3.5 h-3.5 text-[#E7C675] absolute left-3 pointer-events-none" />
-              <input
-                id="report-start-date"
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full min-h-[40px] pl-9 pr-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white focus:outline-none focus:border-[#D4A853]"
-              />
-            </div>
+            <ReportDatePicker
+              id="report-start-date"
+              ariaLabel="Dari Tanggal Laporan"
+              value={startDate}
+              dataDates={activeDataDates}
+              onChange={setStartDate}
+              className="w-full"
+            />
           </div>
 
           <div className="space-y-1">
@@ -658,16 +682,14 @@ export const OperationalReportPrintView: React.FC<
             >
               Sampai Tanggal
             </label>
-            <div className="relative flex items-center">
-              <Calendar className="w-3.5 h-3.5 text-[#E7C675] absolute left-3 pointer-events-none" />
-              <input
-                id="report-end-date"
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="w-full min-h-[40px] pl-9 pr-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white focus:outline-none focus:border-[#D4A853]"
-              />
-            </div>
+            <ReportDatePicker
+              id="report-end-date"
+              ariaLabel="Sampai Tanggal Laporan"
+              value={endDate}
+              dataDates={activeDataDates}
+              onChange={setEndDate}
+              className="w-full"
+            />
           </div>
 
           <div className="space-y-1">

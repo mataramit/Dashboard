@@ -16,6 +16,42 @@ import { TranslatorPanel } from './TranslatorPanel';
 
 export type DashboardToolTab = 'translator' | 'pdf' | 'qr';
 
+interface DailyGoldPricesResponse {
+  date: string;
+  antam: number | null;
+  ubs: number | null;
+  galeri24: number | null;
+  updatedLabel?: string;
+}
+
+function formatGoldPriceCompact(value: number | null): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return new Intl.NumberFormat('id-ID', {
+    maximumFractionDigits: 0,
+  }).format(value);
+}
+
+function msUntilNextWitaMidnight(): number {
+  try {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Makassar',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(now);
+    const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+    const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    const s = Number(parts.find((p) => p.type === 'second')?.value ?? '0');
+    const elapsedSec = h * 3600 + m * 60 + s;
+    const remainSec = Math.max(60, 86400 - elapsedSec + 10);
+    return remainSec * 1000;
+  } catch {
+    return 6 * 60 * 60 * 1000;
+  }
+}
+
 interface DashboardOverviewProps {
   t?: AppTranslation;
   locale?: SupportedLocale;
@@ -41,12 +77,64 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     return 'translator';
   });
   const daily = useMemo(() => getDailyInspiration(), []);
+  const [goldPrices, setGoldPrices] = useState<DailyGoldPricesResponse | null>(
+    null
+  );
 
   useEffect(() => {
     if (requestedTool?.tool) {
       setActiveTool(requestedTool.tool);
     }
   }, [requestedTool]);
+
+  useEffect(() => {
+    let active = true;
+    let midnightTimer: number | null = null;
+
+    const loadGold = () => {
+      fetch('/api/gold-prices', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data) return;
+          if (
+            data.antam !== null ||
+            data.ubs !== null ||
+            data.galeri24 !== null
+          ) {
+            setGoldPrices({
+              date: String(data.date || ''),
+              antam: typeof data.antam === 'number' ? data.antam : null,
+              ubs: typeof data.ubs === 'number' ? data.ubs : null,
+              galeri24:
+                typeof data.galeri24 === 'number' ? data.galeri24 : null,
+              updatedLabel:
+                typeof data.updatedLabel === 'string'
+                  ? data.updatedLabel
+                  : undefined,
+            });
+          }
+        })
+        .catch(() => {
+          // Silent fail: quote stays clean even if upstream gold source is down
+        });
+    };
+
+    const scheduleMidnightRefresh = () => {
+      midnightTimer = window.setTimeout(() => {
+        if (!active) return;
+        loadGold();
+        scheduleMidnightRefresh();
+      }, msUntilNextWitaMidnight());
+    };
+
+    loadGold();
+    scheduleMidnightRefresh();
+
+    return () => {
+      active = false;
+      if (midnightTimer !== null) window.clearTimeout(midnightTimer);
+    };
+  }, []);
 
   const DailyIcon =
     daily.item.type === 'pantun'
@@ -105,6 +193,47 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </p>
           </div>
         </div>
+
+        {goldPrices && (
+          <div
+            title={`Harga emas 1g hari ini${goldPrices.updatedLabel ? ` (${goldPrices.updatedLabel})` : ''} · Update otomatis jam 00:00 WITA — Antam: Rp${formatGoldPriceCompact(goldPrices.antam)} | UBS: Rp${formatGoldPriceCompact(goldPrices.ubs)} | Galeri24: Rp${formatGoldPriceCompact(goldPrices.galeri24)}`}
+            className="relative mt-3 pt-2.5 border-t border-[#254578]/70 flex items-center justify-between gap-1.5 sm:gap-4 whitespace-nowrap overflow-hidden text-[10px] min-[375px]:text-[10.5px] sm:text-xs tabular-nums"
+          >
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <span className="w-4 h-4 rounded bg-[#D4A853]/20 border border-[#D4A853]/45 text-[#E7C675] font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
+                A
+              </span>
+              <span className="text-slate-100 font-semibold">
+                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
+                {formatGoldPriceCompact(goldPrices.antam)}
+              </span>
+            </span>
+
+            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
+
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <span className="w-4 h-4 rounded bg-sky-500/15 border border-sky-400/40 text-sky-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
+                U
+              </span>
+              <span className="text-slate-100 font-semibold">
+                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
+                {formatGoldPriceCompact(goldPrices.ubs)}
+              </span>
+            </span>
+
+            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
+
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <span className="w-4 h-4 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
+                G
+              </span>
+              <span className="text-slate-100 font-semibold">
+                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
+                {formatGoldPriceCompact(goldPrices.galeri24)}
+              </span>
+            </span>
+          </div>
+        )}
       </section>
 
       <nav

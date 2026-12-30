@@ -32,6 +32,7 @@ import {
   syncDashboardSheetsNow,
   testDashboardSheetsConnection,
   updateDashboardSheetsConfig,
+  updatePendingAccessRequest,
   updateUserAccess,
   type AccessRequestDto,
   type MenuPermissionKey,
@@ -265,6 +266,12 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
   const [showRequestHistory, setShowRequestHistory] = useState(false);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [editingRequestId, setEditingRequestId] = useState<string | null>(null);
+  const [editReqName, setEditReqName] = useState('');
+  const [editReqUsername, setEditReqUsername] = useState('');
+  const [editReqDept, setEditReqDept] = useState('');
+  const [editReqWhatsapp, setEditReqWhatsapp] = useState('');
+  const [editReqEmail, setEditReqEmail] = useState('');
   const [requestBusyId, setRequestBusyId] = useState<string | null>(null);
   const [requestNotice, setRequestNotice] = useState<string | null>(null);
 
@@ -634,6 +641,55 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
     }
   };
 
+  const handleOpenEditRequest = (req: AccessRequestDto) => {
+    setRejectingId(null);
+    setRejectReason('');
+    setEditingRequestId(req.id);
+    setEditReqName(req.displayName || '');
+    setEditReqUsername(
+      req.username || (req.email ? req.email.split('@')[0] : '')
+    );
+    setEditReqDept(req.department || departments[0] || 'Front Office');
+    setEditReqWhatsapp(req.whatsappNumber || '');
+    setEditReqEmail(req.contactEmail || req.email || '');
+  };
+
+  const handleSaveEditRequest = async (req: AccessRequestDto) => {
+    const cleanName = editReqName.trim();
+    const cleanUser = editReqUsername.trim().toLowerCase();
+    const cleanDept = editReqDept.trim();
+    const cleanWa = editReqWhatsapp.trim();
+    const cleanEmail = editReqEmail.trim().toLowerCase();
+    if (!cleanName || !cleanUser || !cleanDept || !cleanWa || !cleanEmail) {
+      setError(
+        'Semua kolom Request Access (Nama, Username, Departemen, WhatsApp, Email Kontak) wajib diisi.'
+      );
+      return;
+    }
+    setRequestBusyId(req.id);
+    setError(null);
+    setRequestNotice(null);
+    try {
+      await updatePendingAccessRequest(req.id, {
+        displayName: cleanName,
+        username: cleanUser,
+        department: cleanDept,
+        whatsappNumber: cleanWa,
+        contactEmail: cleanEmail,
+      });
+      setEditingRequestId(null);
+      await loadDirectory();
+      onUsersChanged?.();
+      setRequestNotice(
+        `Data permintaan akses "${cleanName}" berhasil diperbarui.`
+      );
+    } catch (err) {
+      setError(formatFirebaseAuthError(err));
+    } finally {
+      setRequestBusyId(null);
+    }
+  };
+
   const handleDeleteUser = async (user: UserAccessRecordDto) => {
     setSavingId(user.id);
     setError(null);
@@ -809,6 +865,92 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
                         </span>
                       </div>
 
+                      {editingRequestId === req.id && (
+                        <div className="pt-3 mt-2 border-t border-[#1E3A63] grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <label className="space-y-1 text-[11px] text-slate-300">
+                            <span>Nama Lengkap *</span>
+                            <input
+                              type="text"
+                              required
+                              value={editReqName}
+                              onChange={(e) => setEditReqName(e.target.value)}
+                              className="w-full min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                            />
+                          </label>
+                          <label className="space-y-1 text-[11px] text-slate-300">
+                            <span>Username *</span>
+                            <input
+                              type="text"
+                              required
+                              value={editReqUsername}
+                              onChange={(e) => setEditReqUsername(e.target.value)}
+                              className="w-full min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                            />
+                          </label>
+                          <label className="space-y-1 text-[11px] text-slate-300">
+                            <span>Departemen *</span>
+                            <select
+                              value={editReqDept}
+                              onChange={(e) => setEditReqDept(e.target.value)}
+                              className="w-full min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                            >
+                              {Array.from(
+                                new Set([
+                                  ...departments,
+                                  ...(editReqDept ? [editReqDept] : []),
+                                ])
+                              ).map((dept) => (
+                                <option key={dept} value={dept}>
+                                  {dept}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="space-y-1 text-[11px] text-slate-300">
+                            <span>Nomor WhatsApp *</span>
+                            <input
+                              type="tel"
+                              required
+                              value={editReqWhatsapp}
+                              onChange={(e) => setEditReqWhatsapp(e.target.value)}
+                              className="w-full min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                            />
+                          </label>
+                          <label className="space-y-1 text-[11px] text-slate-300 sm:col-span-2">
+                            <span>Email Kontak *</span>
+                            <input
+                              type="email"
+                              required
+                              value={editReqEmail}
+                              onChange={(e) => setEditReqEmail(e.target.value)}
+                              className="w-full min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                            />
+                          </label>
+                          <div className="sm:col-span-2 flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleSaveEditRequest(req)}
+                              className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] text-xs font-bold"
+                            >
+                              {busy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              <span>Simpan Perubahan</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingRequestId(null)}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-slate-200"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       {rejectingId === req.id && (
                         <div className="pt-2 flex flex-wrap items-center gap-2">
                           <input
@@ -840,7 +982,20 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          editingRequestId === req.id
+                            ? setEditingRequestId(null)
+                            : handleOpenEditRequest(req)
+                        }
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-60 text-[#E7C675] text-xs font-semibold whitespace-nowrap"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
                       <button
                         type="button"
                         disabled={busy}
@@ -858,6 +1013,7 @@ export const UsersManager: React.FC<UsersManagerProps> = ({
                         type="button"
                         disabled={busy}
                         onClick={() => {
+                          setEditingRequestId(null);
                           setRejectingId(rejectingId === req.id ? null : req.id);
                           setRejectReason('');
                         }}

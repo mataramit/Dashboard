@@ -185,6 +185,7 @@ export interface HkSnapshot {
   recentPendingShifts: HkShiftSummary[];
   reportSubmissions: HkPaAreaSubmission[];
   reportApprovals: HkPaShiftApproval[];
+  paDatesWithData?: Record<string, number>;
   roomSections: HkRoomSectionTemplate[];
   roomInspections: HkRoomInspectionSubmission[];
   pendingRoomApprovalsCount: number;
@@ -1000,6 +1001,12 @@ export class HkStore {
       recentPendingShifts: includePa ? recentPendingShifts.slice(0, 30) : [],
       reportSubmissions: includePa ? reportSubmissions : [],
       reportApprovals: includePa ? reportApprovals : [],
+      paDatesWithData: includePa
+        ? this.state.submissions.reduce<Record<string, number>>((acc, s) => {
+            if (s.reportDate) acc[s.reportDate] = (acc[s.reportDate] ?? 0) + 1;
+            return acc;
+          }, {})
+        : {},
       roomSections,
       roomInspections,
       pendingRoomApprovalsCount,

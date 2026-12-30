@@ -436,3 +436,81 @@ export async function dispatchWorkOrderWhatsApp(params: {
     metadata: { workOrder: params.workOrder },
   });
 }
+
+export function isAllowedWaGatewayUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:') return true;
+    if (parsed.protocol === 'http:') {
+      const host = parsed.hostname.toLowerCase();
+      return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function testWhatsAppGateway(params: {
+  targetPhone: string;
+  message?: string;
+  gateway?: FoWaGatewayStoredConfig;
+  envFallback?: {
+    fonnteToken?: string;
+    webhookUrl?: string;
+    webhookToken?: string;
+  };
+}): Promise<{ ok: boolean; provider: WaGatewayProvider; targetPhone: string; error?: string }> {
+  const digits = normalizeWaDigits(params.targetPhone);
+  if (digits.length < 8 || digits.length > 16) {
+    return {
+      ok: false,
+      provider: 'none',
+      targetPhone: digits,
+      error: 'Nomor WhatsApp tujuan tes tidak valid (8–16 digit, contoh: 081234567890).',
+    };
+  }
+
+  const effective = resolveEffectiveGateway(
+    params.gateway ? { ...params.gateway, enabled: true } : undefined,
+    params.envFallback
+  );
+  if (!effective.enabled || effective.provider === 'none') {
+    return {
+      ok: false,
+      provider: 'none',
+      targetPhone: digits,
+      error: 'Provider WhatsApp Gateway belum dikonfigurasi. Pilih provider dan isi URL/Token terlebih dahulu.',
+    };
+  }
+
+  if (effective.apiUrl && !isAllowedWaGatewayUrl(effective.apiUrl)) {
+    return {
+      ok: false,
+      provider: effective.provider,
+      targetPhone: digits,
+      error: 'URL Gateway harus memakai https:// (atau http://127.0.0.1 / localhost untuk bot WA lokal).',
+    };
+  }
+
+  const text =
+    (params.message || '').trim() ||
+    `*ASTON INN MATARAM — TES AUTO WA*\nKoneksi WhatsApp Gateway (${effective.provider}) berhasil!\nWaktu: ${new Date().toLocaleString('id-ID')}`;
+
+  const result = await sendSingleGatewayMessage({
+    provider: effective.provider as Exclude<WaGatewayProvider, 'none'>,
+    apiUrl: effective.apiUrl,
+    apiToken: effective.apiToken,
+    phoneNumberId: effective.phoneNumberId,
+    targetPhone: digits,
+    message: text,
+    metadata: { test: true },
+  });
+
+  return {
+    ok: result.ok,
+    provider: effective.provider,
+    targetPhone: digits,
+    ...(result.error ? { error: result.error } : {}),
+  };
+}

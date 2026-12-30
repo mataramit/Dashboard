@@ -30,6 +30,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { ReportDatePicker } from '../common/ReportDatePicker';
 import {
   formatHkQuestionShiftsLabel,
   getHkAreasForShift,
@@ -400,6 +401,23 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     return snapshot.recentPendingShifts.filter(
       (s) => s.status === 'pending_approval' || s.status === 'in_progress'
     ).length;
+  }, [snapshot]);
+
+  const paDatesWithData = useMemo(() => {
+    if (!snapshot) return {};
+    if (snapshot.paDatesWithData && Object.keys(snapshot.paDatesWithData).length > 0) {
+      return snapshot.paDatesWithData;
+    }
+    const map: Record<string, number> = {};
+    for (const s of snapshot.reportSubmissions) {
+      if (s.reportDate) map[s.reportDate] = (map[s.reportDate] ?? 0) + 1;
+    }
+    for (const item of snapshot.recentPendingShifts) {
+      if (item.reportDate && !map[item.reportDate]) {
+        map[item.reportDate] = Math.max(1, item.submittedCount);
+      }
+    }
+    return map;
   }, [snapshot]);
 
   const getDraftForArea = useCallback(
@@ -1372,15 +1390,15 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                   Anda dapat mengerjakan & submit sebagian area terlebih dahulu (misal Lobby dulu, lalu Pool).
                 </p>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+              <div className="inline-flex items-center gap-2 text-xs text-slate-300">
                 <span className="font-semibold">Tanggal Kerja:</span>
-                <input
-                  type="date"
+                <ReportDatePicker
+                  ariaLabel="Tanggal Kerja PA"
                   value={effectiveDate}
-                  onChange={(e) => handleChangeDate(e.target.value)}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-white text-xs font-semibold tabular-nums focus:outline-none focus:border-[#D4A853]"
+                  dataDates={paDatesWithData}
+                  onChange={handleChangeDate}
                 />
-              </label>
+              </div>
             </div>
 
             {/* 3 Section Shift Cards: Pagi, Sore, Malam */}
@@ -2133,15 +2151,16 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                   Periksa hasil kerja tim PA (Yes/No, catatan &amp; foto bukti) lalu klik Approve agar status berubah menjadi Done.
                 </p>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+              <div className="inline-flex items-center gap-2 text-xs text-slate-300">
                 <span className="font-semibold">Tanggal Fokus:</span>
-                <input
-                  type="date"
+                <ReportDatePicker
+                  ariaLabel="Tanggal Fokus Approval PA"
                   value={effectiveDate}
-                  onChange={(e) => handleChangeDate(e.target.value)}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0B1B36] border border-[#254578] text-white text-xs font-semibold tabular-nums focus:outline-none focus:border-[#D4A853]"
+                  dataDates={paDatesWithData}
+                  compact
+                  onChange={handleChangeDate}
                 />
-              </label>
+              </div>
             </div>
 
             {snapshot.recentPendingShifts.length > 0 && (
@@ -2334,11 +2353,12 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                         <Calendar className="w-3.5 h-3.5 text-[#E7C675]" />
                         <span>Pindahkan Tanggal Section:</span>
                       </span>
-                      <input
-                        type="date"
+                      <ReportDatePicker
+                        ariaLabel="Pindahkan Tanggal Section"
                         value={approvalTargetDate}
-                        onChange={(e) => setApprovalTargetDate(e.target.value)}
-                        className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                        dataDates={paDatesWithData}
+                        compact
+                        onChange={setApprovalTargetDate}
                       />
                       <button
                         type="button"
@@ -2385,13 +2405,12 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                           <Calendar className="w-3.5 h-3.5 text-[#E7C675]" />
                           <span>Tanggal Section yang Dikerjakan:</span>
                         </span>
-                        <input
-                          type="date"
+                        <ReportDatePicker
+                          ariaLabel="Tanggal Section yang Dikerjakan"
                           value={approvalTargetDate}
-                          onChange={(e) =>
-                            setApprovalTargetDate(e.target.value)
-                          }
-                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0B1B36] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                          dataDates={paDatesWithData}
+                          compact
+                          onChange={setApprovalTargetDate}
                         />
                         <button
                           type="button"
@@ -2737,6 +2756,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
               areas={areas}
               submissions={snapshot.reportSubmissions}
               approvals={snapshot.reportApprovals}
+              paDatesWithData={paDatesWithData}
               onApplyFilter={handleApplyReportFilter}
             />
           )}

@@ -35,6 +35,7 @@ import {
   type ReportExportPayload,
 } from '../../utils/reportExporter';
 import { ReportExportActions } from '../reports/ReportExportActions';
+import { ReportDatePicker } from '../common/ReportDatePicker';
 import { HkPhotoThumb } from './HkPhotoThumb';
 
 interface AppliedHkReportFilter {
@@ -51,6 +52,7 @@ interface HkReportPrintViewProps {
   areas: HkPaAreaTemplate[];
   submissions: HkPaAreaSubmission[];
   approvals: HkPaShiftApproval[];
+  paDatesWithData?: Record<string, number>;
   onApplyFilter?: (params: {
     mode: 'single' | 'range';
     startDate: string;
@@ -336,9 +338,20 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
   areas,
   submissions,
   approvals,
+  paDatesWithData,
   onApplyFilter,
   initialShiftFilter = 'all',
 }) => {
+  const markedPaDates = useMemo(() => {
+    if (paDatesWithData && Object.keys(paDatesWithData).length > 0) {
+      return paDatesWithData;
+    }
+    const map: Record<string, number> = {};
+    for (const s of submissions) {
+      if (s.reportDate) map[s.reportDate] = (map[s.reportDate] ?? 0) + 1;
+    }
+    return map;
+  }, [paDatesWithData, submissions]);
   const fallbackDate = reportDate || todayDate;
   const [draftMode, setDraftMode] = useState<'single' | 'range'>('single');
   const [draftSingleDate, setDraftSingleDate] = useState<string>(fallbackDate);
@@ -1468,53 +1481,59 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
         <div className="rounded-xl bg-[#0B1B36] border border-[#1E3A63] p-3.5 space-y-3">
           <div className="flex flex-wrap items-end justify-between gap-3">
             {draftMode === 'single' ? (
-              <label className="flex flex-col gap-1 text-xs text-slate-300 min-w-[200px]">
+              <div className="flex flex-col gap-1 text-xs text-slate-300 min-w-[200px]">
                 <span className="font-semibold text-slate-200">
                   Pilih Tanggal Laporan
                 </span>
-                <input
-                  type="date"
+                <ReportDatePicker
+                  ariaLabel="Pilih Tanggal Laporan PA"
                   value={draftSingleDate}
-                  onChange={(e) => {
-                    setDraftSingleDate(e.target.value);
+                  dataDates={markedPaDates}
+                  compact
+                  onChange={(next) => {
+                    setDraftSingleDate(next);
                     setFilterError(null);
                   }}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E2242] border border-[#254578] text-white text-xs font-semibold tabular-nums focus:outline-none focus:border-[#D4A853]"
+                  className="w-full"
                 />
-              </label>
+              </div>
             ) : (
               <div className="flex flex-wrap items-end gap-3">
-                <label className="flex flex-col gap-1 text-xs text-slate-300 min-w-[170px]">
+                <div className="flex flex-col gap-1 text-xs text-slate-300 min-w-[170px]">
                   <span className="font-semibold text-slate-200">
                     Dari Tanggal
                   </span>
-                  <input
-                    type="date"
+                  <ReportDatePicker
+                    ariaLabel="Dari Tanggal Laporan PA"
                     value={draftStartDate}
-                    onChange={(e) => {
-                      setDraftStartDate(e.target.value);
+                    dataDates={markedPaDates}
+                    compact
+                    onChange={(next) => {
+                      setDraftStartDate(next);
                       setFilterError(null);
                     }}
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E2242] border border-[#254578] text-white text-xs font-semibold tabular-nums focus:outline-none focus:border-[#D4A853]"
+                    className="w-full"
                   />
-                </label>
+                </div>
                 <span className="pb-2 text-xs font-semibold text-slate-400">
                   s/d
                 </span>
-                <label className="flex flex-col gap-1 text-xs text-slate-300 min-w-[170px]">
+                <div className="flex flex-col gap-1 text-xs text-slate-300 min-w-[170px]">
                   <span className="font-semibold text-slate-200">
                     Sampai Tanggal
                   </span>
-                  <input
-                    type="date"
+                  <ReportDatePicker
+                    ariaLabel="Sampai Tanggal Laporan PA"
                     value={draftEndDate}
-                    onChange={(e) => {
-                      setDraftEndDate(e.target.value);
+                    dataDates={markedPaDates}
+                    compact
+                    onChange={(next) => {
+                      setDraftEndDate(next);
                       setFilterError(null);
                     }}
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E2242] border border-[#254578] text-white text-xs font-semibold tabular-nums focus:outline-none focus:border-[#D4A853]"
+                    className="w-full"
                   />
-                </label>
+                </div>
               </div>
             )}
 

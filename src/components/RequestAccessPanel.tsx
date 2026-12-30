@@ -104,10 +104,10 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
     }
     const cleanContactEmail = contactEmail.trim().toLowerCase();
     if (
-      cleanContactEmail &&
+      !cleanContactEmail ||
       !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanContactEmail)
     ) {
-      setError('Format email tidak valid. Kosongkan jika tidak diperlukan.');
+      setError('Email kontak wajib diisi dengan format yang valid (contoh: budi@email.com).');
       return;
     }
 
@@ -365,14 +365,15 @@ export const RequestAccessPanel: React.FC<RequestAccessPanelProps> = ({
                   htmlFor="req-contact-email-input"
                   className="block text-xs font-semibold text-slate-300"
                 >
-                  Email Kontak (Opsional)
+                  Email Kontak (Wajib)
                 </label>
                 <input
                   id="req-contact-email-input"
                   type="email"
+                  required
                   value={contactEmail}
                   onChange={(e) => setContactEmail(e.target.value)}
-                  placeholder="contoh: budi@email.com (opsional)"
+                  placeholder="contoh: budi@email.com"
                   className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#254578] bg-[#132B52] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D4A853]/30 focus:border-[#D4A853]"
                 />
               </div>

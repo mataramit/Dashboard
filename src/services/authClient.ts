@@ -884,6 +884,91 @@ export async function markAppUpdatesSeen(opts: {
   };
 }
 
+export async function updatePendingAccessRequest(
+  requestId: string,
+  patch: {
+    displayName: string;
+    username: string;
+    department: string;
+    whatsappNumber: string;
+    contactEmail: string;
+  }
+): Promise<AccessRequestDto> {
+  const res = await authFetch(
+    `/api/access-requests/${encodeURIComponent(requestId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memperbarui permintaan akses.');
+  }
+  return data.request as AccessRequestDto;
+}
+
+export interface ApprovalEmailConfigDto {
+  enabled: boolean;
+  scriptUrl: string;
+  secretConfigured: boolean;
+  appBaseUrl: string;
+  extraLeaderEmails: string;
+}
+
+export async function fetchApprovalEmailConfig(): Promise<ApprovalEmailConfigDto> {
+  const res = await authFetch('/api/it/approval-email/config', {
+    cache: 'no-store',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memuat pengaturan Email Approval.');
+  }
+  return data.config as ApprovalEmailConfigDto;
+}
+
+export async function saveApprovalEmailConfig(patch: {
+  enabled?: boolean;
+  scriptUrl?: string;
+  secretToken?: string;
+  clearSecret?: boolean;
+  appBaseUrl?: string;
+  extraLeaderEmails?: string;
+}): Promise<ApprovalEmailConfigDto> {
+  const res = await authFetch('/api/it/approval-email/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyimpan pengaturan Email Approval.');
+  }
+  return data.config as ApprovalEmailConfigDto;
+}
+
+export async function sendTestApprovalEmail(toEmail: string): Promise<{
+  ok: boolean;
+  sentCount?: number;
+  message?: string;
+}> {
+  const res = await authFetch('/api/it/approval-email/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to: toEmail }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mengirim email tes.');
+  }
+  return {
+    ok: true,
+    sentCount: typeof data.sentCount === 'number' ? data.sentCount : 1,
+    message: typeof data.message === 'string' ? data.message : undefined,
+  };
+}
+
 export function urlBase64ToUint8Array(
   base64String: string
 ): Uint8Array<ArrayBuffer> {

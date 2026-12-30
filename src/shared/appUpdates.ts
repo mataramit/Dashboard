@@ -22,6 +22,23 @@ export interface AppUpdateRelease {
  */
 export const APP_UPDATES: AppUpdateRelease[] = [
   {
+    id: '2026-12-30-calendar-gold',
+    date: '30 Des 2026',
+    title: 'Penanda Tanggal Laporan & Harga Emas Harian',
+    summary:
+      'Kalender laporan kini menandai tanggal yang sudah berisi data, plus informasi harga emas hari ini di Dashboard.',
+    items: [
+      {
+        category: 'report',
+        text: 'Seluruh kalender laporan (HK PA, Room Inspection, FO, Work Order, Meal, MOD, Sales, Finance FB Store) kini menandai tanggal yang ada isinya dengan titik emas serta tombol lompat cepat ke data terbaru.',
+      },
+      {
+        category: 'feature',
+        text: 'Di bawah Kata Mutiara Dashboard tampil 1 baris harga emas 1g hari ini: Antam (A), UBS (U), dan Galeri24 (G) yang otomatis diperbarui setiap jam 00:00 WITA.',
+      },
+    ],
+  },
+  {
     id: '2026-12-29-tv-alerts',
     date: '29 Des 2026',
     title: 'Penyederhanaan Notifikasi TV',

@@ -8,12 +8,18 @@ import {
   Database,
   FileSpreadsheet,
   Loader2,
+  Mail,
   RefreshCw,
+  Save,
+  Send,
 } from 'lucide-react';
 import { fleetApi } from '../../api/fleetApi';
 import {
   authFetch,
+  fetchApprovalEmailConfig,
   pullDashboardSheetsNow,
+  saveApprovalEmailConfig,
+  sendTestApprovalEmail,
   syncDashboardSheetsNow,
   testDashboardSheetsConnection,
   updateDashboardSheetsConfig,
@@ -230,6 +236,99 @@ export const DatabaseSettingsPanel: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Email Approval (Google Apps Script) state
+  const [emailExpanded, setEmailExpanded] = useState(false);
+  const [emailEnabled, setEmailEnabled] = useState(false);
+  const [emailScriptUrl, setEmailScriptUrl] = useState('');
+  const [emailSecretInput, setEmailSecretInput] = useState('');
+  const [emailSecretConfigured, setEmailSecretConfigured] = useState(false);
+  const [emailClearSecret, setEmailClearSecret] = useState(false);
+  const [emailAppBaseUrl, setEmailAppBaseUrl] = useState('https://astonim.my.id');
+  const [emailExtraLeaders, setEmailExtraLeaders] = useState('');
+  const [emailTestTo, setEmailTestTo] = useState('');
+  const [emailSaving, setEmailSaving] = useState(false);
+  const [emailTesting, setEmailTesting] = useState(false);
+  const [emailNotice, setEmailNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    void fetchApprovalEmailConfig()
+      .then((cfg) => {
+        setEmailEnabled(Boolean(cfg.enabled));
+        setEmailScriptUrl(cfg.scriptUrl || '');
+        setEmailSecretConfigured(Boolean(cfg.secretConfigured));
+        setEmailAppBaseUrl(cfg.appBaseUrl || 'https://astonim.my.id');
+        setEmailExtraLeaders(cfg.extraLeaderEmails || '');
+      })
+      .catch(() => {
+        // Non-blocking on initial mount
+      });
+  }, []);
+
+  const handleSaveEmailApproval = async () => {
+    setEmailSaving(true);
+    setEmailNotice(null);
+    try {
+      const saved = await saveApprovalEmailConfig({
+        enabled: emailEnabled,
+        scriptUrl: emailScriptUrl.trim(),
+        ...(emailSecretInput.trim() ? { secretToken: emailSecretInput.trim() } : {}),
+        ...(emailClearSecret ? { clearSecret: true } : {}),
+        appBaseUrl: emailAppBaseUrl.trim() || 'https://astonim.my.id',
+        extraLeaderEmails: emailExtraLeaders.trim(),
+      });
+      setEmailEnabled(Boolean(saved.enabled));
+      setEmailScriptUrl(saved.scriptUrl || '');
+      setEmailSecretConfigured(Boolean(saved.secretConfigured));
+      setEmailSecretInput('');
+      setEmailClearSecret(false);
+      setEmailAppBaseUrl(saved.appBaseUrl || 'https://astonim.my.id');
+      setEmailExtraLeaders(saved.extraLeaderEmails || '');
+      setEmailNotice({
+        type: 'ok',
+        text: 'Pengaturan Email Approval Otomatis berhasil disimpan.',
+      });
+    } catch (err) {
+      setEmailNotice({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan pengaturan Email Approval.',
+      });
+    } finally {
+      setEmailSaving(false);
+    }
+  };
+
+  const handleTestEmailApproval = async () => {
+    if (!emailTestTo.trim()) {
+      setEmailNotice({
+        type: 'err',
+        text: 'Isi alamat email tujuan tes terlebih dahulu.',
+      });
+      return;
+    }
+    setEmailTesting(true);
+    setEmailNotice(null);
+    try {
+      const res = await sendTestApprovalEmail(emailTestTo.trim());
+      setEmailNotice({
+        type: 'ok',
+        text: res.message || `Email tes terkirim ke ${emailTestTo.trim()}.`,
+      });
+    } catch (err) {
+      setEmailNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengirim email tes.',
+      });
+    } finally {
+      setEmailTesting(false);
+    }
+  };
 
   const applyConfigToModule = useCallback(
     (id: DatabaseModuleId, nextRaw?: SheetsSyncConfig | FleetSheetsSyncConfig | null, resetSecret = false) => {
@@ -959,6 +1058,196 @@ export const DatabaseSettingsPanel: React.FC = () => {
           })}
         </div>
       )}
+
+      {/* Email Approval Otomatis (Google Apps Script) */}
+      <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setEmailExpanded((v) => !v)}
+          aria-expanded={emailExpanded}
+          className="w-full text-left px-4 py-3.5 sm:px-5 sm:py-4 flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <span className="w-8 h-8 rounded-lg bg-[#132B52] border border-[#254578] text-[#E7C675] flex items-center justify-center shrink-0 mt-0.5">
+              <Mail className="w-4 h-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <h3 className="font-display text-sm sm:text-[15px] font-bold text-white leading-snug">
+                  Email Approval Otomatis (Google Apps Script)
+                </h3>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold leading-none ${
+                    emailEnabled && emailScriptUrl
+                      ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                      : 'bg-slate-500/15 border-slate-400/30 text-slate-300'
+                  }`}
+                >
+                  {emailEnabled && emailScriptUrl ? 'Aktif' : 'Nonaktif'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Kirim email approval Request Access, HK PA, &amp; HK Room langsung ke email leader dengan tombol Setujui 1-klik.
+              </p>
+              <span className="inline-block mt-1 font-mono text-[10px] text-[#E7C675]/80">
+                approval-email-apps-script.gs
+              </span>
+            </div>
+          </div>
+          <div className="shrink-0 w-8 h-8 rounded-lg bg-[#132B52] border border-[#254578] flex items-center justify-center text-slate-300">
+            {emailExpanded ? (
+              <ChevronUp className="w-4 h-4" />
+            ) : (
+              <ChevronDown className="w-4 h-4" />
+            )}
+          </div>
+        </button>
+
+        {emailExpanded && (
+          <div className="border-t border-[#1E3A63] bg-[#0B1B36]/60 p-4 sm:p-5 space-y-4">
+            {emailNotice && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+                  emailNotice.type === 'ok'
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                    : 'bg-red-500/15 border-red-400/35 text-red-200'
+                }`}
+              >
+                {emailNotice.type === 'ok' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                )}
+                <span>{emailNotice.text}</span>
+              </div>
+            )}
+
+            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={emailEnabled}
+                onChange={(e) => setEmailEnabled(e.target.checked)}
+                className="w-4 h-4 rounded accent-[#D4A853]"
+              />
+              <span className="font-semibold">
+                Aktifkan pengiriman Email Approval otomatis ke leader
+              </span>
+            </label>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <label className="space-y-1 text-xs text-slate-300 md:col-span-2">
+                <span className="font-semibold text-slate-200">
+                  URL Web App Google Apps Script (/exec)
+                </span>
+                <input
+                  type="url"
+                  value={emailScriptUrl}
+                  onChange={(e) => setEmailScriptUrl(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4A853]"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs text-slate-300">
+                <span className="font-semibold text-slate-200">
+                  Secret Token Opsional{' '}
+                  {emailSecretConfigured ? '(Sudah tersimpan)' : ''}
+                </span>
+                <input
+                  type="password"
+                  value={emailSecretInput}
+                  onChange={(e) => setEmailSecretInput(e.target.value)}
+                  placeholder={
+                    emailSecretConfigured
+                      ? 'Biarkan kosong untuk tetap pakai secret lama'
+                      : 'Samakan dengan APPROVAL_SECRET di Apps Script'
+                  }
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4A853]"
+                />
+                {emailSecretConfigured && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 pt-0.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={emailClearSecret}
+                      onChange={(e) => setEmailClearSecret(e.target.checked)}
+                      className="accent-red-500"
+                    />
+                    Hapus secret tersimpan
+                  </label>
+                )}
+              </label>
+
+              <label className="space-y-1 text-xs text-slate-300">
+                <span className="font-semibold text-slate-200">
+                  URL Aplikasi (untuk tombol Approve di email)
+                </span>
+                <input
+                  type="url"
+                  value={emailAppBaseUrl}
+                  onChange={(e) => setEmailAppBaseUrl(e.target.value)}
+                  placeholder="https://astonim.my.id"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4A853]"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs text-slate-300 md:col-span-2">
+                <span className="font-semibold text-slate-200">
+                  Email Leader Tambahan (Opsional, pisahkan koma)
+                </span>
+                <input
+                  type="text"
+                  value={emailExtraLeaders}
+                  onChange={(e) => setEmailExtraLeaders(e.target.value)}
+                  placeholder="gm@hotel.com, fom@hotel.com"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4A853]"
+                />
+                <span className="block text-[11px] text-slate-400">
+                  Otomatis juga dikirim ke Email Kontak setiap user Owner / IT Admin / HK Leader / HK Room Leader yang aktif.
+                </span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={emailSaving}
+                onClick={() => void handleSaveEmailApproval()}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] text-xs font-bold"
+              >
+                {emailSaving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>Simpan Konfigurasi</span>
+              </button>
+            </div>
+
+            <div className="pt-3 border-t border-[#1E3A63] flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <input
+                type="email"
+                value={emailTestTo}
+                onChange={(e) => setEmailTestTo(e.target.value)}
+                placeholder="email.tujuan@gmail.com"
+                className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4A853]"
+              />
+              <button
+                type="button"
+                disabled={emailTesting}
+                onClick={() => void handleTestEmailApproval()}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap"
+              >
+                {emailTesting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>Kirim Email Tes</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

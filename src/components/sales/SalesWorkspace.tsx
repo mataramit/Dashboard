@@ -16,6 +16,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { ReportDatePicker } from '../common/ReportDatePicker';
 import type { AuthUserSession } from '../../services/authClient';
 import {
   getWitaDateString,
@@ -1454,22 +1455,26 @@ export const SalesWorkspace: React.FC<SalesWorkspaceProps> = ({
               </div>
 
               <div className="min-w-0">
-                <input
-                  type="date"
-                  aria-label="Dari tanggal"
+                <ReportDatePicker
+                  ariaLabel="Dari tanggal laporan Sales"
                   value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                  dataDates={calls.map((c) => getWitaDateString(c.capturedAt || c.createdAt))}
+                  clearable
+                  placeholder="Dari tanggal"
+                  onChange={setStartDate}
+                  className="w-full min-h-[42px]"
                 />
               </div>
 
               <div className="min-w-0">
-                <input
-                  type="date"
-                  aria-label="Sampai tanggal"
+                <ReportDatePicker
+                  ariaLabel="Sampai tanggal laporan Sales"
                   value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                  dataDates={calls.map((c) => getWitaDateString(c.capturedAt || c.createdAt))}
+                  clearable
+                  placeholder="Sampai tanggal"
+                  onChange={setEndDate}
+                  className="w-full min-h-[42px]"
                 />
               </div>
 

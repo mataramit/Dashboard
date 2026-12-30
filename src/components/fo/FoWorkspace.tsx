@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  Send,
   Settings as SettingsIcon,
   Square,
   Trash2,
@@ -52,6 +53,7 @@ import {
   syncFoSheetsNow,
   testCardSheetsConnection,
   testFoSheetsConnection,
+  testFoWaGateway,
   updateOfferHandleStatus,
   type CarLogDirection,
   type FoFuelType,
@@ -246,6 +248,12 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
   const [waPhoneNumberId, setWaPhoneNumberId] = useState('');
   const [waTokenInput, setWaTokenInput] = useState('');
   const [waClearToken, setWaClearToken] = useState(false);
+  const [waTestPhone, setWaTestPhone] = useState('');
+  const [waTesting, setWaTesting] = useState(false);
+  const [waTestNotice, setWaTestNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
   const [sheetsEnabled, setSheetsEnabled] = useState(false);
   const [sheetsWebAppUrl, setSheetsWebAppUrl] = useState('');
   const [sheetsSecretInput, setSheetsSecretInput] = useState('');
@@ -3019,13 +3027,15 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
                     setWaEnabled(nextProv !== 'none');
                     if (nextProv === 'fonnte' && !waApiUrl) {
                       setWaApiUrl('https://api.fonnte.com/send');
+                    } else if (nextProv === 'webhook' && !waApiUrl) {
+                      setWaApiUrl('http://127.0.0.1:3010/send');
                     }
                   }}
                   className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white"
                 >
                   <option value="none">Nonaktif (Tautan wa.me Manual)</option>
+                  <option value="webhook">Bot WA Lokal Gratis (wa-bot) / Webhook POST</option>
                   <option value="fonnte">Fonnte API (Otomatis)</option>
-                  <option value="webhook">Custom Webhook HTTP POST</option>
                   <option value="meta_cloud">Meta WhatsApp Cloud API</option>
                 </select>
               </div>
@@ -3049,7 +3059,7 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
                           ? 'https://api.fonnte.com/send'
                           : waProvider === 'meta_cloud'
                             ? 'Kosongkan untuk Graph API v20 default'
-                            : 'https://gateway-anda.com/send-wa'
+                            : 'http://127.0.0.1:3010/send'
                       }
                       className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white placeholder:text-slate-400"
                     />
@@ -3076,7 +3086,9 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
                       placeholder={
                         draftSettings.whatsappGateway?.tokenConfigured
                           ? 'Biarkan kosong jika tidak mengubah token'
-                          : 'Masukkan API Token Gateway'
+                          : waProvider === 'webhook'
+                            ? 'Opsional (samakan dengan WA_BOT_SECRET)'
+                            : 'Masukkan API Token Gateway'
                       }
                       className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white placeholder:text-slate-400"
                     />
@@ -3114,6 +3126,87 @@ export const FoWorkspace: React.FC<FoWorkspaceProps> = ({
                 />
                 <span>Hapus API Token tersimpan saat menekan Simpan</span>
               </label>
+            )}
+
+            {waProvider === 'webhook' && (
+              <div className="rounded-xl border border-[#254578] bg-[#0B1B36] px-3.5 py-2.5 text-[11px] text-slate-300 leading-relaxed">
+                Bot WA Lokal Gratis tersedia di folder <strong className="text-[#E7C675]">wa-bot/</strong>. Klik dua kali{' '}
+                <code className="text-[#E7C675]">wa-bot/start-wa-bot.bat</code> di server Windows, lalu scan QR di{' '}
+                <code className="text-[#E7C675]">http://127.0.0.1:3010/qr</code> dengan HP operasional hotel.
+              </div>
+            )}
+
+            {waProvider !== 'none' && (
+              <div className="pt-3 border-t border-[#1E3A63] space-y-2.5">
+                {waTestNotice && (
+                  <div
+                    className={`rounded-xl border px-3.5 py-2 text-xs flex items-center gap-2 ${
+                      waTestNotice.type === 'ok'
+                        ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                        : 'bg-red-500/15 border-red-400/35 text-red-200'
+                    }`}
+                  >
+                    {waTestNotice.type === 'ok' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{waTestNotice.text}</span>
+                  </div>
+                )}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                  <input
+                    type="tel"
+                    value={waTestPhone}
+                    onChange={(e) => setWaTestPhone(e.target.value)}
+                    placeholder="No. WA tujuan tes (contoh: 081234567890)"
+                    className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white placeholder:text-slate-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={waTesting}
+                    onClick={async () => {
+                      if (!waTestPhone.trim()) {
+                        setWaTestNotice({
+                          type: 'err',
+                          text: 'Masukkan nomor WhatsApp tujuan tes terlebih dahulu.',
+                        });
+                        return;
+                      }
+                      setWaTesting(true);
+                      setWaTestNotice(null);
+                      try {
+                        const res = await testFoWaGateway({
+                          phone: waTestPhone.trim(),
+                          provider: waProvider,
+                          apiUrl: waApiUrl.trim() || undefined,
+                          apiToken: waTokenInput.trim() || undefined,
+                          phoneNumberId: waPhoneNumberId.trim() || undefined,
+                        });
+                        setWaTestNotice({ type: 'ok', text: res.message });
+                      } catch (err) {
+                        setWaTestNotice({
+                          type: 'err',
+                          text:
+                            err instanceof Error
+                              ? err.message
+                              : 'Gagal mengirim pesan WhatsApp tes.',
+                        });
+                      } finally {
+                        setWaTesting(false);
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] disabled:opacity-60 text-[#E7C675] text-xs font-semibold whitespace-nowrap"
+                  >
+                    {waTesting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>Kirim WA Tes</span>
+                  </button>
+                </div>
+              </div>
             )}
           </section>
 

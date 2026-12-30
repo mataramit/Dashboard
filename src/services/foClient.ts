@@ -846,3 +846,27 @@ export async function pullWoSheets(): Promise<SheetsSyncActionResult> {
   }
   return data as SheetsSyncActionResult;
 }
+
+export async function testFoWaGateway(payload: {
+  phone: string;
+  provider?: WaGatewayProvider;
+  apiUrl?: string;
+  apiToken?: string;
+  phoneNumberId?: string;
+}): Promise<{ ok: boolean; provider: WaGatewayProvider; targetPhone: string; message: string }> {
+  const res = await authFetch('/api/fo/wa/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mengirim pesan WhatsApp tes.');
+  }
+  return data as {
+    ok: boolean;
+    provider: WaGatewayProvider;
+    targetPhone: string;
+    message: string;
+  };
+}

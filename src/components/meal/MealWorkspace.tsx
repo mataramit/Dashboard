@@ -28,6 +28,7 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
+import { ReportDatePicker } from '../common/ReportDatePicker';
 import type { AuthUserSession } from '../../services/authClient';
 import {
   closeMealFeedbackCampaign,
@@ -787,6 +788,14 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
     return Array.from(map.entries())
       .map(([name, dept]) => ({ name, dept }))
       .sort((a, b) => a.name.localeCompare(b.name));
+  }, [state?.attendances]);
+
+  const mealDatesWithData = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const item of state?.attendances ?? []) {
+      if (item.mealDate) map[item.mealDate] = (map[item.mealDate] ?? 0) + 1;
+    }
+    return map;
   }, [state?.attendances]);
 
   const filteredReportAttendances = useMemo(() => {
@@ -1622,12 +1631,15 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="date"
+                <ReportDatePicker
+                  ariaLabel="Filter Tanggal Absensi Makan"
                   value={manageDateFilter}
-                  onChange={(e) => setManageDateFilter(e.target.value)}
-                  aria-label="Filter tanggal"
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white"
+                  dataDates={mealDatesWithData}
+                  compact
+                  clearable
+                  placeholder="Semua tanggal"
+                  onChange={setManageDateFilter}
+                  className="min-w-[160px]"
                 />
                 <input
                   type="text"
@@ -1789,22 +1801,30 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
                     <label className="block text-[11px] font-semibold text-slate-300">
                       Dari Tanggal
                     </label>
-                    <input
-                      type="date"
+                    <ReportDatePicker
+                      ariaLabel="Dari Tanggal Laporan Meal"
                       value={reportStartDate}
-                      onChange={(e) => setReportStartDate(e.target.value)}
-                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white"
+                      dataDates={mealDatesWithData}
+                      compact
+                      clearable
+                      placeholder="Semua awal"
+                      onChange={setReportStartDate}
+                      className="w-full"
                     />
                   </div>
                   <div className="space-y-1">
                     <label className="block text-[11px] font-semibold text-slate-300">
                       Sampai Tanggal
                     </label>
-                    <input
-                      type="date"
+                    <ReportDatePicker
+                      ariaLabel="Sampai Tanggal Laporan Meal"
                       value={reportEndDate}
-                      onChange={(e) => setReportEndDate(e.target.value)}
-                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#071122] text-xs text-white"
+                      dataDates={mealDatesWithData}
+                      compact
+                      clearable
+                      placeholder="Semua akhir"
+                      onChange={setReportEndDate}
+                      className="w-full"
                     />
                   </div>
                   <div className="space-y-1">

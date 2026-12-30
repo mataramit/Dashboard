@@ -19,6 +19,7 @@ import {
   connectGoogleDriveWithPopup,
   getInMemoryDriveAccessToken,
 } from '../../services/authClient';
+import { ReportDatePicker } from '../common/ReportDatePicker';
 import {
   createCarChecklist,
   deleteCarChecklist,
@@ -1078,12 +1079,18 @@ export const FoCarChecklistPanel: React.FC<FoCarChecklistPanelProps> = ({
               >
                 Dari
               </label>
-              <input
+              <ReportDatePicker
                 id="chk-filter-start"
-                type="date"
+                ariaLabel="Dari Tanggal Car Checklist"
                 value={filterStartDate}
-                onChange={(e) => setFilterStartDate(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white tabular-nums"
+                dataDates={checklists.map(
+                  (r) => r.checkDate || getWitaDateString(r.submittedAt)
+                )}
+                compact
+                clearable
+                placeholder="Semua awal"
+                onChange={setFilterStartDate}
+                className="w-full"
               />
             </div>
             <div className="flex items-center gap-2">
@@ -1093,12 +1100,18 @@ export const FoCarChecklistPanel: React.FC<FoCarChecklistPanelProps> = ({
               >
                 Sampai
               </label>
-              <input
+              <ReportDatePicker
                 id="chk-filter-end"
-                type="date"
+                ariaLabel="Sampai Tanggal Car Checklist"
                 value={filterEndDate}
-                onChange={(e) => setFilterEndDate(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 rounded-xl border border-[#254578] bg-[#132B52] text-xs text-white tabular-nums"
+                dataDates={checklists.map(
+                  (r) => r.checkDate || getWitaDateString(r.submittedAt)
+                )}
+                compact
+                clearable
+                placeholder="Semua akhir"
+                onChange={setFilterEndDate}
+                className="w-full"
               />
             </div>
             <select

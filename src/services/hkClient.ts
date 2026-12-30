@@ -128,6 +128,7 @@ export interface HkSnapshot {
   recentPendingShifts: HkShiftSummary[];
   reportSubmissions: HkPaAreaSubmission[];
   reportApprovals: HkPaShiftApproval[];
+  paDatesWithData?: Record<string, number>;
   roomSections: HkRoomSectionTemplate[];
   roomInspections: HkRoomInspectionSubmission[];
   pendingRoomApprovalsCount: number;

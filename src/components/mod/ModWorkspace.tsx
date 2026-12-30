@@ -33,6 +33,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { ReportDatePicker } from '../common/ReportDatePicker';
 import {
   getModPhotoConditionShortLabel,
   MOD_PHOTO_CONDITION_OPTIONS,
@@ -430,6 +431,14 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
     }
     return map;
   }, [snapshot]);
+
+  const modDatesWithData = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const s of snapshot?.submissions ?? []) {
+      if (s.reportDate) map[s.reportDate] = (map[s.reportDate] ?? 0) + 1;
+    }
+    return map;
+  }, [snapshot?.submissions]);
 
   const sections: ModSectionTemplate[] = useMemo(
     () =>
@@ -1712,16 +1721,16 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            <Calendar className="w-4 h-4 text-[#E7C675]" />
             <label htmlFor="mod-report-date" className="text-slate-300 font-semibold">
               Tanggal MOD:
             </label>
-            <input
+            <ReportDatePicker
               id="mod-report-date"
-              type="date"
+              ariaLabel="Tanggal MOD"
               value={selectedDate || snapshot?.todayDate || ''}
-              onChange={(e) => void handleDateChange(e.target.value)}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] text-white font-mono text-xs"
+              dataDates={modDatesWithData}
+              compact
+              onChange={(next) => void handleDateChange(next)}
             />
           </div>
         </div>

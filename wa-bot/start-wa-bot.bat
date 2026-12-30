@@ -1,37 +1,57 @@
 @echo off
-title Aston Inn Mataram - Auto WA Bot (Gratis)
+setlocal EnableExtensions
+title Aston Inn Mataram - Auto WA Bot
 cd /d "%~dp0"
 
 echo ====================================================
 echo   ASTON INN MATARAM - AUTO WA BOT (LOKAL GRATIS)
 echo ====================================================
+echo Folder: %CD%
 echo.
 
 where node >nul 2>nul
-if errorlevel 1 (
-  echo [ERROR] Node.js belum terpasang di komputer ini.
-  echo Silakan install Node.js LTS terlebih dahulu.
-  pause
-  exit /b 1
-)
+if errorlevel 1 goto NO_NODE
 
-if not exist "node_modules\@whiskeysockets\baileys" (
-  echo [1/2] Mengunduh paket WA Bot (hanya sekali pertama kali)...
-  call npm install
-  if errorlevel 1 (
-    echo [ERROR] Gagal menginstall paket wa-bot.
-    pause
-    exit /b 1
-  )
-) else (
-  echo [1/2] Paket WA Bot sudah siap.
-)
+echo Node.js terdeteksi:
+node -v
+echo.
 
+if exist "node_modules\@whiskeysockets\baileys\package.json" goto RUN_BOT
+
+echo [1/2] Mengunduh paket WA Bot - hanya sekali pertama kali...
+echo       Harap tunggu 1-2 menit sampai selesai.
+echo.
+call npm install --no-audit --no-fund
+if errorlevel 1 goto INSTALL_FAIL
+echo.
+echo [1/2] Paket WA Bot berhasil diinstall!
+echo.
+
+:RUN_BOT
 echo [2/2] Menyalakan Bot WhatsApp lokal di http://127.0.0.1:3010 ...
-echo       Membuka halaman QR di browser...
-start "" cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:3010/qr"
-
+echo       Jika QR belum muncul di browser, buka manual:
+echo       http://127.0.0.1:3010/qr
+echo.
+start "" "http://127.0.0.1:3010/qr"
 node server.js
 echo.
-echo Bot WhatsApp berhenti. Tekan tombol apa saja untuk menutup jendela ini.
-pause
+echo [INFO] Bot WhatsApp berhenti.
+goto DONE
+
+:NO_NODE
+echo [ERROR] Node.js belum terpasang atau belum masuk PATH Windows.
+echo         Silakan install Node.js LTS dari https://nodejs.org
+echo.
+goto DONE
+
+:INSTALL_FAIL
+echo.
+echo [ERROR] Gagal menginstall paket wa-bot.
+echo         Pastikan internet server aktif lalu jalankan ulang file ini.
+echo.
+goto DONE
+
+:DONE
+echo Tekan tombol apa saja untuk menutup jendela ini...
+pause >nul
+endlocal

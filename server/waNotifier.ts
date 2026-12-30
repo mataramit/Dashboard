@@ -305,9 +305,26 @@ async function sendSingleGatewayMessage(params: {
     }
     return { ok: true };
   } catch (err) {
+    const rawMsg =
+      err instanceof Error ? err.message : 'Koneksi gateway WhatsApp gagal.';
+    const lower = rawMsg.toLowerCase();
+    const isLocalTarget =
+      params.apiUrl.includes('127.0.0.1') || params.apiUrl.includes('localhost');
+    if (
+      lower.includes('fetch failed') ||
+      lower.includes('econnrefused') ||
+      lower.includes('network')
+    ) {
+      return {
+        ok: false,
+        error: isLocalTarget
+          ? `Tidak bisa terhubung ke Bot WA lokal (${params.apiUrl}). Pastikan jendela wa-bot\\start-wa-bot.bat sedang berjalan & QR sudah discan di server lokal (tes dari https://astonim.my.id, bukan halaman preview cloud).`
+          : `Tidak bisa terhubung ke gateway WhatsApp (${params.apiUrl}). Cek koneksi internet atau URL endpoint.`,
+      };
+    }
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Koneksi gateway WhatsApp gagal.',
+      error: rawMsg,
     };
   }
 }

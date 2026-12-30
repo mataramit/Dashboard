@@ -127,6 +127,7 @@ import {
   isValidAppsScriptUrl,
   parseEmailList,
   renderApprovalResultPage,
+  resolveDefaultApprovalEmailConfig,
   sanitizeApprovalEmailConfig,
   sendViaApprovalAppsScript,
   signApprovalToken,
@@ -1791,7 +1792,7 @@ export class AstonHubDO implements DurableObject {
   }
 
   private getApprovalEmailConfig(): ApprovalEmailStoredConfig {
-    return sanitizeApprovalEmailConfig(this.usersDb.approvalEmailConfig);
+    return resolveDefaultApprovalEmailConfig(this.usersDb.approvalEmailConfig);
   }
 
   private getApprovalEmailPublicConfig(): ApprovalEmailPublicConfig {
@@ -1801,7 +1802,7 @@ export class AstonHubDO implements DurableObject {
   private saveApprovalEmailConfig(
     patch: Partial<ApprovalEmailStoredConfig> & { clearSecret?: boolean }
   ): ApprovalEmailPublicConfig {
-    const prev = sanitizeApprovalEmailConfig(this.usersDb.approvalEmailConfig);
+    const prev = resolveDefaultApprovalEmailConfig(this.usersDb.approvalEmailConfig);
     const nextSecret = patch.clearSecret
       ? ''
       : typeof patch.secretToken === 'string' && patch.secretToken.trim()

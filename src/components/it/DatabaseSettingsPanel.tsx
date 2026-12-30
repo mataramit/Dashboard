@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Database,
+  ExternalLink,
   FileSpreadsheet,
   Loader2,
   Mail,
@@ -1105,6 +1106,18 @@ export const DatabaseSettingsPanel: React.FC = () => {
 
         {emailExpanded && (
           <div className="border-t border-[#1E3A63] bg-[#0B1B36]/60 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#254578] bg-[#071122]/80 px-3.5 py-2 text-[11px] text-slate-300">
+              <span>Google Sheet project Email Approval sudah terhubung sebagai default aplikasi.</span>
+              <a
+                href="https://docs.google.com/spreadsheets/d/1_-uTfRNMceh7q6jvBxLj2uXiaUwvgtNRyju1Avsvk-8/edit?usp=sharing"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[#E7C675] hover:underline font-semibold"
+              >
+                <span>Buka GSheet</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
             {emailNotice && (
               <div
                 className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-center gap-2 ${

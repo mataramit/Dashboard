@@ -10,6 +10,7 @@ import {
   type SheetsSyncStoredConfig,
 } from './appsScriptSync.ts';
 import {
+  resolveDefaultApprovalEmailConfig,
   sanitizeApprovalEmailConfig,
   toPublicApprovalEmailConfig,
   type ApprovalEmailPublicConfig,
@@ -628,9 +629,9 @@ function loadDatabase(): UsersDatabase {
         parsed.seenAppUpdateIds && typeof parsed.seenAppUpdateIds === 'object'
           ? parsed.seenAppUpdateIds
           : {},
-      approvalEmailConfig: parsed.approvalEmailConfig
-        ? sanitizeApprovalEmailConfig(parsed.approvalEmailConfig)
-        : undefined,
+      approvalEmailConfig: resolveDefaultApprovalEmailConfig(
+        parsed.approvalEmailConfig
+      ),
       approvalEmailUsedNonces: Array.isArray(parsed.approvalEmailUsedNonces)
         ? parsed.approvalEmailUsedNonces.filter((n) => typeof n === 'string').slice(0, 500)
         : [],
@@ -1214,7 +1215,7 @@ export const usersStore = {
 
   getApprovalEmailConfig(): ApprovalEmailStoredConfig {
     const db = loadDatabase();
-    return sanitizeApprovalEmailConfig(db.approvalEmailConfig);
+    return resolveDefaultApprovalEmailConfig(db.approvalEmailConfig);
   },
 
   getApprovalEmailPublicConfig(): ApprovalEmailPublicConfig {
@@ -1225,7 +1226,7 @@ export const usersStore = {
     patch: Partial<ApprovalEmailStoredConfig> & { clearSecret?: boolean }
   ): ApprovalEmailPublicConfig {
     const db = loadDatabase();
-    const prev = sanitizeApprovalEmailConfig(db.approvalEmailConfig);
+    const prev = resolveDefaultApprovalEmailConfig(db.approvalEmailConfig);
     const nextSecret = patch.clearSecret
       ? ''
       : typeof patch.secretToken === 'string' && patch.secretToken.trim()

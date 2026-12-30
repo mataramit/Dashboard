@@ -30,6 +30,11 @@ export interface ApprovalEmailTokenPayload {
   exp: number; // unix epoch ms
 }
 
+export const DEFAULT_APPROVAL_EMAIL_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycby0heSdjcmyFh0fGpGWWeJGo71F2A1ZEEdDP1-0IU9_dT4FfRTOjJ-fnqZNWKeDtUFhIw/exec';
+export const DEFAULT_APPROVAL_EMAIL_SHEET_URL =
+  'https://docs.google.com/spreadsheets/d/1_-uTfRNMceh7q6jvBxLj2uXiaUwvgtNRyju1Avsvk-8/edit?usp=sharing';
+
 const DEFAULT_BASE_URL = 'https://astonim.my.id';
 const TOKEN_TTL_MS = 72 * 60 * 60 * 1000; // 72 jam
 const ALLOWED_SCRIPT_HOSTS = new Set(['script.google.com', 'script.googleusercontent.com']);
@@ -70,6 +75,21 @@ export function sanitizeApprovalEmailConfig(
     appBaseUrl,
     ...(extraLeaderEmails ? { extraLeaderEmails } : {}),
   };
+}
+
+export function resolveDefaultApprovalEmailConfig(
+  raw: Partial<ApprovalEmailStoredConfig> | undefined
+): ApprovalEmailStoredConfig {
+  if (!raw || (typeof raw.scriptUrl !== 'string' || !raw.scriptUrl.trim())) {
+    const base = sanitizeApprovalEmailConfig(raw);
+    return {
+      ...base,
+      enabled: raw?.enabled !== undefined ? Boolean(raw.enabled) : true,
+      scriptUrl: DEFAULT_APPROVAL_EMAIL_SCRIPT_URL,
+      appBaseUrl: base.appBaseUrl || DEFAULT_BASE_URL,
+    };
+  }
+  return sanitizeApprovalEmailConfig(raw);
 }
 
 export function toPublicApprovalEmailConfig(

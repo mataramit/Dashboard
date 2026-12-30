@@ -13,6 +13,11 @@
  * 5. Klik Deploy → izinkan akses Gmail/MailApp → salin URL "/exec"
  * 6. Tempel URL "/exec" tersebut di menu IT → Database → Email Approval,
  *    aktifkan toggle, simpan, lalu klik "Kirim Email Tes".
+ *
+ * Deployed Web App:
+ * https://script.google.com/macros/s/AKfycby0heSdjcmyFh0fGpGWWeJGo71F2A1ZEEdDP1-0IU9_dT4FfRTOjJ-fnqZNWKeDtUFhIw/exec
+ * Spreadsheet:
+ * https://docs.google.com/spreadsheets/d/1_-uTfRNMceh7q6jvBxLj2uXiaUwvgtNRyju1Avsvk-8/edit?usp=sharing
  */
 
 var APPROVAL_SECRET = '';

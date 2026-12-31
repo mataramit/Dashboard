@@ -34,12 +34,13 @@ import type { SupportedLocale } from '../../types/fleet';
 import { FeatureManualButton } from '../FeatureManualButton';
 import { OperationalReportPrintView } from '../reports/OperationalReportPrintView';
 
+export type WorkOrderSubTab = 'orders' | 'reports';
+
 interface WorkOrderWorkspaceProps {
   user: AuthUserSession | null;
   locale?: SupportedLocale;
+  requestedSubTab?: { tab: WorkOrderSubTab; nonce: number } | null;
 }
-
-type WorkOrderSubTab = 'orders' | 'reports';
 
 function formatDateTime(iso: string): string {
   try {
@@ -85,8 +86,14 @@ function pickAudioMimeType(): string {
 export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
   user,
   locale = 'id',
+  requestedSubTab = null,
 }) => {
   const [subTab, setSubTab] = useState<WorkOrderSubTab>('orders');
+  useEffect(() => {
+    if (requestedSubTab?.tab) {
+      setSubTab(requestedSubTab.tab);
+    }
+  }, [requestedSubTab]);
   const [workOrders, setWorkOrders] = useState<FoWorkOrder[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
   const [categories, setCategories] = useState<string[]>([]);

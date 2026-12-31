@@ -693,6 +693,80 @@ export class FoStore {
     return sanitizeStoredGateway(this.state.settings.whatsappGateway);
   }
 
+  public getPublicWaGatewayConfig(): FoWaGatewayPublicConfig {
+    return toPublicGatewayConfig(this.state.settings.whatsappGateway);
+  }
+
+  public updateWaGatewayConfig(
+    input: {
+      enabled?: boolean;
+      provider?: WaGatewayProvider;
+      apiUrl?: string;
+      apiToken?: string;
+      phoneNumberId?: string;
+      clearToken?: boolean;
+    },
+    actor?: FoActorInfo
+  ): FoWaGatewayPublicConfig {
+    const prev = sanitizeStoredGateway(this.state.settings.whatsappGateway);
+    const provider =
+      input.provider !== undefined
+        ? sanitizeGatewayProvider(input.provider)
+        : prev.provider;
+    const nextToken = input.clearToken
+      ? ''
+      : typeof input.apiToken === 'string' && input.apiToken.trim()
+        ? input.apiToken.trim().slice(0, 500)
+        : prev.apiToken || '';
+    const nextApiUrl =
+      typeof input.apiUrl === 'string'
+        ? input.apiUrl.trim().slice(0, 300)
+        : prev.apiUrl || '';
+    if (nextApiUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(nextApiUrl);
+      } catch {
+        throw new Error('Endpoint URL Gateway WhatsApp tidak valid.');
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Endpoint URL Gateway harus diawali http:// atau https://.');
+      }
+    }
+    const nextGateway: FoWaGatewayStoredConfig = {
+      enabled:
+        input.enabled !== undefined
+          ? Boolean(input.enabled) && provider !== 'none'
+          : prev.enabled && provider !== 'none',
+      provider,
+      apiUrl: nextApiUrl,
+      phoneNumberId:
+        typeof input.phoneNumberId === 'string'
+          ? input.phoneNumberId.trim().slice(0, 100)
+          : prev.phoneNumberId || '',
+      apiToken: nextToken,
+    };
+    const now = new Date().toISOString();
+    this.state.settings = {
+      ...this.state.settings,
+      whatsappGateway: nextGateway,
+      updatedAt: now,
+    };
+    if (actor) {
+      this.appendHistory({
+        category: 'settings',
+        action: 'UPDATE_WA_GATEWAY',
+        summary: `Gateway WhatsApp diperbarui (provider: ${nextGateway.provider}, aktif: ${nextGateway.enabled ? 'Ya' : 'Tidak'}).`,
+        actorKey: actor.key,
+        actorName: actor.name,
+        actorDepartment: actor.department,
+        timestamp: now,
+      });
+    }
+    this.persist();
+    return toPublicGatewayConfig(nextGateway);
+  }
+
   public getSheetsSyncConfig(): SheetsSyncStoredConfig {
     return sanitizeStoredSheetsSync(this.state.settings.sheetsSync);
   }

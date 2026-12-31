@@ -3,22 +3,36 @@ import {
   BookOpen,
   Briefcase,
   Camera,
+  Car,
   Check,
   ChevronDown,
   ClipboardCheck,
   ClipboardList,
+  Database,
   Download,
+  Edit3,
+  FileSpreadsheet,
+  Fuel,
   Globe,
+  History,
+  KeyRound,
   LayoutDashboard,
   LogIn,
   MessageSquare,
+  MessageSquarePlus,
+  Monitor,
   Package,
+  QrCode,
+  Settings,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Tv,
   UserCheck,
   UserPlus,
+  Users,
   Utensils,
+  Wifi,
   Wrench,
 } from 'lucide-react';
 import { AstonAssistantWidget } from './components/aston/AstonAssistantWidget';
@@ -32,7 +46,7 @@ import { FoWorkspace, type FoSubTab } from './components/fo/FoWorkspace';
 import { HkWorkspace, type HkSubTab } from './components/hk/HkWorkspace';
 import { ItWorkspace, type ItSubTab } from './components/it/ItWorkspace';
 import { LoginModal } from './components/LoginModal';
-import { MealWorkspace } from './components/meal/MealWorkspace';
+import { MealWorkspace, type MealSubTab } from './components/meal/MealWorkspace';
 import { ModWorkspace, type ModTabKey } from './components/mod/ModWorkspace';
 import { NotificationBell } from './components/NotificationBell';
 import { AppUpdatesModal } from './components/AppUpdatesModal';
@@ -42,9 +56,12 @@ import {
   PWAInstallButton,
 } from './components/PWAInstallButton';
 import { RequestAccessPanel } from './components/RequestAccessPanel';
-import { SalesWorkspace } from './components/sales/SalesWorkspace';
+import { SalesWorkspace, type SalesSubTab } from './components/sales/SalesWorkspace';
 import { TvSignagePlayer } from './components/TvSignagePlayer';
-import { WorkOrderWorkspace } from './components/workorder/WorkOrderWorkspace';
+import {
+  WorkOrderWorkspace,
+  type WorkOrderSubTab,
+} from './components/workorder/WorkOrderWorkspace';
 import { usePmsMonitor } from './hooks/usePmsMonitor';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { useSignageAdmin } from './hooks/useSignageAdmin';
@@ -187,7 +204,7 @@ function AdminApp() {
   );
   const [authInitialized, setAuthInitialized] = useState(false);
   const [fbSubMenu, setFbSubMenu] = useState<FbSubMenuKey>(() => loadSavedFbSubMenu());
-  const [fbMenuOpen, setFbMenuOpen] = useState(false);
+  const [expandedMenus, setExpandedMenus] = useState<Partial<Record<TabKey, boolean>>>({});
   const [itRequestedSubTab, setItRequestedSubTab] = useState<{
     tab: ItSubTab;
     nonce: number;
@@ -203,6 +220,18 @@ function AdminApp() {
   const [modRequestedReport, setModRequestedReport] = useState<{
     tab: ModTabKey;
     date?: string;
+    nonce: number;
+  } | null>(null);
+  const [mealRequestedSubTab, setMealRequestedSubTab] = useState<{
+    tab: MealSubTab;
+    nonce: number;
+  } | null>(null);
+  const [woRequestedSubTab, setWoRequestedSubTab] = useState<{
+    tab: WorkOrderSubTab;
+    nonce: number;
+  } | null>(null);
+  const [salesRequestedSubTab, setSalesRequestedSubTab] = useState<{
+    tab: SalesSubTab;
     nonce: number;
   } | null>(null);
   const [unreadByTab, setUnreadByTab] = useState<
@@ -285,27 +314,34 @@ function AdminApp() {
 
   const canSignage = hasMenuAccess('signage');
   const canDashboardTv = hasMenuAccess('dashboard-tv');
+  const canFoLegacy = hasMenuAccess('fo');
+  const canFoFuel = canFoLegacy || hasMenuAccess('fo-fuel');
+  const canFoCarLog = canFoLegacy || hasMenuAccess('fo-car-log');
+  const canFoCarChecklist = canFoLegacy || hasMenuAccess('fo-car-checklist');
+  const canFoOfferHandle = canFoLegacy || hasMenuAccess('fo-offer-handle');
+  const canFoCard = canFoLegacy || hasMenuAccess('fo-card');
+  const canFoSettings = hasMenuAccess('fo-settings');
   const canFo =
-    hasMenuAccess('fo') ||
-    hasMenuAccess('fo-fuel') ||
-    hasMenuAccess('fo-car-log') ||
-    hasMenuAccess('fo-car-checklist') ||
-    hasMenuAccess('fo-offer-handle') ||
-    hasMenuAccess('fo-card') ||
-    hasMenuAccess('fo-settings');
+    canFoFuel ||
+    canFoCarLog ||
+    canFoCarChecklist ||
+    canFoOfferHandle ||
+    canFoCard ||
+    canFoSettings;
   const canWorkOrder = hasMenuAccess('workorder');
-  const canMeal =
-    hasMenuAccess('meal') ||
-    hasMenuAccess('meal-canteen') ||
-    hasMenuAccess('meal-hr');
-  const canMod =
-    hasMenuAccess('mod') || hasMenuAccess('mod-settings');
-  const canHk =
-    hasMenuAccess('hk-pa') ||
-    hasMenuAccess('hk-leader') ||
-    hasMenuAccess('hk-room') ||
-    hasMenuAccess('hk-room-leader') ||
-    hasMenuAccess('hk-settings');
+  const canMealStaff = hasMenuAccess('meal');
+  const canMealCanteen = hasMenuAccess('meal-canteen');
+  const canMealHr = hasMenuAccess('meal-hr');
+  const canMeal = canMealStaff || canMealCanteen || canMealHr;
+  const canModSettings = hasMenuAccess('mod-settings');
+  const canMod = hasMenuAccess('mod') || canModSettings;
+  const canHkLeader = hasMenuAccess('hk-leader');
+  const canHkSettings = hasMenuAccess('hk-settings');
+  const canHkPa = hasMenuAccess('hk-pa') || canHkLeader || canHkSettings;
+  const canHkRoomLeader = hasMenuAccess('hk-room-leader');
+  const canHkRoom = hasMenuAccess('hk-room') || canHkRoomLeader || canHkSettings;
+  const canHkApproval = canHkLeader || canHkRoomLeader;
+  const canHk = canHkPa || canHkRoom || canHkApproval || canHkSettings;
   const canSales =
     hasMenuAccess('sales-call') || hasMenuAccess('sales-admin');
   const canFinance =
@@ -482,6 +518,437 @@ function AdminApp() {
 
   const visibleNavTabsRef = useRef(visibleNavTabs);
   visibleNavTabsRef.current = visibleNavTabs;
+
+  const subMenusByTab = useMemo(() => {
+    type NavSubItem = {
+      id: string;
+      label: string;
+      icon: typeof LayoutDashboard;
+      badge?: number;
+      active?: boolean;
+      accentClass?: string;
+      onSelect: () => void;
+    };
+    const nonce = () => Date.now();
+    const map: Partial<Record<TabKey, NavSubItem[]>> = {};
+
+    // FO sub-menus
+    if (canFo) {
+      const foItems: NavSubItem[] = [];
+      if (canFoFuel) {
+        foItems.push({
+          id: 'fuel',
+          label: 'BBM / Petrol',
+          icon: Fuel,
+          active: activeTab === 'fo' && foRequestedSubTab?.tab === 'fuel',
+          onSelect: () => setFoRequestedSubTab({ tab: 'fuel', nonce: nonce() }),
+        });
+      }
+      if (canFoCarLog) {
+        foItems.push({
+          id: 'car-log',
+          label: 'Car Log',
+          icon: Car,
+          active: activeTab === 'fo' && foRequestedSubTab?.tab === 'car-log',
+          onSelect: () => setFoRequestedSubTab({ tab: 'car-log', nonce: nonce() }),
+        });
+      }
+      if (canFoCarChecklist) {
+        foItems.push({
+          id: 'car-checklist',
+          label: 'Car Checklist',
+          icon: ClipboardCheck,
+          active: activeTab === 'fo' && foRequestedSubTab?.tab === 'car-checklist',
+          onSelect: () => setFoRequestedSubTab({ tab: 'car-checklist', nonce: nonce() }),
+        });
+      }
+      if (canFoCard) {
+        foItems.push({
+          id: 'card',
+          label: 'Card',
+          icon: KeyRound,
+          active: activeTab === 'fo' && foRequestedSubTab?.tab === 'card',
+          onSelect: () => setFoRequestedSubTab({ tab: 'card', nonce: nonce() }),
+        });
+      }
+      if (canFoOfferHandle) {
+        foItems.push({
+          id: 'offer-handle',
+          label: 'Offer Handle',
+          icon: ClipboardList,
+          active: activeTab === 'fo' && foRequestedSubTab?.tab === 'offer-handle',
+          onSelect: () => setFoRequestedSubTab({ tab: 'offer-handle', nonce: nonce() }),
+        });
+      }
+      if (
+        canFoFuel ||
+        canFoCarLog ||
+        canFoCarChecklist ||
+        canFoCard ||
+        canFoOfferHandle ||
+        canFoSettings
+      ) {
+        foItems.push({
+          id: 'reports',
+          label: 'Cetak Laporan',
+          icon: FileSpreadsheet,
+          active: activeTab === 'fo' && foRequestedSubTab?.tab === 'reports',
+          onSelect: () => setFoRequestedSubTab({ tab: 'reports', nonce: nonce() }),
+        });
+        foItems.push({
+          id: 'history',
+          label: 'History',
+          icon: History,
+          active: activeTab === 'fo' && foRequestedSubTab?.tab === 'history',
+          onSelect: () => setFoRequestedSubTab({ tab: 'history', nonce: nonce() }),
+        });
+      }
+      if (canFoSettings) {
+        foItems.push({
+          id: 'settings',
+          label: 'Pengaturan',
+          icon: Settings,
+          active: activeTab === 'fo' && foRequestedSubTab?.tab === 'settings',
+          onSelect: () => setFoRequestedSubTab({ tab: 'settings', nonce: nonce() }),
+        });
+      }
+      foItems.push({
+        id: 'manual',
+        label: 'Manual',
+        icon: BookOpen,
+        active: activeTab === 'fo' && foRequestedSubTab?.tab === 'manual',
+        onSelect: () => setFoRequestedSubTab({ tab: 'manual', nonce: nonce() }),
+      });
+      if (foItems.length > 0) map.fo = foItems;
+    }
+
+    // Work Order sub-menus
+    if (canWorkOrder) {
+      map.workorder = [
+        {
+          id: 'orders',
+          label: 'Daftar WO',
+          icon: Wrench,
+          active: activeTab === 'workorder' && (woRequestedSubTab?.tab ?? 'orders') === 'orders',
+          onSelect: () => setWoRequestedSubTab({ tab: 'orders', nonce: nonce() }),
+        },
+        {
+          id: 'reports',
+          label: 'Report',
+          icon: FileSpreadsheet,
+          active: activeTab === 'workorder' && woRequestedSubTab?.tab === 'reports',
+          onSelect: () => setWoRequestedSubTab({ tab: 'reports', nonce: nonce() }),
+        },
+      ];
+    }
+
+    // Meal sub-menus
+    if (canMeal) {
+      const mealItems: NavSubItem[] = [];
+      const isCanteenOnly = canMealCanteen && !canMealStaff && !canMealHr;
+      if (isCanteenOnly) {
+        mealItems.push({
+          id: 'canteen',
+          label: 'Absen Hari Ini',
+          icon: Utensils,
+          active: activeTab === 'meal',
+          onSelect: () => setMealRequestedSubTab({ tab: 'canteen', nonce: nonce() }),
+        });
+      } else {
+        if (canMealStaff || canMealHr) {
+          mealItems.push({
+            id: 'scan',
+            label: 'Scan QR Makan',
+            icon: QrCode,
+            active: activeTab === 'meal' && mealRequestedSubTab?.tab === 'scan',
+            onSelect: () => setMealRequestedSubTab({ tab: 'scan', nonce: nonce() }),
+          });
+          mealItems.push({
+            id: 'feedback',
+            label: 'Feedback Kantin',
+            icon: MessageSquarePlus,
+            active: activeTab === 'meal' && mealRequestedSubTab?.tab === 'feedback',
+            onSelect: () => setMealRequestedSubTab({ tab: 'feedback', nonce: nonce() }),
+          });
+        }
+        if (canMealCanteen || canMealHr) {
+          mealItems.push({
+            id: 'canteen',
+            label: 'Monitor Kantin',
+            icon: Utensils,
+            active: activeTab === 'meal' && mealRequestedSubTab?.tab === 'canteen',
+            onSelect: () => setMealRequestedSubTab({ tab: 'canteen', nonce: nonce() }),
+          });
+        }
+        if (canMealHr) {
+          mealItems.push({
+            id: 'manage',
+            label: 'Edit / Hapus Data',
+            icon: Edit3,
+            active: activeTab === 'meal' && mealRequestedSubTab?.tab === 'manage',
+            onSelect: () => setMealRequestedSubTab({ tab: 'manage', nonce: nonce() }),
+          });
+          mealItems.push({
+            id: 'reports',
+            label: 'Laporan & Grafik',
+            icon: FileSpreadsheet,
+            active: activeTab === 'meal' && mealRequestedSubTab?.tab === 'reports',
+            onSelect: () => setMealRequestedSubTab({ tab: 'reports', nonce: nonce() }),
+          });
+          mealItems.push({
+            id: 'settings',
+            label: 'Pengaturan HR',
+            icon: Settings,
+            active: activeTab === 'meal' && mealRequestedSubTab?.tab === 'settings',
+            onSelect: () => setMealRequestedSubTab({ tab: 'settings', nonce: nonce() }),
+          });
+          mealItems.push({
+            id: 'history',
+            label: 'History',
+            icon: History,
+            active: activeTab === 'meal' && mealRequestedSubTab?.tab === 'history',
+            onSelect: () => setMealRequestedSubTab({ tab: 'history', nonce: nonce() }),
+          });
+        }
+      }
+      if (mealItems.length > 0) map.meal = mealItems;
+    }
+
+    // MOD sub-menus
+    if (canMod) {
+      const modItems: NavSubItem[] = [
+        {
+          id: 'checklist',
+          label: 'Checklist',
+          icon: ClipboardCheck,
+          active: activeTab === 'mod' && (modRequestedReport?.tab ?? 'checklist') === 'checklist',
+          onSelect: () => setModRequestedReport({ tab: 'checklist', nonce: nonce() }),
+        },
+        {
+          id: 'report',
+          label: 'Report',
+          icon: FileSpreadsheet,
+          active: activeTab === 'mod' && modRequestedReport?.tab === 'report',
+          onSelect: () => setModRequestedReport({ tab: 'report', nonce: nonce() }),
+        },
+        {
+          id: 'history',
+          label: 'History',
+          icon: History,
+          active: activeTab === 'mod' && modRequestedReport?.tab === 'history',
+          onSelect: () => setModRequestedReport({ tab: 'history', nonce: nonce() }),
+        },
+      ];
+      if (canModSettings) {
+        modItems.push({
+          id: 'settings',
+          label: 'Pengaturan',
+          icon: Settings,
+          active: activeTab === 'mod' && modRequestedReport?.tab === 'settings',
+          onSelect: () => setModRequestedReport({ tab: 'settings', nonce: nonce() }),
+        });
+      }
+      map.mod = modItems;
+    }
+
+    // HK sub-menus
+    if (canHk) {
+      const hkItems: NavSubItem[] = [];
+      if (canHkPa) {
+        hkItems.push({
+          id: 'pa',
+          label: 'PA · Public Area',
+          icon: Sparkles,
+          active: activeTab === 'hk' && hkRequestedSubTab?.tab === 'pa',
+          onSelect: () => setHkRequestedSubTab({ tab: 'pa', nonce: nonce() }),
+        });
+      }
+      if (canHkRoom) {
+        hkItems.push({
+          id: 'room',
+          label: 'Room Inspection',
+          icon: ClipboardCheck,
+          active: activeTab === 'hk' && hkRequestedSubTab?.tab === 'room',
+          onSelect: () => setHkRequestedSubTab({ tab: 'room', nonce: nonce() }),
+        });
+      }
+      if (canHkPa || canHkRoom) {
+        hkItems.push({
+          id: 'report',
+          label: 'Report',
+          icon: FileSpreadsheet,
+          active: activeTab === 'hk' && hkRequestedSubTab?.tab === 'report',
+          onSelect: () => setHkRequestedSubTab({ tab: 'report', nonce: nonce() }),
+        });
+      }
+      if (canHkApproval) {
+        hkItems.push({
+          id: 'leader',
+          label: 'Approval',
+          icon: UserCheck,
+          active: activeTab === 'hk' && hkRequestedSubTab?.tab === 'leader',
+          onSelect: () => setHkRequestedSubTab({ tab: 'leader', nonce: nonce() }),
+        });
+      }
+      if (canHkSettings) {
+        hkItems.push({
+          id: 'settings',
+          label: 'Pengaturan',
+          icon: Settings,
+          active: activeTab === 'hk' && hkRequestedSubTab?.tab === 'settings',
+          onSelect: () => setHkRequestedSubTab({ tab: 'settings', nonce: nonce() }),
+        });
+      }
+      if (hkItems.length > 0) map.hk = hkItems;
+    }
+
+    // Sales sub-menus
+    if (canSales) {
+      map.sales = [
+        {
+          id: 'capture',
+          label: 'Capture Kunjungan',
+          icon: Camera,
+          active: activeTab === 'sales' && (salesRequestedSubTab?.tab ?? 'capture') === 'capture',
+          onSelect: () => setSalesRequestedSubTab({ tab: 'capture', nonce: nonce() }),
+        },
+        {
+          id: 'history',
+          label: 'Riwayat & Laporan',
+          icon: FileSpreadsheet,
+          active: activeTab === 'sales' && salesRequestedSubTab?.tab === 'history',
+          onSelect: () => setSalesRequestedSubTab({ tab: 'history', nonce: nonce() }),
+        },
+      ];
+    }
+
+    // F&B sub-menus
+    if (canFinance) {
+      map.finance = [
+        {
+          id: 'fb-store',
+          label: 'FB Store',
+          icon: Package,
+          active: activeTab === 'finance' && fbSubMenu === 'fb-store',
+          onSelect: () => {
+            setFbSubMenu('fb-store');
+            saveFbSubMenu('fb-store');
+          },
+        },
+        {
+          id: 'kitchen-store',
+          label: 'Kitchen Store',
+          icon: Camera,
+          active: activeTab === 'finance' && fbSubMenu === 'kitchen-store',
+          accentClass: 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40',
+          onSelect: () => {
+            setFbSubMenu('kitchen-store');
+            saveFbSubMenu('kitchen-store');
+          },
+        },
+      ];
+    }
+
+    // IT sub-menus
+    if (canIt) {
+      const itItems: NavSubItem[] = [];
+      if (canSignage) {
+        itItems.push({
+          id: 'signage',
+          label: appT.nav.signage,
+          icon: Tv,
+          active: activeTab === 'it' && itRequestedSubTab?.tab === 'signage',
+          onSelect: () => setItRequestedSubTab({ tab: 'signage', nonce: nonce() }),
+        });
+      }
+      if (canDashboardTv) {
+        itItems.push({
+          id: 'dashboard-tv',
+          label: appT.nav.dashboardTv,
+          icon: Monitor,
+          active: activeTab === 'it' && itRequestedSubTab?.tab === 'dashboard-tv',
+          onSelect: () => setItRequestedSubTab({ tab: 'dashboard-tv', nonce: nonce() }),
+        });
+      }
+      if (canItWifi || canItSpeedtest) {
+        itItems.push({
+          id: 'it-wifi',
+          label: 'Wifi',
+          icon: Wifi,
+          active: activeTab === 'it' && itRequestedSubTab?.tab === 'it-wifi',
+          onSelect: () => setItRequestedSubTab({ tab: 'it-wifi', nonce: nonce() }),
+        });
+      }
+      if (canUsers) {
+        itItems.push({
+          id: 'whatsapp',
+          label: 'WhatsApp',
+          icon: MessageSquare,
+          active: activeTab === 'it' && itRequestedSubTab?.tab === 'whatsapp',
+          onSelect: () => setItRequestedSubTab({ tab: 'whatsapp', nonce: nonce() }),
+        });
+        itItems.push({
+          id: 'users',
+          label: appT.nav.users,
+          icon: Users,
+          badge: pendingAccessCount > 0 ? pendingAccessCount : undefined,
+          active: activeTab === 'it' && itRequestedSubTab?.tab === 'users',
+          onSelect: () => setItRequestedSubTab({ tab: 'users', nonce: nonce() }),
+        });
+        itItems.push({
+          id: 'database',
+          label: 'Database',
+          icon: Database,
+          active: activeTab === 'it' && itRequestedSubTab?.tab === 'database',
+          onSelect: () => setItRequestedSubTab({ tab: 'database', nonce: nonce() }),
+        });
+      }
+      if (itItems.length > 0) map.it = itItems;
+    }
+
+    return map;
+  }, [
+    activeTab,
+    appT.nav.dashboardTv,
+    appT.nav.signage,
+    appT.nav.users,
+    canDashboardTv,
+    canFinance,
+    canFo,
+    canFoCarChecklist,
+    canFoCarLog,
+    canFoCard,
+    canFoFuel,
+    canFoOfferHandle,
+    canFoSettings,
+    canHk,
+    canHkApproval,
+    canHkPa,
+    canHkRoom,
+    canHkSettings,
+    canIt,
+    canItSpeedtest,
+    canItWifi,
+    canMeal,
+    canMealCanteen,
+    canMealHr,
+    canMealStaff,
+    canMod,
+    canModSettings,
+    canSales,
+    canSignage,
+    canUsers,
+    canWorkOrder,
+    fbSubMenu,
+    foRequestedSubTab?.tab,
+    hkRequestedSubTab?.tab,
+    itRequestedSubTab?.tab,
+    mealRequestedSubTab?.tab,
+    modRequestedReport?.tab,
+    pendingAccessCount,
+    salesRequestedSubTab?.tab,
+    woRequestedSubTab?.tab,
+  ]);
 
   const navigateToTab = useCallback(
     (nextTab: TabKey, options?: { resetHistory?: boolean }) => {
@@ -743,7 +1210,9 @@ function AdminApp() {
           'dashboard-tv',
           'it-speedtest',
           'it-wifi',
+          'whatsapp',
           'users',
+          'database',
         ];
         if (allowedIt.includes(target.subTab as ItSubTab)) {
           setItRequestedSubTab({ tab: target.subTab as ItSubTab, nonce });
@@ -990,14 +1459,20 @@ function AdminApp() {
                     {visibleNavTabs.map((item) => {
                       const Icon = item.icon;
                       const isActive = activeTab === item.id;
-                      if (item.id === 'finance') {
-                        const expanded = fbMenuOpen || isActive;
+                      const subItems = subMenusByTab[item.id];
+                      if (subItems && subItems.length > 0) {
+                        const expanded = expandedMenus[item.id] ?? isActive;
                         return (
                           <div key={item.id}>
                             <button
                               type="button"
                               aria-expanded={expanded}
-                              onClick={() => setFbMenuOpen((v) => !v)}
+                              onClick={() =>
+                                setExpandedMenus((prev) => ({
+                                  ...prev,
+                                  [item.id]: !(prev[item.id] ?? isActive),
+                                }))
+                              }
                               className={`w-full min-h-[42px] px-3 py-2 rounded-xl flex items-center justify-between gap-2.5 text-left text-xs font-semibold transition-colors cursor-pointer ${
                                 isActive
                                   ? 'bg-[#132B52] border border-[#D4A853]/60 text-white'
@@ -1029,42 +1504,39 @@ function AdminApp() {
                             </button>
                             {expanded && (
                               <div className="mt-1 ml-3 pl-2.5 border-l border-[#254578] space-y-0.5">
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setFbSubMenu('fb-store');
-                                    saveFbSubMenu('fb-store');
-                                    navigateToTab('finance');
-                                    closeAllMenus();
-                                  }}
-                                  className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
-                                    isActive && fbSubMenu === 'fb-store'
-                                      ? 'bg-[#D4A853]/20 text-[#E7C675] border border-[#D4A853]/40'
-                                      : 'border border-transparent text-slate-300 hover:bg-[#132B52]/70 hover:text-white'
-                                  }`}
-                                >
-                                  <Package className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                  <span className="truncate">FB Store</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setFbSubMenu('kitchen-store');
-                                    saveFbSubMenu('kitchen-store');
-                                    navigateToTab('finance');
-                                    closeAllMenus();
-                                  }}
-                                  className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
-                                    isActive && fbSubMenu === 'kitchen-store'
-                                      ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
-                                      : 'border border-transparent text-slate-300 hover:bg-[#132B52]/70 hover:text-white'
-                                  }`}
-                                >
-                                  <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                  <span className="truncate">Kitchen Store</span>
-                                </button>
+                                {subItems.map((sub) => {
+                                  const SubIcon = sub.icon;
+                                  const activeClass =
+                                    sub.accentClass ||
+                                    'bg-[#D4A853]/20 text-[#E7C675] border border-[#D4A853]/40';
+                                  return (
+                                    <button
+                                      key={sub.id}
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        sub.onSelect();
+                                        navigateToTab(item.id);
+                                        closeAllMenus();
+                                      }}
+                                      className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                                        sub.active
+                                          ? activeClass
+                                          : 'border border-transparent text-slate-300 hover:bg-[#132B52]/70 hover:text-white'
+                                      }`}
+                                    >
+                                      <span className="flex items-center gap-2 min-w-0">
+                                        <SubIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                        <span className="truncate">{sub.label}</span>
+                                      </span>
+                                      {typeof sub.badge === 'number' && sub.badge > 0 && (
+                                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none shrink-0">
+                                          {sub.badge > 99 ? '99+' : sub.badge}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
@@ -1415,6 +1887,7 @@ function AdminApp() {
           <WorkOrderWorkspace
             user={signedInUser}
             locale={locale}
+            requestedSubTab={woRequestedSubTab}
           />
         )}
 
@@ -1422,6 +1895,7 @@ function AdminApp() {
           <MealWorkspace
             user={signedInUser}
             locale={locale}
+            requestedSubTab={mealRequestedSubTab}
           />
         )}
 
@@ -1445,6 +1919,7 @@ function AdminApp() {
           <SalesWorkspace
             user={signedInUser}
             locale={locale}
+            requestedSubTab={salesRequestedSubTab}
           />
         )}
 

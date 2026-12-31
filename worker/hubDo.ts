@@ -5514,6 +5514,152 @@ export class AstonHubDO implements DurableObject {
       });
     }
 
+    if (pathname === '/api/it/wa-gateway/config' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(request, 'users');
+      if (errorResponse) return errorResponse;
+      return jsonResponse({
+        ok: true,
+        config: this.foStore.getPublicWaGatewayConfig(),
+      });
+    }
+
+    if (pathname === '/api/it/wa-gateway/config' && method === 'POST') {
+      const { user, errorResponse } = await this.requireMenuPermission(
+        request,
+        'users'
+      );
+      if (errorResponse) return errorResponse;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const saved = this.foStore.updateWaGatewayConfig(
+          {
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+            provider:
+              body.provider === 'none' ||
+              body.provider === 'fonnte' ||
+              body.provider === 'webhook' ||
+              body.provider === 'meta_cloud'
+                ? body.provider
+                : undefined,
+            apiUrl: typeof body.apiUrl === 'string' ? body.apiUrl : undefined,
+            apiToken:
+              typeof body.apiToken === 'string' ? body.apiToken : undefined,
+            phoneNumberId:
+              typeof body.phoneNumberId === 'string'
+                ? body.phoneNumberId
+                : undefined,
+            clearToken: Boolean(body.clearToken),
+          },
+          user ? this.toFoActor(user) : undefined
+        );
+        return jsonResponse({ ok: true, config: saved });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan konfigurasi Gateway WhatsApp.',
+          },
+          400
+        );
+      }
+    }
+
+    if (pathname === '/api/it/wa-gateway/health' && method === 'GET') {
+      const { errorResponse } = await this.requireMenuPermission(request, 'users');
+      if (errorResponse) return errorResponse;
+      const stored = this.foStore.getWaGatewayConfig();
+      return jsonResponse({
+        ok: true,
+        reachable: false,
+        localBot: stored.provider === 'webhook',
+        localOnly: true,
+        message:
+          stored.provider === 'webhook'
+            ? 'Status live Bot WA lokal hanya dapat dicek langsung dari server lokal (127.0.0.1:3010/health).'
+            : 'Provider saat ini bukan Bot WA Lokal (wa-bot).',
+      });
+    }
+
+    if (pathname === '/api/it/wa-gateway/reset-auth' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(request, 'users');
+      if (errorResponse) return errorResponse;
+      return jsonResponse(
+        {
+          error:
+            'Reset sesi Bot WA lokal hanya dapat dijalankan dari server lokal (astonim-wa-bot).',
+        },
+        400
+      );
+    }
+
+    if (pathname === '/api/it/wa-gateway/test' && method === 'POST') {
+      const { errorResponse } = await this.requireMenuPermission(request, 'users');
+      if (errorResponse) return errorResponse;
+      const body = (await request.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const toPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+      const stored = this.foStore.getWaGatewayConfig();
+      const overrideProvider =
+        typeof body.provider === 'string' ? body.provider : undefined;
+      const overrideUrl =
+        typeof body.apiUrl === 'string' ? body.apiUrl.trim() : undefined;
+      const overrideToken =
+        typeof body.apiToken === 'string' ? body.apiToken.trim() : undefined;
+      const overridePhoneId =
+        typeof body.phoneNumberId === 'string'
+          ? body.phoneNumberId.trim()
+          : undefined;
+      const effectiveGateway = {
+        enabled: true,
+        provider:
+          overrideProvider === 'fonnte' ||
+          overrideProvider === 'webhook' ||
+          overrideProvider === 'meta_cloud'
+            ? overrideProvider
+            : stored.provider,
+        apiUrl:
+          overrideUrl !== undefined && overrideUrl
+            ? overrideUrl
+            : stored.apiUrl,
+        apiToken:
+          overrideToken !== undefined && overrideToken
+            ? overrideToken
+            : stored.apiToken,
+        phoneNumberId:
+          overridePhoneId !== undefined && overridePhoneId
+            ? overridePhoneId
+            : stored.phoneNumberId,
+      };
+      const result = await testWhatsAppGateway({
+        targetPhone: toPhone,
+        gateway: effectiveGateway,
+        envFallback: {
+          fonnteToken: this.env.FONNTE_TOKEN,
+          webhookUrl: this.env.WA_GATEWAY_URL,
+          webhookToken: this.env.WA_GATEWAY_TOKEN,
+        },
+      });
+      if (!result.ok) {
+        return jsonResponse(
+          { error: result.error || 'Gagal mengirim pesan WhatsApp tes.' },
+          400
+        );
+      }
+      return jsonResponse({
+        ok: true,
+        provider: result.provider,
+        targetPhone: result.targetPhone,
+        message: `Pesan WhatsApp tes berhasil dikirim ke +${result.targetPhone} via ${result.provider}.`,
+      });
+    }
+
     if (pathname === '/api/fo/sheets/test' && method === 'POST') {
       const { errorResponse } = await this.requireAnyMenuPermission(request, [
         'fo',

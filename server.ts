@@ -2638,6 +2638,282 @@ async function startServer() {
     }
   );
 
+  function resolveLocalWaBotPort(rawApiUrl?: string): number | null {
+    const candidate = (rawApiUrl || '').trim() || 'http://127.0.0.1:3010/send';
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:') return null;
+      const host = parsed.hostname.toLowerCase();
+      if (host !== '127.0.0.1' && host !== 'localhost') return null;
+      const port = parsed.port ? Number(parsed.port) : 80;
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+      return port;
+    } catch {
+      return null;
+    }
+  }
+
+  app.get(
+    '/api/it/wa-gateway/config',
+    requireMenuPermission('users'),
+    (_req, res) => {
+      res.json({
+        ok: true,
+        config: foStore.getPublicWaGatewayConfig(),
+      });
+    }
+  );
+
+  app.post(
+    '/api/it/wa-gateway/config',
+    requireMenuPermission('users'),
+    (req, res) => {
+      try {
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        const authUser = (
+          req as express.Request & { authUser?: ResolvedSessionUser }
+        ).authUser;
+        const actor = authUser ? toFoActor(authUser) : undefined;
+        const saved = foStore.updateWaGatewayConfig(
+          {
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+            provider:
+              body.provider === 'none' ||
+              body.provider === 'fonnte' ||
+              body.provider === 'webhook' ||
+              body.provider === 'meta_cloud'
+                ? body.provider
+                : undefined,
+            apiUrl: typeof body.apiUrl === 'string' ? body.apiUrl : undefined,
+            apiToken: typeof body.apiToken === 'string' ? body.apiToken : undefined,
+            phoneNumberId:
+              typeof body.phoneNumberId === 'string'
+                ? body.phoneNumberId
+                : undefined,
+            clearToken: Boolean(body.clearToken),
+          },
+          actor
+        );
+        res.json({ ok: true, config: saved });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyimpan konfigurasi Gateway WhatsApp.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/it/wa-gateway/health',
+    requireMenuPermission('users'),
+    async (_req, res) => {
+      const stored = foStore.getWaGatewayConfig();
+      if (stored.provider !== 'webhook') {
+        res.json({
+          ok: true,
+          reachable: false,
+          localBot: false,
+          message: 'Provider saat ini bukan Bot WA Lokal (wa-bot).',
+        });
+        return;
+      }
+      const port = resolveLocalWaBotPort(stored.apiUrl);
+      if (!port) {
+        res.json({
+          ok: true,
+          reachable: false,
+          localBot: false,
+          message: 'Endpoint webhook bukan alamat lokal 127.0.0.1.',
+        });
+        return;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        // Strictly pinned to loopback 127.0.0.1 and validated port
+        const resp = await fetch(`http://127.0.0.1:${port}/health`, {
+          method: 'GET',
+          signal: controller.signal,
+        });
+        const data = (await resp.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        if (!resp.ok) {
+          res.json({
+            ok: true,
+            reachable: false,
+            localBot: true,
+            port,
+            message: `Bot WA merespons HTTP ${resp.status}.`,
+          });
+          return;
+        }
+        res.json({
+          ok: true,
+          reachable: true,
+          localBot: true,
+          port,
+          connected: Boolean(data.connected),
+          phone: typeof data.phone === 'string' ? data.phone : null,
+          qrPending: Boolean(data.qrPending),
+          message:
+            typeof data.message === 'string' ? data.message : 'Status diterima.',
+          baileysVersion:
+            typeof data.baileysVersion === 'string'
+              ? data.baileysVersion
+              : null,
+          waVersion:
+            typeof data.waVersion === 'string' ? data.waVersion : null,
+          nodeVersion:
+            typeof data.nodeVersion === 'string' ? data.nodeVersion : null,
+          lastError:
+            typeof data.lastError === 'string' ? data.lastError : null,
+        });
+      } catch {
+        res.json({
+          ok: true,
+          reachable: false,
+          localBot: true,
+          port,
+          message: `Bot WA lokal di 127.0.0.1:${port} belum berjalan atau tidak terjangkau.`,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  );
+
+  app.post(
+    '/api/it/wa-gateway/reset-auth',
+    requireMenuPermission('users'),
+    async (_req, res) => {
+      const stored = foStore.getWaGatewayConfig();
+      if (stored.provider !== 'webhook') {
+        res.status(400).json({
+          error: 'Reset sesi hanya berlaku untuk Bot WA Lokal (wa-bot).',
+        });
+        return;
+      }
+      const port = resolveLocalWaBotPort(stored.apiUrl);
+      if (!port) {
+        res.status(400).json({
+          error: 'Endpoint webhook bukan alamat lokal 127.0.0.1.',
+        });
+        return;
+      }
+      const token = (
+        stored.apiToken ||
+        process.env.WA_GATEWAY_TOKEN ||
+        process.env.WA_WEBHOOK_TOKEN ||
+        ''
+      ).trim();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const resp = await fetch(`http://127.0.0.1:${port}/reset-auth`, {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: controller.signal,
+        });
+        const data = (await resp.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        if (!resp.ok || !data.ok) {
+          res.status(400).json({
+            error:
+              typeof data.error === 'string'
+                ? data.error
+                : `Bot WA menolak reset sesi (HTTP ${resp.status}). Jalankan update-server.bat agar endpoint reset tersedia.`,
+          });
+          return;
+        }
+        res.json({
+          ok: true,
+          message:
+            typeof data.message === 'string'
+              ? data.message
+              : `Sesi WhatsApp berhasil direset. Buka http://127.0.0.1:${port}/qr untuk scan QR ulang.`,
+        });
+      } catch {
+        res.status(400).json({
+          error: `Tidak dapat menghubungi Bot WA lokal di 127.0.0.1:${port}. Pastikan astonim-wa-bot berjalan.`,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  );
+
+  app.post(
+    '/api/it/wa-gateway/test',
+    requireMenuPermission('users'),
+    async (req, res) => {
+      const toPhone =
+        typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      const stored = foStore.getWaGatewayConfig();
+      const overrideProvider =
+        typeof req.body?.provider === 'string' ? req.body.provider : undefined;
+      const overrideUrl =
+        typeof req.body?.apiUrl === 'string' ? req.body.apiUrl.trim() : undefined;
+      const overrideToken =
+        typeof req.body?.apiToken === 'string'
+          ? req.body.apiToken.trim()
+          : undefined;
+      const overridePhoneId =
+        typeof req.body?.phoneNumberId === 'string'
+          ? req.body.phoneNumberId.trim()
+          : undefined;
+
+      const effectiveGateway = {
+        enabled: true,
+        provider:
+          overrideProvider === 'fonnte' ||
+          overrideProvider === 'webhook' ||
+          overrideProvider === 'meta_cloud'
+            ? overrideProvider
+            : stored.provider,
+        apiUrl:
+          overrideUrl !== undefined && overrideUrl ? overrideUrl : stored.apiUrl,
+        apiToken:
+          overrideToken !== undefined && overrideToken
+            ? overrideToken
+            : stored.apiToken,
+        phoneNumberId:
+          overridePhoneId !== undefined && overridePhoneId
+            ? overridePhoneId
+            : stored.phoneNumberId,
+      };
+
+      const result = await testWhatsAppGateway({
+        targetPhone: toPhone,
+        gateway: effectiveGateway,
+        envFallback: {
+          fonnteToken: process.env.FONNTE_TOKEN,
+          webhookUrl: process.env.WA_GATEWAY_URL || process.env.WA_WEBHOOK_URL,
+          webhookToken:
+            process.env.WA_GATEWAY_TOKEN || process.env.WA_WEBHOOK_TOKEN,
+        },
+      });
+      if (!result.ok) {
+        res.status(400).json({
+          error: result.error || 'Gagal mengirim pesan WhatsApp tes.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        provider: result.provider,
+        targetPhone: result.targetPhone,
+        message: `Pesan WhatsApp tes berhasil dikirim ke +${result.targetPhone} via ${result.provider}.`,
+      });
+    }
+  );
+
   const handleApprovalLinkConfirm = (req: express.Request, res: express.Response) => {
     const token = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
     const cfg = usersStore.getApprovalEmailConfig();

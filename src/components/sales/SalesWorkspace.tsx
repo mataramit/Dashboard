@@ -36,12 +36,13 @@ import type { ReportExportPayload } from '../../utils/reportExporter';
 import { FeatureManualButton } from '../FeatureManualButton';
 import { ReportExportActions } from '../reports/ReportExportActions';
 
+export type SalesSubTab = 'capture' | 'history';
+
 interface SalesWorkspaceProps {
   user: AuthUserSession | null;
   locale?: SupportedLocale;
+  requestedSubTab?: { tab: SalesSubTab; nonce: number } | null;
 }
-
-type SalesSubTab = 'capture' | 'history';
 
 interface GpsSnapshot {
   latitude: number | null;
@@ -330,8 +331,14 @@ const SalesPhotoThumb: React.FC<{
 export const SalesWorkspace: React.FC<SalesWorkspaceProps> = ({
   user,
   locale = 'id',
+  requestedSubTab = null,
 }) => {
   const [subTab, setSubTab] = useState<SalesSubTab>('capture');
+  useEffect(() => {
+    if (requestedSubTab?.tab) {
+      setSubTab(requestedSubTab.tab);
+    }
+  }, [requestedSubTab]);
   const [calls, setCalls] = useState<SalesCallRecord[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
   const [salesName, setSalesName] = useState(user?.name || 'Sales');

@@ -4,8 +4,10 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -24,7 +26,34 @@ let isConnected = false;
 let connectedPhone = '';
 let latestQrDataUrl = '';
 let lastStatusMessage = 'Menyiapkan koneksi WhatsApp...';
+let activeWaVersion = '';
+let lastErrorDetail = '';
 let reconnecting = false;
+let manualClosing = false;
+let reconnectTimer = null;
+
+function getInstalledBaileysVersion() {
+  try {
+    const pkgPath = path.join(
+      __dirname,
+      'node_modules',
+      '@whiskeysockets',
+      'baileys',
+      'package.json'
+    );
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return typeof pkg.version === 'string' ? pkg.version : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+const BAILEYS_VERSION = getInstalledBaileysVersion();
+
+function isLoopbackRemote(req) {
+  const addr = String(req.socket?.remoteAddress || '').trim();
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
 
 function normalizeWaDigits(raw) {
   let digits = String(raw || '').replace(/\D/g, '').slice(0, 20);
@@ -88,6 +117,55 @@ function readJsonBody(req) {
   });
 }
 
+function clearAuthDirectory() {
+  try {
+    if (fs.existsSync(AUTH_DIR)) {
+      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+    }
+    fs.mkdirSync(AUTH_DIR, { recursive: true });
+  } catch (err) {
+    console.error('[WA-BOT] Gagal membersihkan auth_info:', err);
+    throw err;
+  }
+}
+
+async function resolveWaWebVersion() {
+  if (typeof fetchLatestWaWebVersion === 'function') {
+    try {
+      const waLatest = await fetchLatestWaWebVersion({});
+      if (Array.isArray(waLatest?.version) && waLatest.version.length === 3) {
+        return waLatest.version;
+      }
+    } catch (err) {
+      console.warn(
+        '[WA-BOT] fetchLatestWaWebVersion dilewati:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+  try {
+    const latest = await fetchLatestBaileysVersion();
+    if (Array.isArray(latest?.version) && latest.version.length === 3) {
+      return latest.version;
+    }
+  } catch (err) {
+    console.warn(
+      '[WA-BOT] fetchLatestBaileysVersion dilewati:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+  return undefined;
+}
+
+function scheduleReconnect(delayMs) {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    reconnecting = false;
+    void startWhatsAppSocket();
+  }, delayMs);
+}
+
 function renderQrPage() {
   const statusColor = isConnected ? '#34d399' : '#E7C675';
   const qrBlock = isConnected
@@ -123,6 +201,7 @@ function renderQrPage() {
     <p style="font-size:12px;color:#94a3b8;margin:0;">${escapeHtml(lastStatusMessage)}</p>
     ${qrBlock}
     <p style="font-size:11px;color:#64748b;margin-top:14px;">
+      Baileys v${escapeHtml(BAILEYS_VERSION)}${activeWaVersion ? ` · WA Web v${escapeHtml(activeWaVersion)}` : ''}<br/>
       Endpoint Webhook: <code style="color:#E7C675;">http://${escapeHtml(HOST)}:${PORT}/send</code>
     </p>
   </div>
@@ -133,27 +212,22 @@ function renderQrPage() {
 async function startWhatsAppSocket() {
   if (reconnecting) return;
   reconnecting = true;
+  manualClosing = false;
   try {
     fs.mkdirSync(AUTH_DIR, { recursive: true });
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-    let version;
-    try {
-      const latest = await fetchLatestBaileysVersion();
-      version = latest.version;
-    } catch {
-      version = undefined;
-    }
+    const version = await resolveWaWebVersion();
+    activeWaVersion = Array.isArray(version) ? version.join('.') : '';
 
     const nextSock = makeWASocket({
       ...(version ? { version } : {}),
       auth: state,
       logger: pino({ level: 'error' }),
-      printQRInTerminal: false,
-      browser: ['Aston Inn Mataram Bot', 'Chrome', '1.0.0'],
+      browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: false,
       shouldSyncHistoryMessage: () => false,
       generateHighQualityLinkPreview: false,
-      markOnlineOnConnect: true,
+      markOnlineOnConnect: false,
       getMessage: async () => undefined,
     });
 
@@ -161,11 +235,17 @@ async function startWhatsAppSocket() {
     nextSock.ev.on('creds.update', saveCreds);
 
     nextSock.ev.on('connection.update', async (update) => {
+      if (nextSock !== sock) return;
       const { connection, lastDisconnect, qr } = update;
       if (qr) {
         isConnected = false;
+        lastErrorDetail = '';
         lastStatusMessage = 'Silakan scan QR code untuk menautkan WhatsApp operasional hotel.';
-        console.log('\n[WA-BOT] Scan QR code ini (atau buka http://%s:%d/qr di browser):', HOST, PORT);
+        console.log(
+          '\n[WA-BOT] Scan QR code ini (atau buka http://%s:%d/qr di browser):',
+          HOST,
+          PORT
+        );
         qrcodeTerminal.generate(qr, { small: true });
         try {
           latestQrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 1 });
@@ -177,45 +257,94 @@ async function startWhatsAppSocket() {
       if (connection === 'open') {
         isConnected = true;
         latestQrDataUrl = '';
+        lastErrorDetail = '';
         const rawJid = nextSock.user?.id || '';
         connectedPhone = rawJid.split(':')[0].split('@')[0] || '';
         lastStatusMessage = 'Tersambung dan siap mengirim pesan WhatsApp otomatis.';
         console.log(
-          `[WA-BOT] TERHUBUNG! Nomor: ${connectedPhone ? '+' + connectedPhone : 'Aktif'} | Webhook: http://${HOST}:${PORT}/send`
+          `[WA-BOT] TERHUBUNG! Nomor: ${connectedPhone ? '+' + connectedPhone : 'Aktif'} | Baileys v${BAILEYS_VERSION} | WA Web v${activeWaVersion || 'default'} | Webhook: http://${HOST}:${PORT}/send`
         );
       }
 
       if (connection === 'close') {
         isConnected = false;
+        if (manualClosing) {
+          reconnecting = false;
+          return;
+        }
         const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const closeMsg = lastDisconnect?.error?.message || '';
+        if (closeMsg) {
+          lastErrorDetail = `Disconnect ${statusCode ?? '-'}: ${closeMsg}`;
+        }
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
         if (isLoggedOut) {
           connectedPhone = '';
           latestQrDataUrl = '';
           lastStatusMessage =
-            'Sesi WhatsApp logout. Hapus folder wa-bot/auth_info lalu jalankan ulang start-wa-bot.bat untuk scan QR baru.';
+            'Sesi WhatsApp logout. Klik Reset Sesi & Scan QR Ulang di menu IT → WhatsApp (atau hapus wa-bot/auth_info lalu jalankan ulang).';
           console.log(`[WA-BOT] ${lastStatusMessage}`);
+          reconnecting = false;
           return;
         }
-        lastStatusMessage = 'Koneksi terputus, mencoba menghubungkan ulang...';
-        console.log('[WA-BOT] Koneksi terputus, reconnect dalam 4 detik...');
-        setTimeout(() => {
-          reconnecting = false;
-          void startWhatsAppSocket();
-        }, 4000);
+        lastStatusMessage = `Koneksi terputus (${statusCode ?? '-'}), mencoba menghubungkan ulang...`;
+        console.log(`[WA-BOT] ${lastStatusMessage}`);
+        scheduleReconnect(4000);
         return;
       }
     });
   } catch (err) {
-    lastStatusMessage = `Gagal memuat WhatsApp: ${err instanceof Error ? err.message : String(err)}`;
+    const msg = err instanceof Error ? err.message : String(err);
+    lastErrorDetail = msg;
+    lastStatusMessage = `Gagal memuat WhatsApp: ${msg}`;
     console.error('[WA-BOT]', lastStatusMessage);
-    setTimeout(() => {
-      reconnecting = false;
-      void startWhatsAppSocket();
-    }, 6000);
+    scheduleReconnect(6000);
     return;
   }
   reconnecting = false;
+}
+
+async function resetAuthAndRestart() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  manualClosing = true;
+  isConnected = false;
+  connectedPhone = '';
+  latestQrDataUrl = '';
+  lastErrorDetail = '';
+  lastStatusMessage = 'Mereset sesi WhatsApp dan menyiapkan QR baru...';
+
+  const wasConnected = isConnected;
+  const prevSock = sock;
+  sock = null;
+  if (prevSock) {
+    if (wasConnected) {
+      try {
+        await Promise.race([
+          prevSock.logout(),
+          new Promise((resolve) => setTimeout(resolve, 3000)),
+        ]);
+      } catch {
+        // Ignore logout failure when session is already invalid/stale
+      }
+    }
+    try {
+      if (typeof prevSock.destroy === 'function') {
+        prevSock.destroy();
+      } else if (typeof prevSock.end === 'function') {
+        prevSock.end(undefined);
+      }
+    } catch {
+      // Ignore socket close failure
+    }
+  }
+
+  clearAuthDirectory();
+  reconnecting = false;
+  manualClosing = false;
+  await startWhatsAppSocket();
 }
 
 const server = http.createServer(async (req, res) => {
@@ -228,6 +357,10 @@ const server = http.createServer(async (req, res) => {
       phone: connectedPhone || null,
       qrPending: Boolean(latestQrDataUrl),
       message: lastStatusMessage,
+      baileysVersion: BAILEYS_VERSION,
+      waVersion: activeWaVersion || null,
+      nodeVersion: process.versions.node,
+      lastError: lastErrorDetail || null,
     });
     return;
   }
@@ -238,6 +371,26 @@ const server = http.createServer(async (req, res) => {
       'Cache-Control': 'no-store',
     });
     res.end(renderQrPage());
+    return;
+  }
+
+  if (req.method === 'POST' && reqUrl.pathname === '/reset-auth') {
+    if (!isLoopbackRemote(req) || !verifySecret(req)) {
+      sendJson(res, 403, { ok: false, error: 'Akses reset sesi WA ditolak.' });
+      return;
+    }
+    try {
+      await resetAuthAndRestart();
+      sendJson(res, 200, {
+        ok: true,
+        message: 'Sesi WhatsApp berhasil direset. Buka halaman QR untuk scan ulang.',
+      });
+    } catch (err) {
+      sendJson(res, 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal mereset sesi WhatsApp.',
+      });
+    }
     return;
   }
 
@@ -275,7 +428,7 @@ const server = http.createServer(async (req, res) => {
     let targetJid = defaultJid;
 
     try {
-      // Resolve canonical WhatsApp JID/LID so newer WA accounts don't return 400 bad-request
+      // Resolve canonical WhatsApp JID so newer accounts route cleanly
       try {
         const checks = await sock.onWhatsApp(digits);
         const match = Array.isArray(checks)
@@ -304,16 +457,14 @@ const server = http.createServer(async (req, res) => {
         const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
         const statusCode = firstErr?.output?.statusCode;
         console.error(
-          `[WA-BOT] Percobaan 1 gagal ke ${targetJid} (status=${statusCode ?? '-'}):`,
+          `[WA-BOT] Percobaan 1 gagal ke ${targetJid} (baileys=${BAILEYS_VERSION}, wa=${activeWaVersion || 'default'}, status=${statusCode ?? '-'}):`,
           firstMsg,
           firstErr?.data ?? ''
         );
-        // Fallback retry using direct phone JID if resolved JID failed with bad-request
         if (targetJid !== defaultJid) {
           await sock.sendMessage(defaultJid, { text: safeText });
           targetJid = defaultJid;
         } else if (statusCode === 400 || firstMsg.toLowerCase().includes('bad-request')) {
-          // One more short retry after socket settle
           await new Promise((r) => setTimeout(r, 800));
           await sock.sendMessage(defaultJid, { text: safeText });
         } else {
@@ -321,20 +472,32 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
+      lastErrorDetail = '';
       console.log(`[WA-BOT] Pesan terkirim ke ${targetJid} (+${digits})`);
       sendJson(res, 200, { ok: true, to: digits, jid: targetJid });
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : 'Gagal mengirim pesan WhatsApp.';
       const statusCode = err?.output?.statusCode;
+      const errData =
+        err?.data !== undefined
+          ? typeof err.data === 'string'
+            ? err.data
+            : JSON.stringify(err.data).slice(0, 200)
+          : '';
+      const diag = `Baileys v${BAILEYS_VERSION} · WA ${activeWaVersion || 'default'} · status=${statusCode ?? '-'}${errData ? ` · ${errData}` : ''}`;
+      lastErrorDetail = `${rawMsg} (${diag})`;
       console.error(
-        `[WA-BOT] Gagal kirim ke +${digits} (jid=${targetJid}, status=${statusCode ?? '-'}):`,
-        rawMsg,
-        err?.data ?? ''
+        `[WA-BOT] Gagal kirim ke +${digits} (jid=${targetJid}, ${diag}):`,
+        rawMsg
       );
-      const friendly =
-        rawMsg.toLowerCase().includes('bad-request') || statusCode === 400
-          ? `WhatsApp menolak pengiriman (bad-request). Jalankan update-server.bat agar paket wa-bot terbaru terpasang; jika masih muncul, hapus wa-bot/auth_info lalu scan QR ulang.`
-          : rawMsg;
+      const isBadRequest =
+        rawMsg.toLowerCase().includes('bad-request') || statusCode === 400;
+      const isOldBaileys = BAILEYS_VERSION.startsWith('6.');
+      const friendly = isBadRequest
+        ? isOldBaileys
+          ? `WhatsApp menolak pengiriman (bad-request) karena paket wa-bot masih versi lama (${diag}). Jalankan update-server.bat untuk upgrade ke Baileys v7.3.1.`
+          : `WhatsApp menolak pengiriman (bad-request) [${diag}]. Klik "Reset Sesi & Scan QR Ulang" di menu IT → WhatsApp lalu scan QR kembali.`
+        : `${rawMsg} [${diag}]`;
       sendJson(res, 500, { ok: false, error: friendly });
     }
     return;
@@ -346,6 +509,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log('====================================================');
   console.log('  ASTON INN MATARAM — BOT WA LOKAL GRATIS (BAILEYS)');
+  console.log(`  Baileys    : v${BAILEYS_VERSION} | Node v${process.versions.node}`);
   console.log(`  Halaman QR : http://${HOST}:${PORT}/qr`);
   console.log(`  Webhook    : http://${HOST}:${PORT}/send`);
   console.log(`  Cek Status : http://${HOST}:${PORT}/health`);

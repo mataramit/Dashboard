@@ -67,12 +67,7 @@ import { ReportExportActions } from '../reports/ReportExportActions';
 import { MealFeedbackCharts } from './MealFeedbackCharts';
 import { MealQrScanner } from './MealQrScanner';
 
-interface MealWorkspaceProps {
-  user: AuthUserSession | null;
-  locale?: SupportedLocale;
-}
-
-type MealSubTab =
+export type MealSubTab =
   | 'scan'
   | 'feedback'
   | 'canteen'
@@ -80,6 +75,12 @@ type MealSubTab =
   | 'reports'
   | 'settings'
   | 'history';
+
+interface MealWorkspaceProps {
+  user: AuthUserSession | null;
+  locale?: SupportedLocale;
+  requestedSubTab?: { tab: MealSubTab; nonce: number } | null;
+}
 
 type MealReportViewMode = 'attendance' | 'feedback';
 type MealAttendanceFilterMode = 'date_range' | 'per_staff';
@@ -116,6 +117,7 @@ function formatDateTimeWita(iso: string): string {
 export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
   user,
   locale = 'id',
+  requestedSubTab = null,
 }) => {
   const perms = user?.permissions ?? [];
   const canHr = perms.includes('meal-hr');
@@ -247,6 +249,13 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
       setSubTab(visibleSubTabs[0].id);
     }
   }, [subTab, visibleSubTabs]);
+
+  useEffect(() => {
+    if (!requestedSubTab?.tab) return;
+    if (visibleSubTabs.some((t) => t.id === requestedSubTab.tab)) {
+      setSubTab(requestedSubTab.tab);
+    }
+  }, [requestedSubTab, visibleSubTabs]);
 
   const loadState = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);

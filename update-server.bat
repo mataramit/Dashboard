@@ -36,9 +36,11 @@ echo.
 echo [3/5] Memperbarui dependencies Bot Auto-WA...
 if not exist "wa-bot\package.json" goto skip_wabot_install
 pushd wa-bot
-call npm.cmd install --no-audit --no-fund
+call npm.cmd install --omit=dev --no-audit --no-fund
 if errorlevel 1 (
-  echo [WARN] Gagal install paket wa-bot. Dashboard tetap dilanjutkan.
+  echo [WARN] Gagal install paket wa-bot. Pastikan Node.js minimal v20.19 LTS dan internet aktif.
+) else (
+  node -e "const p=require('./node_modules/@whiskeysockets/baileys/package.json'); console.log('[INFO] Baileys terpasang: v'+p.version+' | Node '+process.version);"
 )
 popd
 :skip_wabot_install

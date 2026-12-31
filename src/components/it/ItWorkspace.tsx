@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Database,
+  MessageSquare,
   Monitor,
   ShieldCheck,
   Tv,
@@ -16,6 +17,7 @@ import { SignageManager } from '../SignageManager';
 import { SpeedtestPanel } from '../SpeedtestPanel';
 import { UsersManager } from '../UsersManager';
 import { DatabaseSettingsPanel } from './DatabaseSettingsPanel';
+import { WhatsAppGatewayPanel } from './WhatsAppGatewayPanel';
 import { WifiAnalyzerPanel } from './WifiAnalyzerPanel';
 
 export type ItSubTab =
@@ -23,6 +25,7 @@ export type ItSubTab =
   | 'dashboard-tv'
   | 'it-speedtest'
   | 'it-wifi'
+  | 'whatsapp'
   | 'users'
   | 'database';
 
@@ -84,6 +87,11 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
       });
     }
     if (canUsers) {
+      list.push({
+        id: 'whatsapp',
+        label: 'WhatsApp',
+        icon: MessageSquare,
+      });
       list.push({
         id: 'users',
         label: appT.nav.users,
@@ -243,6 +251,8 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
           <WifiAnalyzerPanel locale={locale} embedded />
         </section>
       )}
+
+      {subTab === 'whatsapp' && canUsers && <WhatsAppGatewayPanel />}
 
       {subTab === 'users' && canUsers && (
         <UsersManager

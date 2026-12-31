@@ -290,6 +290,9 @@ export interface FoWorkOrder {
   updatedAt: string;
   updatedByName?: string;
   doneAt?: string;
+  photoDataUrl?: string;
+  progressPhotoDataUrl?: string;
+  donePhotoDataUrl?: string;
   waDispatch?: FoOfferWaDispatch;
 }
 
@@ -661,6 +664,63 @@ export async function fetchWorkOrders(): Promise<WorkOrdersSnapshotResponse> {
   return data as WorkOrdersSnapshotResponse;
 }
 
+export async function compressWoPhotoToDataUrl(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('File harus berupa gambar (JPG, PNG, atau WebP).');
+  }
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Gagal membaca file foto.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Format gambar tidak dapat diproses.'));
+    el.src = dataUrl;
+  });
+
+  const maxSide = 960;
+  let { width, height } = img;
+  if (width > maxSide || height > maxSide) {
+    const ratio = Math.min(maxSide / width, maxSide / height);
+    width = Math.max(1, Math.round(width * ratio));
+    height = Math.max(1, Math.round(height * ratio));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Browser tidak mendukung pemrosesan foto.');
+  }
+  ctx.drawImage(img, 0, 0, width, height);
+
+  let quality = 0.72;
+  let out = canvas.toDataURL('image/jpeg', quality);
+  while (out.length > 340_000 && quality > 0.35) {
+    quality -= 0.1;
+    out = canvas.toDataURL('image/jpeg', quality);
+  }
+  if (out.length > 360_000) {
+    const smallCanvas = document.createElement('canvas');
+    smallCanvas.width = Math.max(1, Math.round(width * 0.7));
+    smallCanvas.height = Math.max(1, Math.round(height * 0.7));
+    const sCtx = smallCanvas.getContext('2d');
+    if (sCtx) {
+      sCtx.drawImage(canvas, 0, 0, smallCanvas.width, smallCanvas.height);
+      out = smallCanvas.toDataURL('image/jpeg', 0.6);
+    }
+  }
+  if (out.length > 360_000) {
+    throw new Error('Ukuran foto terlalu besar setelah dikompres. Coba foto lain.');
+  }
+  return out;
+}
+
 export async function createWorkOrder(payload: {
   roomNumber?: string;
   title?: string;
@@ -668,6 +728,7 @@ export async function createWorkOrder(payload: {
   category?: string;
   department: string;
   priority?: string;
+  photoDataUrl?: string;
 }): Promise<
   WorkOrdersSnapshotResponse & {
     workOrder: FoWorkOrder;
@@ -689,12 +750,17 @@ export async function createWorkOrder(payload: {
 export async function updateWorkOrderStatus(
   id: string,
   status: WorkOrderStatus,
-  note?: string
+  note?: string,
+  photoDataUrl?: string
 ): Promise<WorkOrdersSnapshotResponse & { workOrder: FoWorkOrder }> {
   const res = await authFetch(`/api/workorders/${encodeURIComponent(id)}/status`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status, ...(note !== undefined ? { note } : {}) }),
+    body: JSON.stringify({
+      status,
+      ...(note !== undefined ? { note } : {}),
+      ...(photoDataUrl ? { photoDataUrl } : {}),
+    }),
   });
   const data = await res.json();
   if (!res.ok) {

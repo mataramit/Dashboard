@@ -1088,6 +1088,7 @@ export const OperationalReportPrintView: React.FC<
                   <th className="py-2.5 px-3 font-semibold">Dept. Tujuan</th>
                   <th className="py-2.5 px-3 font-semibold">Prioritas</th>
                   <th className="py-2.5 px-3 font-semibold">Detail Pekerjaan</th>
+                  <th className="py-2.5 px-3 font-semibold">Foto</th>
                   <th className="py-2.5 px-3 font-semibold">Status &amp; Catatan</th>
                   <th className="py-2.5 px-3 font-semibold">Pembuat Order</th>
                 </tr>
@@ -1096,7 +1097,7 @@ export const OperationalReportPrintView: React.FC<
                 {filteredWorkOrders.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={7}
+                      colSpan={8}
                       className="py-6 px-4 text-center text-slate-400 print:text-slate-500"
                     >
                       Tidak ada WO pada rentang tanggal ini.
@@ -1129,6 +1130,52 @@ export const OperationalReportPrintView: React.FC<
                       </td>
                       <td className="py-2.5 px-3 text-slate-100 print:text-slate-900 max-w-xs">
                         {row.detail}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-100 print:text-slate-900">
+                        {row.photoDataUrl ||
+                        row.progressPhotoDataUrl ||
+                        row.donePhotoDataUrl ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {row.photoDataUrl && (
+                              <div className="flex flex-col items-start gap-0.5">
+                                <img
+                                  src={row.photoDataUrl}
+                                  alt="Foto laporan WO"
+                                  className="w-16 h-16 rounded-lg object-cover border border-[#254578] print:border-slate-300"
+                                />
+                                <span className="text-[9px] text-slate-400 print:text-slate-600">
+                                  Laporan
+                                </span>
+                              </div>
+                            )}
+                            {row.progressPhotoDataUrl && (
+                              <div className="flex flex-col items-start gap-0.5">
+                                <img
+                                  src={row.progressPhotoDataUrl}
+                                  alt="Foto proses WO"
+                                  className="w-16 h-16 rounded-lg object-cover border border-amber-400/40 print:border-slate-300"
+                                />
+                                <span className="text-[9px] text-amber-300 print:text-slate-600">
+                                  Proses
+                                </span>
+                              </div>
+                            )}
+                            {row.donePhotoDataUrl && (
+                              <div className="flex flex-col items-start gap-0.5">
+                                <img
+                                  src={row.donePhotoDataUrl}
+                                  alt="Foto selesai WO"
+                                  className="w-16 h-16 rounded-lg object-cover border border-emerald-400/40 print:border-slate-300"
+                                />
+                                <span className="text-[9px] text-emerald-300 print:text-slate-600">
+                                  Selesai
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-500 print:text-slate-400">-</span>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-slate-100 print:text-slate-900">
                         <div className="font-bold text-[#E7C675] print:text-slate-900">

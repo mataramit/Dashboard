@@ -254,6 +254,9 @@ export interface FoWorkOrder {
   updatedAt: string;
   updatedByName?: string;
   doneAt?: string;
+  photoDataUrl?: string;
+  progressPhotoDataUrl?: string;
+  donePhotoDataUrl?: string;
   waDispatch?: FoOfferWaDispatch;
 }
 
@@ -561,6 +564,15 @@ function sanitizeGatewayProvider(raw: unknown): WaGatewayProvider {
     return raw;
   }
   return 'none';
+}
+
+function sanitizeWoPhotoDataUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const clean = raw.trim();
+  if (!clean) return '';
+  if (!/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(clean)) return '';
+  if (clean.length > 360_000) return '';
+  return clean;
 }
 
 function sanitizeStoredGateway(raw: unknown): FoWaGatewayStoredConfig {
@@ -1991,6 +2003,7 @@ export class FoStore {
       category?: string;
       department: string;
       priority?: string;
+      photoDataUrl?: string;
     },
     actor: FoActorInfo
   ): FoWorkOrder {
@@ -2017,6 +2030,7 @@ export class FoStore {
         ? input.priority.trim().slice(0, 40)
         : this.state.settings.priorities[1] || 'Normal';
 
+    const cleanPhoto = sanitizeWoPhotoDataUrl(input.photoDataUrl);
     const now = new Date().toISOString();
     const item: FoWorkOrder = {
       id: makeId('wo'),
@@ -2031,6 +2045,7 @@ export class FoStore {
       createdByName: actor.name,
       createdByDepartment: actor.department || '-',
       ...(actor.whatsappNumber ? { createdByWhatsapp: actor.whatsappNumber } : {}),
+      ...(cleanPhoto ? { photoDataUrl: cleanPhoto } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -2118,7 +2133,8 @@ export class FoStore {
     id: string,
     status: WorkOrderStatus,
     note: string | undefined,
-    actor: FoActorInfo
+    actor: FoActorInfo,
+    photoDataUrl?: string
   ): FoWorkOrder | null {
     const idx = this.state.workOrders.findIndex((w) => w.id === id);
     if (idx === -1) return null;
@@ -2130,11 +2146,18 @@ export class FoStore {
     }
 
     const cleanNote = typeof note === 'string' ? note.trim().slice(0, 300) : undefined;
+    const cleanPhoto = sanitizeWoPhotoDataUrl(photoDataUrl);
     const now = new Date().toISOString();
     const updated: FoWorkOrder = {
       ...item,
       status,
       ...(cleanNote !== undefined ? { statusNote: cleanNote || undefined } : {}),
+      ...(status === 'in_progress' && cleanPhoto
+        ? { progressPhotoDataUrl: cleanPhoto }
+        : {}),
+      ...(status === 'done' && cleanPhoto
+        ? { donePhotoDataUrl: cleanPhoto }
+        : {}),
       updatedAt: now,
       updatedByName: actor.name,
       doneAt: status === 'done' ? now : undefined,

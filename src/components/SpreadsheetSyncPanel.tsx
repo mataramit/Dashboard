@@ -31,7 +31,7 @@ import {
 } from '../utils/googleAppsScripts';
 
 interface SpreadsheetSyncPanelProps {
-  mode: 'fo' | 'fo-card' | 'wo' | 'meal' | 'mod' | 'dashboard' | 'sales' | 'hk' | 'tv' | 'finance';
+  mode: 'fo' | 'fo-card' | 'wo' | 'meal' | 'mod' | 'dashboard' | 'sales' | 'hk' | 'tv' | 'finance' | 'hr-permit';
   sectionNumber?: string;
   config?: SheetsSyncConfig | null;
   enabled: boolean;
@@ -127,6 +127,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
         ? generateTvAppsScriptCode()
         : mode === 'finance'
         ? generateFinanceAppsScriptCode()
+        : mode === 'hr-permit'
+        ? `// Salin isi file hr-permit-apps-script.gs dari repository ke Google Apps Script\n// Spreadsheet HR Permit (EOP):\n// https://docs.google.com/spreadsheets/d/1aRfEHSxqVNqEhIS_RJJJet-vK3fcyx1bx1xQIokmJL4/edit?usp=sharing\n// Deploy sebagai Web App (Execute as: Me, Who has access: Anyone), lalu tempel URL /exec di atas.`
         : mode === 'sales'
         ? generateSalesAppsScriptCode()
         : generateDashboardAppsScriptCode(),

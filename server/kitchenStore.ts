@@ -47,6 +47,7 @@ export interface KitchenStoreDatabaseState {
   version: number;
   items: KitchenStoreItem[];
   logs: KitchenStoreLog[];
+  waReminderSentKeys?: string[];
 }
 
 export interface KitchenStoreItemView extends KitchenStoreItem {
@@ -104,6 +105,85 @@ export function getKitchenWitaNow(date: Date = new Date()): {
   return { dateStr, timeStr, iso };
 }
 
+export function getKitchenWitaHour(date: Date = new Date()): number {
+  const hourStr = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Makassar',
+    hour: '2-digit',
+    hour12: false,
+  }).format(date);
+  const parsed = Number.parseInt(hourStr, 10);
+  return Number.isFinite(parsed) ? parsed % 24 : 0;
+}
+
+export function isKitchenReminderLeader(user: {
+  isOwner?: boolean;
+  isDepartmentAdmin?: boolean;
+  department?: string;
+  permissions: string[];
+}): boolean {
+  if (user.isOwner) return true;
+  if (
+    user.permissions.includes('finance-fb-settings') ||
+    user.permissions.includes('finance-fb-adjust')
+  ) {
+    return true;
+  }
+  if (
+    user.isDepartmentAdmin &&
+    /\b(f\s*&\s*b|fb|food|beverage|kitchen|culinary|dapur)\b/i.test(
+      user.department || ''
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function buildKitchenExpiryWaMessage(
+  items: KitchenStoreItemView[],
+  todayDate: string,
+  portalUrl?: string
+): string {
+  const sorted = [...items].sort((a, b) => {
+    const da = a.daysLeft ?? 9999;
+    const db = b.daysLeft ?? 9999;
+    return da - db;
+  });
+  const expiredCount = sorted.filter((i) => i.expiryStatus === 'expired').length;
+  const urgentCount = sorted.filter((i) => i.expiryStatus === 'urgent').length;
+
+  const lines: string[] = [
+    '*PENGINGAT EXPIRED — KITCHEN STORE*',
+    `Tanggal: ${todayDate} (WITA)`,
+    `Total: ${expiredCount} Expired · ${urgentCount} H-7 / Segera Expired`,
+    '',
+  ];
+
+  const maxLines = 15;
+  for (const it of sorted.slice(0, maxLines)) {
+    const statusLabel =
+      it.expiryStatus === 'expired'
+        ? `EXPIRED${it.daysLeft !== null && it.daysLeft < 0 ? ` (${Math.abs(it.daysLeft)} hr lalu)` : ''}`
+        : it.daysLeft === 0
+          ? 'EXPIRED HARI INI'
+          : `H-${it.daysLeft}`;
+    lines.push(
+      `• *${it.itemName}* (Qty: ${it.qty}) — Exp: ${it.expiryDate || '-'} [${statusLabel}]`
+    );
+  }
+  if (sorted.length > maxLines) {
+    lines.push(`...dan ${sorted.length - maxLines} item lainnya.`);
+  }
+  lines.push('');
+  lines.push(
+    'Mohon segera gunakan, label ulang, atau tindak lanjuti item di atas.'
+  );
+  if (portalUrl) {
+    lines.push(`Buka Kitchen Store: ${portalUrl}`);
+  }
+  return lines.join('\n');
+}
+
 export function normalizeKitchenItemName(name: string): string {
   return name
     .toLowerCase()
@@ -136,7 +216,7 @@ function safeThumbnail(dataUrl: string): string {
 }
 
 function createEmptyState(): KitchenStoreDatabaseState {
-  return { version: 1, items: [], logs: [] };
+  return { version: 1, items: [], logs: [], waReminderSentKeys: [] };
 }
 
 export class KitchenStore {
@@ -152,7 +232,12 @@ export class KitchenStore {
     this.skipDisk = Boolean(options?.skipDisk);
     this.onChange = options?.onChange;
     if (options?.initialState && Array.isArray(options.initialState.items)) {
-      this.state = options.initialState;
+      this.state = {
+        ...options.initialState,
+        waReminderSentKeys: Array.isArray(options.initialState.waReminderSentKeys)
+          ? options.initialState.waReminderSentKeys
+          : [],
+      };
     } else if (!this.skipDisk) {
       this.state = this.loadFromDisk();
     } else {
@@ -168,6 +253,9 @@ export class KitchenStore {
         version: 1,
         items: Array.isArray(raw.items) ? raw.items : [],
         logs: Array.isArray(raw.logs) ? raw.logs : [],
+        waReminderSentKeys: Array.isArray(raw.waReminderSentKeys)
+          ? raw.waReminderSentKeys.slice(-400)
+          : [],
       };
     } catch {
       return createEmptyState();
@@ -192,6 +280,22 @@ export class KitchenStore {
 
   getRawState(): KitchenStoreDatabaseState {
     return this.state;
+  }
+
+  hasWaReminderBeenSent(key: string): boolean {
+    return Array.isArray(this.state.waReminderSentKeys)
+      ? this.state.waReminderSentKeys.includes(key)
+      : false;
+  }
+
+  markWaRemindersSent(keys: string[]): void {
+    if (!keys.length) return;
+    const prev = Array.isArray(this.state.waReminderSentKeys)
+      ? this.state.waReminderSentKeys
+      : [];
+    const merged = Array.from(new Set([...prev, ...keys]));
+    this.state.waReminderSentKeys = merged.slice(-400);
+    this.persist();
   }
 
   getSnapshot(): KitchenStoreSnapshot {

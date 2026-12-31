@@ -32,6 +32,12 @@ import {
   updateFinanceSheetsConfig,
 } from '../../services/financeClient';
 import {
+  pullHrPermitFromSheets,
+  saveHrPermitSheetsConfig,
+  syncHrPermitSheetsNow,
+  testHrPermitSheetsConnection,
+} from '../../services/hrClient';
+import {
   pullCardSheets,
   pullFoSheets,
   pullWoSheets,
@@ -83,6 +89,7 @@ export type DatabaseModuleId =
   | 'mod'
   | 'sales'
   | 'finance'
+  | 'hr-permit'
   | 'tv';
 
 interface DatabaseModuleMeta {
@@ -146,6 +153,12 @@ const DATABASE_MODULES: DatabaseModuleMeta[] = [
     title: 'F&B · FB Store',
     subtitle: 'Artikel barang, barang masuk/keluar, adjustment stok, & laporan FB Store',
     scriptFile: 'finance-apps-script.gs',
+  },
+  {
+    id: 'hr-permit',
+    title: 'HR · Permit (EOP)',
+    subtitle: 'Pengajuan Employee Official Permit, approval berjenjang WA, & laporan EOP',
+    scriptFile: 'hr-permit-apps-script.gs',
   },
   {
     id: 'tv',
@@ -484,6 +497,11 @@ export const DatabaseSettingsPanel: React.FC = () => {
           nextCfg = res.sheetsSync ?? res.state?.sheetsSync ?? null;
           break;
         }
+        case 'hr-permit': {
+          const res = await saveHrPermitSheetsConfig(payload);
+          nextCfg = res.sheetsSync ?? null;
+          break;
+        }
         case 'tv': {
           const res = await fleetApi.updateSheetsConfig(payload);
           nextCfg = res.sheetsSync ?? res.state?.sheetsSync ?? null;
@@ -598,6 +616,13 @@ export const DatabaseSettingsPanel: React.FC = () => {
           message = res.message || 'Koneksi berhasil.';
           break;
         }
+        case 'hr-permit': {
+          const res = await testHrPermitSheetsConnection();
+          message = res.spreadsheetName
+            ? `Koneksi berhasil ke "${res.spreadsheetName}".`
+            : 'Koneksi berhasil.';
+          break;
+        }
         case 'tv': {
           const res = await fleetApi.testSheetsConnection(override);
           nextCfg = res.state?.sheetsSync ?? null;
@@ -702,6 +727,14 @@ export const DatabaseSettingsPanel: React.FC = () => {
           message = res.message || 'Sinkronisasi selesai.';
           break;
         }
+        case 'hr-permit': {
+          const res = await syncHrPermitSheetsNow();
+          nextCfg = res.sheetsSync ?? null;
+          message = res.spreadsheetName
+            ? `Sinkronisasi selesai ke "${res.spreadsheetName}".`
+            : 'Sinkronisasi selesai.';
+          break;
+        }
         case 'tv': {
           const res = await fleetApi.syncSheetsNow();
           nextCfg = res.state?.sheetsSync ?? null;
@@ -804,6 +837,12 @@ export const DatabaseSettingsPanel: React.FC = () => {
           const res = await pullFinanceFromSheets();
           nextCfg = res.state?.sheetsSync ?? null;
           message = res.message || message;
+          break;
+        }
+        case 'hr-permit': {
+          const res = await pullHrPermitFromSheets();
+          nextCfg = res.state?.sheetsSync ?? null;
+          message = `Data dipulihkan (${res.importedPermits} permit).`;
           break;
         }
         case 'tv': {

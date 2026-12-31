@@ -44,6 +44,7 @@ import { FinanceWorkspace } from './components/finance/FinanceWorkspace';
 import { KitchenStorePanel } from './components/finance/KitchenStorePanel';
 import { FoWorkspace, type FoSubTab } from './components/fo/FoWorkspace';
 import { HkWorkspace, type HkSubTab } from './components/hk/HkWorkspace';
+import { HrWorkspace, type HrSubTab } from './components/hr/HrWorkspace';
 import { ItWorkspace, type ItSubTab } from './components/it/ItWorkspace';
 import { LoginModal } from './components/LoginModal';
 import { MealWorkspace, type MealSubTab } from './components/meal/MealWorkspace';
@@ -87,6 +88,7 @@ type TabKey =
   | 'hk'
   | 'sales'
   | 'finance'
+  | 'hr'
   | 'it'
   | 'request-access';
 
@@ -124,6 +126,7 @@ const ALL_TAB_KEYS: readonly TabKey[] = [
   'hk',
   'sales',
   'finance',
+  'hr',
   'it',
   'request-access',
 ];
@@ -228,6 +231,10 @@ function AdminApp() {
   } | null>(null);
   const [woRequestedSubTab, setWoRequestedSubTab] = useState<{
     tab: WorkOrderSubTab;
+    nonce: number;
+  } | null>(null);
+  const [hrRequestedSubTab, setHrRequestedSubTab] = useState<{
+    tab: HrSubTab;
     nonce: number;
   } | null>(null);
   const [salesRequestedSubTab, setSalesRequestedSubTab] = useState<{
@@ -349,6 +356,11 @@ function AdminApp() {
     hasMenuAccess('finance-fb-out') ||
     hasMenuAccess('finance-fb-adjust') ||
     hasMenuAccess('finance-fb-settings');
+  const canHr =
+    hasMenuAccess('hr-permit') ||
+    hasMenuAccess('hr-dept-head') ||
+    hasMenuAccess('hr-approver') ||
+    hasMenuAccess('hr-security');
   const canItSpeedtest = hasMenuAccess('it-speedtest');
   const canItWifi = hasMenuAccess('it-wifi');
   const canUsers = hasMenuAccess('users');
@@ -471,6 +483,15 @@ function AdminApp() {
         badge: fbBadge > 0 ? fbBadge : undefined,
       });
     }
+    if (canHr) {
+      const hrBadge = unreadByTab.hr ?? 0;
+      tabs.push({
+        id: 'hr',
+        label: appT.nav.hr,
+        icon: UserCheck,
+        badge: hrBadge > 0 ? hrBadge : undefined,
+      });
+    }
     if (canIt) {
       const itBadge = Math.max(
         unreadByTab.it ?? 0,
@@ -496,6 +517,7 @@ function AdminApp() {
     appT.nav.finance,
     appT.nav.fo,
     appT.nav.hk,
+    appT.nav.hr,
     appT.nav.it,
     appT.nav.meal,
     appT.nav.mod,
@@ -505,6 +527,7 @@ function AdminApp() {
     canFinance,
     canFo,
     canHk,
+    canHr,
     canIt,
     canMeal,
     canMod,
@@ -849,6 +872,26 @@ function AdminApp() {
       ];
     }
 
+    // HR sub-menus
+    if (canHr) {
+      map.hr = [
+        {
+          id: 'permit',
+          label: 'Permit',
+          icon: UserCheck,
+          active: activeTab === 'hr' && (hrRequestedSubTab?.tab ?? 'permit') === 'permit',
+          onSelect: () => setHrRequestedSubTab({ tab: 'permit', nonce: nonce() }),
+        },
+        {
+          id: 'report',
+          label: 'Laporan EOP',
+          icon: FileSpreadsheet,
+          active: activeTab === 'hr' && hrRequestedSubTab?.tab === 'report',
+          onSelect: () => setHrRequestedSubTab({ tab: 'report', nonce: nonce() }),
+        },
+      ];
+    }
+
     // IT sub-menus
     if (canIt) {
       const itItems: NavSubItem[] = [];
@@ -926,6 +969,7 @@ function AdminApp() {
     canHkPa,
     canHkRoom,
     canHkSettings,
+    canHr,
     canIt,
     canItSpeedtest,
     canItWifi,
@@ -942,6 +986,7 @@ function AdminApp() {
     fbSubMenu,
     foRequestedSubTab?.tab,
     hkRequestedSubTab?.tab,
+    hrRequestedSubTab?.tab,
     itRequestedSubTab?.tab,
     mealRequestedSubTab?.tab,
     modRequestedReport?.tab,
@@ -1231,6 +1276,7 @@ function AdminApp() {
       'mod',
       'hk',
       'sales',
+      'hr',
       'it',
     ]);
     const params = new URLSearchParams(window.location.search);
@@ -1949,6 +1995,13 @@ function AdminApp() {
               locale={locale}
             />
           )
+        )}
+
+        {activeTab === 'hr' && canHr && (
+          <HrWorkspace
+            user={signedInUser}
+            requestedSubTab={hrRequestedSubTab}
+          />
         )}
 
         {activeTab === 'it' && canIt && (

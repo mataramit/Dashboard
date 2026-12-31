@@ -229,6 +229,26 @@ const MENU_OPTIONS: Array<{
     desc: 'Tambah/ubah/hapus artikel FB, download/upload CSV & sync Google Sheets',
   },
   {
+    key: 'hr-permit',
+    label: 'HR · Permit',
+    desc: 'Ajukan form Employee Official Permit (EOP), pantau status & cetak laporan',
+  },
+  {
+    key: 'hr-dept-head',
+    label: 'HR · Permit Dept Head',
+    desc: 'Terima WA approval tahap 1 & setujui/tolak EOP karyawan sesuai departemen',
+  },
+  {
+    key: 'hr-approver',
+    label: 'HR · Permit HR Approver',
+    desc: 'Terima WA approval tahap 2 (Acknowledge 1) & kelola semua data EOP',
+  },
+  {
+    key: 'hr-security',
+    label: 'HR · Permit Security',
+    desc: 'Terima WA approval tahap 3 (Acknowledge 2) sebagai izin keluar pos Security',
+  },
+  {
     key: 'signage',
     label: 'IT · Signage',
     desc: 'Kelola layar TV & promo media',

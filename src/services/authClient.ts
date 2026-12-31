@@ -29,6 +29,10 @@ export type MenuPermissionKey =
   | 'finance-fb-out'
   | 'finance-fb-adjust'
   | 'finance-fb-settings'
+  | 'hr-permit'
+  | 'hr-dept-head'
+  | 'hr-approver'
+  | 'hr-security'
   | 'it-speedtest'
   | 'it-wifi'
   | 'users';
@@ -733,6 +737,7 @@ export type NotificationTargetTab =
   | 'hk'
   | 'sales'
   | 'finance'
+  | 'hr'
   | 'it';
 
 export type NotificationTargetSubTab =
@@ -746,6 +751,7 @@ export type NotificationTargetSubTab =
   | 'report'
   | 'fb-store'
   | 'kitchen-store'
+  | 'permit'
   | 'settings';
 
 export interface UserNotificationItem {

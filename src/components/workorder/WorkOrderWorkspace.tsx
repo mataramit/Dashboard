@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Building2,
+  Camera,
   CheckCircle2,
   ExternalLink,
   FileSpreadsheet,
@@ -15,6 +16,7 @@ import {
   Square,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import {
   authFetch,
@@ -22,6 +24,7 @@ import {
 } from '../../services/authClient';
 import {
   buildActorKeyFromSessionUser,
+  compressWoPhotoToDataUrl,
   createWorkOrder,
   deleteWorkOrder,
   fetchWorkOrders,
@@ -109,6 +112,9 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
   const [category, setCategory] = useState('');
   const [priority, setPriority] = useState('');
   const [detail, setDetail] = useState('');
+  const [createPhoto, setCreatePhoto] = useState<string>('');
+  const [compressingCreatePhoto, setCompressingCreatePhoto] = useState(false);
+  const createPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [lastWaNotice, setLastWaNotice] = useState<FoOfferWaDispatch | null>(null);
 
@@ -118,6 +124,12 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [statusNotes, setStatusNotes] = useState<Record<string, string>>({});
+  const [statusPhotos, setStatusPhotos] = useState<Record<string, string>>({});
+  const [compressingStatusId, setCompressingStatusId] = useState<string | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<{
+    url: string;
+    label: string;
+  } | null>(null);
 
   // Voice-to-Text state
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
@@ -384,11 +396,14 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
         category,
         department,
         priority,
+        ...(createPhoto ? { photoDataUrl: createPhoto } : {}),
       });
       setWorkOrders(snap.workOrders);
       setRoomNumber('');
       setTitle('');
       setDetail('');
+      setCreatePhoto('');
+      if (createPhotoInputRef.current) createPhotoInputRef.current.value = '';
       setLastWaNotice(snap.waNotification ?? null);
 
       if (snap.waNotification?.status === 'sent') {
@@ -409,13 +424,66 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
     }
   };
 
+  const handleSelectCreatePhoto = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setCompressingCreatePhoto(true);
+    try {
+      const compressed = await compressWoPhotoToDataUrl(file);
+      setCreatePhoto(compressed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memproses foto.');
+      e.target.value = '';
+    } finally {
+      setCompressingCreatePhoto(false);
+    }
+  };
+
+  const handleSelectStatusPhoto = async (
+    woId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setCompressingStatusId(woId);
+    try {
+      const compressed = await compressWoPhotoToDataUrl(file);
+      setStatusPhotos((prev) => ({ ...prev, [woId]: compressed }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memproses foto.');
+    } finally {
+      e.target.value = '';
+      setCompressingStatusId(null);
+    }
+  };
+
   const handleStatusChange = async (id: string, nextStatus: WorkOrderStatus) => {
     setBusyId(id);
     setError(null);
     try {
       const note = statusNotes[id];
-      const snap = await updateWorkOrderStatus(id, nextStatus, note);
+      const stagedPhoto =
+        nextStatus === 'in_progress' || nextStatus === 'done'
+          ? statusPhotos[id]
+          : undefined;
+      const snap = await updateWorkOrderStatus(
+        id,
+        nextStatus,
+        note,
+        stagedPhoto
+      );
       setWorkOrders(snap.workOrders);
+      if (stagedPhoto) {
+        setStatusPhotos((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -724,10 +792,67 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
               />
             </div>
 
+            {/* Optional photo upload on new WO */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  ref={createPhotoInputRef}
+                  type="file"
+                  accept="image/*"
+                  id="wo-create-photo"
+                  onChange={(e) => void handleSelectCreatePhoto(e)}
+                  className="hidden"
+                />
+                <label
+                  htmlFor="wo-create-photo"
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-xs font-semibold text-slate-200 inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {compressingCreatePhoto ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E7C675]" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5 text-[#E7C675]" />
+                  )}
+                  <span>
+                    {compressingCreatePhoto
+                      ? 'Memproses foto...'
+                      : createPhoto
+                        ? 'Ganti Foto (Opsional)'
+                        : 'Upload Foto (Opsional)'}
+                  </span>
+                </label>
+
+                {createPhoto && (
+                  <div className="inline-flex items-center gap-2 bg-[#071122] border border-[#254578] rounded-xl p-1.5 pr-2.5">
+                    <img
+                      src={createPhoto}
+                      alt="Pratinjau foto WO"
+                      className="w-12 h-12 rounded-lg object-cover border border-[#254578]"
+                    />
+                    <span className="text-[11px] text-emerald-300 font-medium">
+                      Foto siap dikirim
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreatePhoto('');
+                        if (createPhotoInputRef.current) {
+                          createPhotoInputRef.current.value = '';
+                        }
+                      }}
+                      aria-label="Hapus foto pratinjau"
+                      className="p-1 rounded-lg text-slate-400 hover:text-red-300 hover:bg-red-500/15"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
             <div className="pt-2 border-t border-[#1E3A63] flex justify-end">
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || compressingCreatePhoto}
                 className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-60 text-[#081428] text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap"
               >
                 {submitting ? (
@@ -930,6 +1055,76 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
                           </p>
                         )}
 
+                        {(wo.photoDataUrl ||
+                          wo.progressPhotoDataUrl ||
+                          wo.donePhotoDataUrl) && (
+                          <div className="flex flex-wrap items-start gap-2.5 pt-1">
+                            {wo.photoDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxPhoto({
+                                    url: wo.photoDataUrl!,
+                                    label: `Foto Laporan · ${wo.department}${wo.roomNumber ? ` (${wo.roomNumber})` : ''}`,
+                                  })
+                                }
+                                className="group flex flex-col items-start gap-1 text-left"
+                              >
+                                <img
+                                  src={wo.photoDataUrl}
+                                  alt="Foto laporan WO"
+                                  className="w-20 h-20 rounded-xl object-cover border border-[#254578] group-hover:border-[#D4A853] transition-colors"
+                                />
+                                <span className="text-[10px] font-semibold text-slate-300">
+                                  Foto Laporan
+                                </span>
+                              </button>
+                            )}
+                            {wo.progressPhotoDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxPhoto({
+                                    url: wo.progressPhotoDataUrl!,
+                                    label: `Foto Proses · ${wo.department}${wo.roomNumber ? ` (${wo.roomNumber})` : ''}`,
+                                  })
+                                }
+                                className="group flex flex-col items-start gap-1 text-left"
+                              >
+                                <img
+                                  src={wo.progressPhotoDataUrl}
+                                  alt="Foto proses WO"
+                                  className="w-20 h-20 rounded-xl object-cover border border-amber-400/40 group-hover:border-[#D4A853] transition-colors"
+                                />
+                                <span className="text-[10px] font-semibold text-amber-300">
+                                  Foto Proses
+                                </span>
+                              </button>
+                            )}
+                            {wo.donePhotoDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxPhoto({
+                                    url: wo.donePhotoDataUrl!,
+                                    label: `Foto Selesai · ${wo.department}${wo.roomNumber ? ` (${wo.roomNumber})` : ''}`,
+                                  })
+                                }
+                                className="group flex flex-col items-start gap-1 text-left"
+                              >
+                                <img
+                                  src={wo.donePhotoDataUrl}
+                                  alt="Foto selesai WO"
+                                  className="w-20 h-20 rounded-xl object-cover border border-emerald-400/40 group-hover:border-emerald-300 transition-colors"
+                                />
+                                <span className="text-[10px] font-semibold text-emerald-300">
+                                  Foto Selesai
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400 tabular-nums">
                           <span>
                             {formatDateTime(wo.createdAt)} · Oleh {wo.createdByName} (
@@ -1035,19 +1230,73 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
                             ))}
                         </div>
 
-                        {canUpdateStatus && wo.status !== 'done' && (
-                          <input
-                            type="text"
-                            value={statusNotes[wo.id] ?? wo.statusNote ?? ''}
-                            onChange={(e) =>
-                              setStatusNotes((prev) => ({
-                                ...prev,
-                                [wo.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="Catatan pengerjaan dept (opsional)..."
-                            className="w-full sm:w-64 min-h-[34px] px-3 py-1 rounded-xl border border-[#254578] bg-[#071122] text-[11px] text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-                          />
+                        {canUpdateStatus && (
+                          <div className="flex flex-col sm:items-end gap-1.5 w-full sm:w-64">
+                            <input
+                              type="text"
+                              value={statusNotes[wo.id] ?? wo.statusNote ?? ''}
+                              onChange={(e) =>
+                                setStatusNotes((prev) => ({
+                                  ...prev,
+                                  [wo.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Catatan pengerjaan dept (opsional)..."
+                              className="w-full min-h-[34px] px-3 py-1 rounded-xl border border-[#254578] bg-[#071122] text-[11px] text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+                            />
+                            <div className="flex items-center justify-end gap-2 w-full">
+                              <input
+                                type="file"
+                                accept="image/*"
+                                id={`wo-status-photo-${wo.id}`}
+                                onChange={(e) =>
+                                  void handleSelectStatusPhoto(wo.id, e)
+                                }
+                                className="hidden"
+                              />
+                              <label
+                                htmlFor={`wo-status-photo-${wo.id}`}
+                                className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-xl border border-[#254578] bg-[#132B52] hover:bg-[#193768] text-[11px] font-semibold text-slate-200 cursor-pointer"
+                              >
+                                {compressingStatusId === wo.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin text-[#E7C675]" />
+                                ) : (
+                                  <Camera className="w-3 h-3 text-[#E7C675]" />
+                                )}
+                                <span>
+                                  {statusPhotos[wo.id]
+                                    ? 'Ganti Foto Proses/Done'
+                                    : 'Foto Proses/Done (Opsional)'}
+                                </span>
+                              </label>
+                            </div>
+                            {statusPhotos[wo.id] && (
+                              <div className="inline-flex items-center gap-2 bg-[#071122] border border-[#254578] rounded-xl p-1.5 pr-2">
+                                <img
+                                  src={statusPhotos[wo.id]}
+                                  alt="Foto update status"
+                                  className="w-10 h-10 rounded-lg object-cover border border-[#254578]"
+                                />
+                                <span className="text-[10px] text-amber-200 leading-tight">
+                                  Siap dilampirkan saat klik Proses / Done
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setStatusPhotos((prev) => {
+                                      const next = { ...prev };
+                                      delete next[wo.id];
+                                      return next;
+                                    })
+                                  }
+                                  aria-label="Hapus foto update status"
+                                  className="p-1 rounded-lg text-slate-400 hover:text-red-300"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1067,6 +1316,39 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
           workOrders={workOrders}
           operatorName={user?.name || 'Staf'}
         />
+      )}
+
+      {lightboxPhoto && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setLightboxPhoto(null)}
+        >
+          <div
+            className="relative max-w-3xl w-full bg-[#0E2242] border border-[#254578] rounded-2xl p-3 space-y-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-xs font-semibold text-white truncate">
+                {lightboxPhoto.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLightboxPhoto(null)}
+                aria-label="Tutup foto"
+                className="p-1.5 rounded-xl bg-[#132B52] text-slate-200 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={lightboxPhoto.url}
+              alt={lightboxPhoto.label}
+              className="w-full max-h-[75vh] object-contain rounded-xl bg-[#071122]"
+            />
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,6 +1,12 @@
 import crypto from 'crypto';
 
-export type ApprovalEmailTargetType = 'access_request' | 'hk_pa' | 'hk_room';
+export type ApprovalEmailTargetType =
+  | 'access_request'
+  | 'hk_pa'
+  | 'hk_room'
+  | 'hr_permit_dept'
+  | 'hr_permit_hr'
+  | 'hr_permit_security';
 
 export interface ApprovalEmailStoredConfig {
   enabled: boolean;

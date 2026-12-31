@@ -38,9 +38,21 @@ import {
 } from '../server/financeStore';
 import {
   KitchenStore,
+  buildKitchenExpiryWaMessage,
+  getKitchenWitaHour,
   getKitchenWitaNow,
+  isKitchenReminderLeader,
   type KitchenStoreDatabaseState,
 } from '../server/kitchenStore';
+import {
+  HrStore,
+  buildPermitCaptureBlock,
+  hrStageLabel,
+  type HrPermitActorInfo,
+  type HrPermitDatabaseState,
+  type HrPermitRecord,
+  type HrPermitStage,
+} from '../server/hrStore';
 import { readKitchenLabelWithGemini } from '../server/kitchenLabelReader';
 import {
   SalesStore,
@@ -578,6 +590,7 @@ export class AstonHubDO implements DurableObject {
   private hkStore!: HkStore;
   private financeStore!: FinanceStore;
   private kitchenStore!: KitchenStore;
+  private hrStore!: HrStore;
   private salesStore!: SalesStore;
 
   private fleetSseClients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
@@ -787,6 +800,17 @@ export class AstonHubDO implements DurableObject {
         initialState: storedKitchen ?? null,
         onChange: (state) => {
           void this.ctx.storage.put('kitchenState', state);
+        },
+      });
+
+      this.initPhase = 'hrStore';
+      const storedHr =
+        await this.ctx.storage.get<HrPermitDatabaseState>('hrState');
+      this.hrStore = new HrStore({
+        skipDisk: true,
+        initialState: storedHr ?? undefined,
+        onChange: (state) => {
+          void this.ctx.storage.put('hrState', state);
         },
       });
 
@@ -2134,6 +2158,213 @@ export class AstonHubDO implements DurableObject {
     } catch {
       // Non-blocking
     }
+  }
+
+  private kitchenWaLastFailAt = 0;
+
+  private async runKitchenExpiryWaReminderSweep(): Promise<void> {
+    if (Date.now() - this.kitchenWaLastFailAt < 15 * 60 * 1000) return;
+    try {
+      const now = new Date();
+      if (getKitchenWitaHour(now) < 7) return;
+      const snap = this.kitchenStore.getSnapshot();
+      const expiring = snap.items.filter(
+        (it) =>
+          it.status === 'active' &&
+          it.qty > 0 &&
+          (it.expiryStatus === 'expired' || it.expiryStatus === 'urgent')
+      );
+      if (expiring.length === 0) return;
+
+      const unsent = expiring.filter((it) => {
+        const key = `${snap.todayDate}__${it.id}__${it.expiryDate || 'na'}__${it.expiryStatus}`;
+        return !this.kitchenStore.hasWaReminderBeenSent(key);
+      });
+      if (unsent.length === 0) return;
+
+      const waGateway = this.foStore.getWaGatewayConfig();
+      const leaders = this.findApprovalLeaderPhones(isKitchenReminderLeader);
+      if (leaders.length === 0) return;
+
+      const cfg = this.getApprovalEmailConfig();
+      const baseUrl = (cfg.appBaseUrl || 'https://astonim.my.id').replace(
+        /\/+$/,
+        ''
+      );
+      const message = buildKitchenExpiryWaMessage(
+        unsent,
+        snap.todayDate,
+        baseUrl
+      );
+      const envFallback = {
+        fonnteToken: this.env.FONNTE_TOKEN,
+        webhookUrl: this.env.WA_GATEWAY_URL,
+        webhookToken: this.env.WA_GATEWAY_TOKEN,
+      };
+      const results = await Promise.allSettled(
+        leaders.map((leader) =>
+          sendDirectWhatsAppText({
+            targetPhone: leader.phone,
+            message,
+            gateway: waGateway,
+            envFallback,
+          })
+        )
+      );
+      const anySent = results.some(
+        (r) => r.status === 'fulfilled' && r.value.ok
+      );
+      if (anySent) {
+        this.kitchenStore.markWaRemindersSent(
+          unsent.map(
+            (it) =>
+              `${snap.todayDate}__${it.id}__${it.expiryDate || 'na'}__${it.expiryStatus}`
+          )
+        );
+        this.kitchenWaLastFailAt = 0;
+      } else {
+        this.kitchenWaLastFailAt = Date.now();
+      }
+    } catch {
+      this.kitchenWaLastFailAt = Date.now();
+    }
+  }
+
+  private hrDeptMatches(userDept?: string, permitDept?: string): boolean {
+    return this.hrStore.leaderDeptMatches(userDept, permitDept);
+  }
+
+  private canUserApproveHrStage(
+    user: { department?: string; isOwner?: boolean; isDepartmentAdmin?: boolean; permissions: string[] },
+    stage: HrPermitStage,
+    permitDept: string
+  ): boolean {
+    if (user.isOwner) return true;
+    if (stage === 'dept') {
+      if (user.permissions.includes('hr-dept-head')) {
+        return !user.department || this.hrDeptMatches(user.department, permitDept);
+      }
+      return Boolean(user.isDepartmentAdmin) && this.hrDeptMatches(user.department, permitDept);
+    }
+    if (stage === 'hr') return user.permissions.includes('hr-approver');
+    return user.permissions.includes('hr-security');
+  }
+
+  private async sendHrPermitRequesterWa(
+    permit: HrPermitRecord,
+    outcome: 'approved' | 'rejected'
+  ): Promise<void> {
+    const phone = (permit.requesterWhatsapp || '').trim();
+    if (!phone) return;
+    try {
+      const waGateway = this.foStore.getWaGatewayConfig();
+      const envFallback = {
+        fonnteToken: this.env.FONNTE_TOKEN,
+        webhookUrl: this.env.WA_GATEWAY_URL,
+        webhookToken: this.env.WA_GATEWAY_TOKEN,
+      };
+      const message =
+        outcome === 'approved'
+          ? [
+              '*ASTON INN MATARAM — EOP PERMIT DISETUJUI*',
+              `✅ Permit *${permit.permitNumber}* telah *DISETUJUI LENGKAP* oleh Dept Head, HR, dan Security.`,
+              '',
+              `• Nama: ${permit.employeeName}`,
+              `• Posisi / Dept: ${permit.position} / ${permit.department}`,
+              `• Tanggal: ${permit.date}`,
+              `• Time Out: ${permit.timeOut} WITA`,
+              `• Durasi: ${permit.durationAllowed}`,
+              `• Alasan: ${permit.reason}`,
+              '',
+              `✓ Dept Head: ${permit.deptApproval.decidedByName || '-'}`,
+              `✓ HR Dept: ${permit.hrApproval.decidedByName || '-'}`,
+              `✓ Security: ${permit.securityApproval.decidedByName || '-'}`,
+              '',
+              'Silakan tunjukkan pesan ini di Pos Security saat keluar hotel.',
+            ].join('\n')
+          : [
+              '*ASTON INN MATARAM — EOP PERMIT DITOLAK*',
+              `❌ Mohon maaf, permit *${permit.permitNumber}* *DITOLAK*.`,
+              '',
+              `• Nama: ${permit.employeeName}`,
+              `• Posisi / Dept: ${permit.position} / ${permit.department}`,
+              `• Tanggal / Jam: ${permit.date} (${permit.timeOut} WITA)`,
+              `• Ditolak pada tahap: ${permit.rejectedStage ? hrStageLabel(permit.rejectedStage) : '-'}`,
+              `• Oleh: ${permit.rejectedByName || '-'}`,
+              ...(permit.rejectNote ? [`• Catatan: ${permit.rejectNote}`] : []),
+              '',
+              'Silakan hubungi leader/HR terkait atau ajukan ulang bila diperlukan.',
+            ].join('\n');
+      await sendDirectWhatsAppText({
+        targetPhone: phone,
+        message,
+        gateway: waGateway,
+        envFallback,
+        metadata: { approvalType: `hr_permit_${outcome}`, targetId: permit.id },
+      });
+    } catch {
+      // Ignore WA send errors so approval response succeeds
+    }
+  }
+
+  private async dispatchHrPermitStageWa(
+    permit: HrPermitRecord,
+    stage: HrPermitStage
+  ): Promise<void> {
+    const approvalType: ApprovalEmailTargetType =
+      stage === 'dept'
+        ? 'hr_permit_dept'
+        : stage === 'hr'
+          ? 'hr_permit_hr'
+          : 'hr_permit_security';
+
+    const primaryMatcher = (u: PublicUserAccessRecord) => {
+      if (!u.isActive) return false;
+      if (u.isOwner) return true;
+      if (stage === 'dept') {
+        if (u.permissions.includes('hr-dept-head')) {
+          return !u.department || this.hrDeptMatches(u.department, permit.department);
+        }
+        return Boolean(u.isDepartmentAdmin) && this.hrDeptMatches(u.department, permit.department);
+      }
+      if (stage === 'hr') return u.permissions.includes('hr-approver');
+      return u.permissions.includes('hr-security');
+    };
+
+    const hasMatchedPhone = this.findApprovalLeaderPhones(primaryMatcher).length > 0;
+    const matcher =
+      stage === 'dept' && !hasMatchedPhone
+        ? (u: PublicUserAccessRecord) =>
+            Boolean(u.isActive && (u.isOwner || u.permissions.includes('hr-approver')))
+        : primaryMatcher;
+
+    const stageNumber = stage === 'dept' ? '1/3' : stage === 'hr' ? '2/3' : '3/3';
+    const stageTitle = hrStageLabel(stage);
+
+    await this.sendApprovalEmailForTarget({
+      type: approvalType,
+      targetId: permit.id,
+      badge: `HR Permit (EOP) · Tahap ${stageNumber}`,
+      title: `Approval ${stageTitle} — ${permit.employeeName}`,
+      summary: `${permit.permitNumber} · ${permit.employeeName} (${permit.department})`,
+      subject: `[EOP ${permit.permitNumber}] Approval ${stageTitle} — ${permit.employeeName}`,
+      rows: [
+        { label: 'No. Permit', value: permit.permitNumber },
+        { label: 'Nama', value: permit.employeeName },
+        { label: 'Position / Dept', value: `${permit.position} / ${permit.department}` },
+        { label: 'Tanggal & Time Out', value: `${permit.date} · ${permit.timeOut} WITA` },
+        { label: 'Durasi', value: permit.durationAllowed },
+        { label: 'Alasan', value: permit.reason },
+      ],
+      note:
+        stage === 'dept'
+          ? 'Tahap 1/3: Jika disetujui, otomatis diteruskan ke HR Department.'
+          : stage === 'hr'
+            ? 'Tahap 2/3: Department Head telah menyetujui. Jika disetujui, otomatis diteruskan ke Security.'
+            : 'Tahap 3/3 (Final): Dept Head & HR telah menyetujui. Jika disetujui, pemohon otomatis menerima konfirmasi WA.',
+      captureBlock: buildPermitCaptureBlock(permit),
+      matcher,
+    });
   }
 
   private getDashboardSheetsStoredConfig(): SheetsSyncStoredConfig {
@@ -5066,6 +5297,60 @@ export class AstonHubDO implements DurableObject {
             { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
           );
         }
+        if (
+          payload.type === 'hr_permit_dept' ||
+          payload.type === 'hr_permit_hr' ||
+          payload.type === 'hr_permit_security'
+        ) {
+          const stage: HrPermitStage =
+            payload.type === 'hr_permit_dept'
+              ? 'dept'
+              : payload.type === 'hr_permit_hr'
+                ? 'hr'
+                : 'security';
+          const hrActor: HrPermitActorInfo = {
+            userKey: `${channelLabel.toLowerCase()}:${(payload.approverEmail || 'leader').toLowerCase()}`,
+            displayName: approverLabel,
+            department: hrStageLabel(stage),
+          };
+          const decisionResult = this.hrStore.decideStage(
+            payload.targetId,
+            stage,
+            isReject ? 'reject' : 'approve',
+            hrActor,
+            isReject
+              ? `Ditolak melalui ${channelLabel} Approval`
+              : `Disetujui melalui ${channelLabel} Approval`
+          );
+          markPairUsed();
+          this.ctx.waitUntil(this.hrStore.autoSyncToGoogleSheetsIfEnabled());
+          if (decisionResult.nextStage) {
+            this.ctx.waitUntil(
+              this.dispatchHrPermitStageWa(decisionResult.permit, decisionResult.nextStage)
+            );
+          } else if (decisionResult.finalOutcome) {
+            this.ctx.waitUntil(
+              this.sendHrPermitRequesterWa(decisionResult.permit, decisionResult.finalOutcome)
+            );
+          }
+          const stageName = hrStageLabel(stage);
+          const nextLabel = decisionResult.nextStage
+            ? ` Diteruskan ke tahap ${hrStageLabel(decisionResult.nextStage)} via WhatsApp.`
+            : decisionResult.finalOutcome === 'approved'
+              ? ' Seluruh tahap selesai — konfirmasi persetujuan telah dikirim ke WhatsApp pemohon.'
+              : ' Notifikasi penolakan telah dikirim ke WhatsApp pemohon.';
+          return new Response(
+            renderApprovalResultPage({
+              ok: true,
+              title: isReject
+                ? `Permit Ditolak (${stageName})`
+                : `Permit Disetujui (${stageName})`,
+              message: `EOP ${decisionResult.permit.permitNumber} atas nama ${decisionResult.permit.employeeName} berhasil di-${isReject ? 'tolak' : 'approve'} oleh ${stageName}.${nextLabel}`,
+              appUrl: baseUrl,
+            }),
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
+        }
         throw new Error('Jenis approval tidak dikenali.');
       } catch (err) {
         return new Response(
@@ -6024,6 +6309,7 @@ export class AstonHubDO implements DurableObject {
             mod: modSnap.sheetsSync ?? null,
             sales: this.salesStore.getPublicSheetsSyncConfig(),
             finance: financeSnap.sheetsSync ?? null,
+            'hr-permit': this.hrStore.getPublicSheetsSyncConfig(),
             tv: fleetSnap.sheetsSync ?? null,
           },
         });
@@ -6625,13 +6911,15 @@ export class AstonHubDO implements DurableObject {
       const body = (await request.json().catch(() => ({}))) as {
         status?: string;
         note?: string;
+        photoDataUrl?: string;
       };
       try {
         const updated = this.foStore.updateWorkOrderStatus(
           id,
           String(body.status || '').trim() as WorkOrderStatus,
           typeof body.note === 'string' ? body.note : undefined,
-          this.toFoActor(authUser)
+          this.toFoActor(authUser),
+          typeof body.photoDataUrl === 'string' ? body.photoDataUrl : undefined
         );
         if (!updated) {
           return jsonResponse({ error: 'Work Order tidak ditemukan.' }, 404);
@@ -10840,6 +11128,301 @@ export class AstonHubDO implements DurableObject {
     }
 
     // ------------------------------------------------------------------------
+    // HR — Employee Official Permit (EOP) + Sequential 3-Stage WA Approval
+    // ------------------------------------------------------------------------
+    if (pathname.startsWith('/api/hr/permits')) {
+      const HR_ALL_PERMS: MenuPermissionKey[] = [
+        'hr-permit',
+        'hr-dept-head',
+        'hr-approver',
+        'hr-security',
+      ];
+      if (pathname === '/api/hr/permits' && method === 'GET') {
+        const { user: authUser, errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          HR_ALL_PERMS
+        );
+        if (errorResponse || !authUser) return errorResponse!;
+        const canManageSheets = Boolean(
+          authUser.isOwner || authUser.permissions.includes('users')
+        );
+        return jsonResponse({
+          ok: true,
+          ...this.hrStore.getSnapshot(canManageSheets),
+        });
+      }
+
+      if (pathname === '/api/hr/permits' && method === 'POST') {
+        const { user: authUser, errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          HR_ALL_PERMS
+        );
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+          const permit = this.hrStore.createPermit(
+            {
+              date: typeof body.date === 'string' ? body.date : undefined,
+              employeeName: String(body.employeeName || ''),
+              position: String(body.position || ''),
+              department: String(body.department || authUser.department || ''),
+              timeOut: String(body.timeOut || ''),
+              reason: String(body.reason || ''),
+              durationAllowed: String(body.durationAllowed || ''),
+              requesterWhatsapp:
+                typeof body.requesterWhatsapp === 'string' && body.requesterWhatsapp.trim()
+                  ? body.requesterWhatsapp
+                  : authUser.whatsappNumber || '',
+            },
+            {
+              userKey: authUser.username || authUser.email,
+              displayName: authUser.name,
+              department: authUser.department || '-',
+            }
+          );
+          this.ctx.waitUntil(this.dispatchHrPermitStageWa(permit, 'dept'));
+          this.ctx.waitUntil(this.hrStore.autoSyncToGoogleSheetsIfEnabled());
+          return jsonResponse(
+            {
+              ok: true,
+              permit,
+              snapshot: this.hrStore.getSnapshot(false),
+            },
+            201
+          );
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal membuat pengajuan Permit (EOP).',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/hr/permits/sheets/config' && method === 'POST') {
+        const { errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          ['hr-approver', 'users']
+        );
+        if (errorResponse) return errorResponse;
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+          const config = this.hrStore.updateSheetsSyncConfig({
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+            scriptUrl: typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+            webAppUrl: typeof body.webAppUrl === 'string' ? body.webAppUrl : undefined,
+            scriptSecret: typeof body.scriptSecret === 'string' ? body.scriptSecret : undefined,
+            secretKey: typeof body.secretKey === 'string' ? body.secretKey : undefined,
+            clearSecret: Boolean(body.clearSecret),
+          });
+          return jsonResponse({ ok: true, sheetsSync: config });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menyimpan konfigurasi Spreadsheet HR Permit.',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/hr/permits/sheets/test' && method === 'POST') {
+        const { errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          ['hr-approver', 'users']
+        );
+        if (errorResponse) return errorResponse;
+        const result = await this.hrStore.testGoogleSheetsConnection();
+        return jsonResponse(result, result.ok ? 200 : 400);
+      }
+
+      if (pathname === '/api/hr/permits/sheets/sync' && method === 'POST') {
+        const { errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          ['hr-approver', 'users']
+        );
+        if (errorResponse) return errorResponse;
+        const result = await this.hrStore.syncToGoogleSheetsNow();
+        return jsonResponse(
+          {
+            ...result,
+            sheetsSync: this.hrStore.getPublicSheetsSyncConfig(),
+          },
+          result.ok ? 200 : 400
+        );
+      }
+
+      if (pathname === '/api/hr/permits/dept-rules' && method === 'PUT') {
+        const { user: authUser, errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          ['hr-approver', 'users']
+        );
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+          const rawRules = Array.isArray(body.rules) ? body.rules : [];
+          const saved = this.hrStore.updateDeptApproverRules(
+            rawRules as Array<{ employeeDepartment: string; leaderDepartment: string }>,
+            {
+              userKey: authUser.username || authUser.email,
+              displayName: authUser.name,
+              department: authUser.department || '-',
+            }
+          );
+          return jsonResponse({ ok: true, deptApproverRules: saved });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menyimpan aturan leader lintas departemen.',
+            },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/hr/permits/sheets/pull' && method === 'POST') {
+        const { errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          ['hr-approver', 'users']
+        );
+        if (errorResponse) return errorResponse;
+        const result = await this.hrStore.pullFromGoogleSheets();
+        return jsonResponse(
+          {
+            ...result,
+            state: this.hrStore.getSnapshot(true),
+          },
+          result.ok ? 200 : 400
+        );
+      }
+
+      if (pathname.endsWith('/decide') && method === 'POST') {
+        const { user: authUser, errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          HR_ALL_PERMS
+        );
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const id = decodeURIComponent(
+            pathname.slice('/api/hr/permits/'.length, pathname.length - '/decide'.length)
+          ).trim();
+          const permit = this.hrStore.getPermitById(id);
+          if (!permit) {
+            return jsonResponse({ error: 'Data Permit (EOP) tidak ditemukan.' }, 404);
+          }
+          const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+          const rawStage = String(body.stage || '').trim();
+          const stage: HrPermitStage | null =
+            rawStage === 'dept' || rawStage === 'hr' || rawStage === 'security'
+              ? rawStage
+              : null;
+          if (!stage) {
+            return jsonResponse({ error: 'Tahap approval tidak valid.' }, 400);
+          }
+          const rawDecision = String(body.decision || '').trim();
+          if (rawDecision !== 'approve' && rawDecision !== 'reject') {
+            return jsonResponse({ error: 'Keputusan harus approve atau reject.' }, 400);
+          }
+          if (!this.canUserApproveHrStage(authUser, stage, permit.department)) {
+            return jsonResponse(
+              {
+                error: `Anda tidak memiliki izin untuk memproses tahap ${hrStageLabel(stage)} pada departemen ${permit.department}.`,
+              },
+              403
+            );
+          }
+          const note = typeof body.note === 'string' ? body.note : undefined;
+          const result = this.hrStore.decideStage(
+            id,
+            stage,
+            rawDecision,
+            {
+              userKey: authUser.username || authUser.email,
+              displayName: authUser.name,
+              department: authUser.department || '-',
+            },
+            note
+          );
+          if (result.nextStage) {
+            this.ctx.waitUntil(this.dispatchHrPermitStageWa(result.permit, result.nextStage));
+          } else if (result.finalOutcome) {
+            this.ctx.waitUntil(this.sendHrPermitRequesterWa(result.permit, result.finalOutcome));
+          }
+          this.ctx.waitUntil(this.hrStore.autoSyncToGoogleSheetsIfEnabled());
+          return jsonResponse({
+            ok: true,
+            permit: result.permit,
+            nextStage: result.nextStage,
+            finalOutcome: result.finalOutcome,
+            snapshot: this.hrStore.getSnapshot(false),
+          });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error: err instanceof Error ? err.message : 'Gagal memproses keputusan Permit.',
+            },
+            400
+          );
+        }
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/api/hr/permits/')) {
+        const { user: authUser, errorResponse } = await this.requireAnyMenuPermission(
+          request,
+          HR_ALL_PERMS
+        );
+        if (errorResponse || !authUser) return errorResponse!;
+        try {
+          const id = decodeURIComponent(pathname.slice('/api/hr/permits/'.length)).trim();
+          const existing = this.hrStore.getPermitById(id);
+          if (!existing) {
+            return jsonResponse({ error: 'Data Permit (EOP) tidak ditemukan.' }, 404);
+          }
+          const actorKey = authUser.username || authUser.email;
+          const canDelete =
+            authUser.isOwner ||
+            authUser.permissions.includes('hr-approver') ||
+            (existing.createdByKey === actorKey && existing.status === 'pending_dept');
+          if (!canDelete) {
+            return jsonResponse(
+              {
+                error:
+                  'Hanya HR Approver, Owner, atau pembuat (sebelum diproses) yang dapat menghapus permit ini.',
+              },
+              403
+            );
+          }
+          const removed = this.hrStore.deletePermit(id, {
+            userKey: actorKey,
+            displayName: authUser.name,
+            department: authUser.department || '-',
+          });
+          this.ctx.waitUntil(this.hrStore.autoSyncToGoogleSheetsIfEnabled());
+          return jsonResponse({
+            ok: true,
+            deletedId: removed.id,
+            snapshot: this.hrStore.getSnapshot(false),
+          });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Gagal menghapus data Permit.' },
+            400
+          );
+        }
+      }
+    }
+
+    // ------------------------------------------------------------------------
     // Digital Signage API & Live SSE
     // ------------------------------------------------------------------------
     if (pathname === '/api/signage/state' && method === 'GET') {
@@ -12499,5 +13082,6 @@ export class AstonHubDO implements DurableObject {
   async alarm(): Promise<void> {
     await this.ensureInitialized();
     await this.runHkPaAutoApprovalSweep();
+    await this.runKitchenExpiryWaReminderSweep();
   }
 }

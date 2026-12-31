@@ -48,6 +48,7 @@ export interface WebPushMessagePayload {
     | 'mod'
     | 'hk'
     | 'sales'
+    | 'hr'
     | 'it';
   targetSubTab?:
     | 'signage'
@@ -58,6 +59,7 @@ export interface WebPushMessagePayload {
     | 'room'
     | 'leader'
     | 'report'
+    | 'permit'
     | 'settings';
   timestamp?: string;
   requireInteraction?: boolean;

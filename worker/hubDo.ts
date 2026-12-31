@@ -66,6 +66,12 @@ import {
 } from '../server/gstoreStore';
 import { readGStoreDocumentWithGemini } from '../server/gstoreDocReader';
 import {
+  ArcadeStore,
+  type ArcadeDatabaseState,
+  type ArcadeGameType,
+  type ArcadePlayerRef,
+} from '../server/arcadeStore';
+import {
   SalesStore,
   decodeBase64ToBytes,
   encodeBytesToBase64,
@@ -606,6 +612,13 @@ export class AstonHubDO implements DurableObject {
   private financeStore!: FinanceStore;
   private kitchenStore!: KitchenStore;
   private gstoreStore!: GStoreStore;
+  private arcadeStore!: ArcadeStore;
+  private arcadeWsClients = new Set<{
+    ws: WebSocket;
+    userId: string;
+    roomCode?: string;
+  }>();
+  private arcadeTickTimer: ReturnType<typeof setInterval> | null = null;
   private hrStore!: HrStore;
   private salesStore!: SalesStore;
 
@@ -827,6 +840,18 @@ export class AstonHubDO implements DurableObject {
         initialState: storedGStore ?? null,
         onChange: (state) => {
           void this.ctx.storage.put('gstoreState', state);
+        },
+      });
+
+      this.initPhase = 'arcadeStore';
+      const storedArcade =
+        await this.ctx.storage.get<ArcadeDatabaseState>('arcadeState');
+      this.arcadeStore = new ArcadeStore({
+        skipDisk: true,
+        initialState: storedArcade ?? null,
+        hotelIpAllowlistEnv: this.env.HOTEL_IP_ALLOWLIST || '',
+        onChange: (state) => {
+          void this.ctx.storage.put('arcadeState', state);
         },
       });
 
@@ -11407,6 +11432,400 @@ export class AstonHubDO implements DurableObject {
       return jsonResponse({ error: 'Endpoint GStore tidak ditemukan.' }, 404);
     }
 
+    // =========================================================================
+    // BREAK ARCADE (Multiplayer Employees Only: UNO, Trivia, Tebak Gambar)
+    // =========================================================================
+    if (pathname.startsWith('/api/arcade/')) {
+      const getClientIp = (): string =>
+        request.headers.get('cf-connecting-ip')?.split(',')[0].trim() ||
+        request.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
+        '0.0.0.0';
+
+      const getUserId = (user: ResolvedSessionUser): string =>
+        user.username?.trim()
+          ? `staff:${user.username.trim().toLowerCase()}`
+          : `staff:${(user.email || 'user').trim().toLowerCase()}`;
+
+      const toPlayer = (user: ResolvedSessionUser, ip: string): ArcadePlayerRef => ({
+        userId: getUserId(user),
+        name: user.name || user.username || user.email || 'Karyawan',
+        department: user.department || '-',
+        ip,
+      });
+
+      const broadcastArcadeRoom = (roomCode?: string) => {
+        const lobby = this.arcadeStore.getOverviewForUser('__broadcast__').lobbyRooms;
+        const upperCode = roomCode ? roomCode.toUpperCase() : undefined;
+        for (const client of this.arcadeWsClients) {
+          try {
+            if (upperCode && client.roomCode === upperCode) {
+              const room = this.arcadeStore.getRoomProjected(upperCode, client.userId);
+              client.ws.send(
+                JSON.stringify({
+                  type: 'arcade:update',
+                  room,
+                  lobbyRooms: lobby,
+                })
+              );
+            } else {
+              client.ws.send(
+                JSON.stringify({
+                  type: 'arcade:lobby',
+                  lobbyRooms: lobby,
+                })
+              );
+            }
+          } catch {
+            this.arcadeWsClients.delete(client);
+          }
+        }
+      };
+
+      const ensureArcadeTicker = () => {
+        if (this.arcadeTickTimer) return;
+        this.arcadeTickTimer = setInterval(() => {
+          if (!this.arcadeStore.hasActivePlayingRooms()) {
+            if (this.arcadeTickTimer) {
+              clearInterval(this.arcadeTickTimer);
+              this.arcadeTickTimer = null;
+            }
+            return;
+          }
+          const changed = this.arcadeStore.tick();
+          for (const c of changed) {
+            broadcastArcadeRoom(c);
+          }
+        }, 500);
+      };
+
+      // Self-hosted SVG assets
+      if (pathname.startsWith('/api/arcade/assets/') && method === 'GET') {
+        const parts = pathname.slice('/api/arcade/assets/'.length).split('/');
+        const packKey = decodeURIComponent(parts[0] || '').slice(0, 80);
+        const itemId = decodeURIComponent(parts[1] || '').slice(0, 80);
+        const svg = this.arcadeStore.getAssetSvg(packKey, itemId);
+        if (!svg) {
+          return new Response('Asset not found', { status: 404 });
+        }
+        return new Response(svg, {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/svg+xml; charset=utf-8',
+            'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+            'Cache-Control': 'public, max-age=86400',
+          },
+        });
+      }
+
+      // Real-time WebSocket upgrade via WebSocketPair
+      if (pathname === '/api/arcade/ws') {
+        const upgrade = request.headers.get('Upgrade') || '';
+        if (upgrade.toLowerCase() !== 'websocket') {
+          return jsonResponse({ error: 'Expected WebSocket upgrade.' }, 426);
+        }
+        const tokenParam = url.searchParams.get('token') || '';
+        const cookies = parseCookieHeader(request.headers.get('cookie'));
+        const rawToken = tokenParam || cookies[SESSION_COOKIE_NAME] || '';
+        const payload = rawToken
+          ? await verifySessionToken(rawToken, this.getSessionSecret())
+          : null;
+        if (!payload) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+        const authUser = this.resolveSessionUser(payload);
+        if (!authUser.isRegistered || !authUser.isActive) {
+          return jsonResponse({ error: 'Forbidden' }, 403);
+        }
+
+        const pair = new WebSocketPair();
+        const [clientSocket, serverSocket] = Object.values(pair);
+        serverSocket.accept();
+
+        const clientEntry: { ws: WebSocket; userId: string; roomCode?: string } = {
+          ws: serverSocket,
+          userId: getUserId(authUser),
+          roomCode: url.searchParams.get('room')?.toUpperCase() || undefined,
+        };
+        this.arcadeWsClients.add(clientEntry);
+
+        const sendSync = () => {
+          try {
+            const room = clientEntry.roomCode
+              ? this.arcadeStore.getRoomProjected(
+                  clientEntry.roomCode,
+                  clientEntry.userId
+                )
+              : null;
+            serverSocket.send(
+              JSON.stringify({
+                type: 'arcade:update',
+                room,
+                lobbyRooms: this.arcadeStore.getOverviewForUser(clientEntry.userId)
+                  .lobbyRooms,
+              })
+            );
+          } catch {
+            this.arcadeWsClients.delete(clientEntry);
+          }
+        };
+        sendSync();
+        if (this.arcadeStore.hasActivePlayingRooms()) ensureArcadeTicker();
+
+        serverSocket.addEventListener('message', (evt) => {
+          try {
+            const msg = JSON.parse(String(evt.data || '{}')) as {
+              type?: string;
+              roomCode?: string;
+            };
+            if (msg.type === 'subscribe') {
+              clientEntry.roomCode = msg.roomCode
+                ? String(msg.roomCode).trim().toUpperCase()
+                : undefined;
+              sendSync();
+            } else if (msg.type === 'ping') {
+              const changed = this.arcadeStore.tick();
+              for (const c of changed) broadcastArcadeRoom(c);
+              serverSocket.send(JSON.stringify({ type: 'pong', now: Date.now() }));
+            }
+          } catch {
+            // Ignore malformed message
+          }
+        });
+        serverSocket.addEventListener('close', () => {
+          this.arcadeWsClients.delete(clientEntry);
+        });
+        serverSocket.addEventListener('error', () => {
+          this.arcadeWsClients.delete(clientEntry);
+        });
+
+        return new Response(null, { status: 101, webSocket: clientSocket });
+      }
+
+      // Tick on REST traffic too so timers stay accurate even after hibernation
+      const ticked = this.arcadeStore.tick();
+      if (ticked.length > 0) {
+        for (const c of ticked) broadcastArcadeRoom(c);
+      }
+
+      if (pathname === '/api/arcade/state' && method === 'GET') {
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        this.arcadeStore.ensureMonthlyRollover();
+        this.ctx.waitUntil(
+          this.arcadeStore.ensurePackFresh({ apiKey: this.env.GEMINI_API_KEY })
+        );
+        const access = this.arcadeStore.checkAccess(getClientIp());
+        const userId = getUserId(authUser);
+        const overview = this.arcadeStore.getOverviewForUser(userId);
+        return jsonResponse({
+          ok: true,
+          access,
+          me: {
+            userId,
+            name: authUser.name,
+            department: authUser.department || '-',
+          },
+          ...overview,
+        });
+      }
+
+      if (pathname === '/api/arcade/leaderboard' && method === 'GET') {
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        return jsonResponse({
+          ok: true,
+          leaderboard: this.arcadeStore.getLeaderboard(getUserId(authUser)),
+        });
+      }
+
+      if (pathname === '/api/arcade/rooms' && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        const access = this.arcadeStore.checkAccess(getClientIp());
+        if (!access.allowed) {
+          return jsonResponse({ error: access.reason, access }, 403);
+        }
+        const body = (await request.json().catch(() => ({}))) as { game?: string };
+        const rawGame = String(body.game || '').toLowerCase();
+        const game: ArcadeGameType =
+          rawGame === 'trivia' || rawGame === 'guess' ? rawGame : 'uno';
+        const room = this.arcadeStore.createRoom(
+          toPlayer(authUser, access.clientIp),
+          game
+        );
+        broadcastArcadeRoom(room.code);
+        return jsonResponse({ ok: true, room });
+      }
+
+      if (pathname === '/api/arcade/rooms/join' && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        const access = this.arcadeStore.checkAccess(getClientIp());
+        if (!access.allowed) {
+          return jsonResponse({ error: access.reason, access }, 403);
+        }
+        const body = (await request.json().catch(() => ({}))) as { code?: string };
+        const code = String(body.code || '').trim().toUpperCase();
+        if (!code) return jsonResponse({ error: 'Kode room wajib diisi.' }, 400);
+        try {
+          const room = this.arcadeStore.joinRoom(
+            code,
+            toPlayer(authUser, access.clientIp)
+          );
+          broadcastArcadeRoom(room.code);
+          return jsonResponse({ ok: true, room });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Gagal bergabung ke room.' },
+            400
+          );
+        }
+      }
+
+      if (pathname === '/api/arcade/config' && method === 'GET') {
+        const { errorResponse } = await this.requireMenuPermission(request, 'users');
+        if (errorResponse) return errorResponse;
+        return jsonResponse({ ok: true, config: this.arcadeStore.getConfig() });
+      }
+
+      if (pathname === '/api/arcade/config' && method === 'PUT') {
+        const { errorResponse } = await this.requireMenuPermission(request, 'users');
+        if (errorResponse) return errorResponse;
+        const body = (await request.json().catch(() => ({}))) as {
+          hotelIpAllowlist?: string[];
+          mealWindows?: Array<{ label: string; startTime: string; endTime: string }>;
+        };
+        const config = this.arcadeStore.updateConfig({
+          hotelIpAllowlist: body.hotelIpAllowlist,
+          mealWindows: body.mealWindows,
+        });
+        return jsonResponse({ ok: true, config });
+      }
+
+      if (pathname === '/api/arcade/packs/rotate' && method === 'POST') {
+        const { errorResponse } = await this.requireMenuPermission(request, 'users');
+        if (errorResponse) return errorResponse;
+        const result = await this.arcadeStore.ensurePackFresh({
+          apiKey: this.env.GEMINI_API_KEY,
+          force: true,
+        });
+        return jsonResponse({ ok: true, ...result });
+      }
+
+      if (pathname.startsWith('/api/arcade/rooms/')) {
+        const rest = pathname.slice('/api/arcade/rooms/'.length);
+        const segs = rest.split('/');
+        const code = decodeURIComponent(segs[0] || '').toUpperCase();
+        const sub = segs[1] || '';
+
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        const userId = getUserId(authUser);
+
+        if (!sub && method === 'GET') {
+          const room = this.arcadeStore.pingIp(code, userId, getClientIp());
+          if (!room) return jsonResponse({ error: 'Room tidak ditemukan.' }, 404);
+          return jsonResponse({ ok: true, room });
+        }
+
+        if (sub === 'leave' && method === 'POST') {
+          this.arcadeStore.leaveRoom(code, userId);
+          broadcastArcadeRoom(code);
+          return jsonResponse({ ok: true });
+        }
+
+        const access = this.arcadeStore.checkAccess(getClientIp());
+        if (!access.allowed) {
+          return jsonResponse({ error: access.reason, access }, 403);
+        }
+
+        try {
+          if (sub === 'opt-in' && method === 'POST') {
+            const body = (await request.json().catch(() => ({}))) as {
+              optedIn?: boolean;
+            };
+            const room = this.arcadeStore.toggleOptIn(
+              code,
+              userId,
+              typeof body.optedIn === 'boolean' ? body.optedIn : undefined
+            );
+            broadcastArcadeRoom(room.code);
+            return jsonResponse({ ok: true, room });
+          }
+
+          if (sub === 'start' && method === 'POST') {
+            const room = this.arcadeStore.startMatch(code, userId);
+            ensureArcadeTicker();
+            broadcastArcadeRoom(room.code);
+            return jsonResponse({ ok: true, room });
+          }
+
+          if (sub === 'uno' && method === 'POST') {
+            const body = (await request.json().catch(() => ({}))) as {
+              type?: string;
+              cardId?: string;
+              chosenColor?: string;
+            };
+            const rawType = String(body.type || '');
+            if (!['play', 'draw', 'pass', 'call_uno'].includes(rawType)) {
+              return jsonResponse({ error: 'Aksi UNO tidak valid.' }, 400);
+            }
+            const room = this.arcadeStore.unoAction(
+              code,
+              userId,
+              {
+                type: rawType as 'play' | 'draw' | 'pass' | 'call_uno',
+                cardId: typeof body.cardId === 'string' ? body.cardId : undefined,
+                chosenColor:
+                  typeof body.chosenColor === 'string' ? body.chosenColor : undefined,
+              },
+              access.clientIp
+            );
+            broadcastArcadeRoom(room.code);
+            return jsonResponse({ ok: true, room });
+          }
+
+          if (sub === 'trivia' && method === 'POST') {
+            const body = (await request.json().catch(() => ({}))) as {
+              optionIndex?: number;
+            };
+            const room = this.arcadeStore.triviaAnswer(
+              code,
+              userId,
+              Number(body.optionIndex),
+              access.clientIp
+            );
+            broadcastArcadeRoom(room.code);
+            return jsonResponse({ ok: true, room });
+          }
+
+          if (sub === 'guess' && method === 'POST') {
+            const body = (await request.json().catch(() => ({}))) as { text?: string };
+            const result = this.arcadeStore.guessAttempt(
+              code,
+              userId,
+              String(body.text || ''),
+              access.clientIp
+            );
+            if (!result.rateLimited) broadcastArcadeRoom(result.room.code);
+            return jsonResponse({ ok: true, ...result });
+          }
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Aksi gagal.' },
+            400
+          );
+        }
+      }
+
+      return jsonResponse({ error: 'Endpoint Break Arcade tidak ditemukan.' }, 404);
+    }
+
     if (pathname.startsWith('/api/finance/fb/')) {
       const FINANCE_FB_PERMS: MenuPermissionKey[] = [
         'finance-fb-in',
@@ -13844,5 +14263,7 @@ export class AstonHubDO implements DurableObject {
     await this.ensureInitialized();
     await this.runHkPaAutoApprovalSweep();
     await this.runKitchenExpiryWaReminderSweep();
+    this.arcadeStore.ensureMonthlyRollover();
+    await this.arcadeStore.ensurePackFresh({ apiKey: this.env.GEMINI_API_KEY });
   }
 }

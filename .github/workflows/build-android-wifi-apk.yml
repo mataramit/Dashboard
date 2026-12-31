@@ -1,0 +1,47 @@
+name: Build Android WiFi APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'android-wifi-app/**'
+      - '.github/workflows/build-android-wifi-apk.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    name: Build Aston-Mataram-Dashboard-WiFi.apk
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        working-directory: android-wifi-app
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK output
+        run: cp android-wifi-app/app/build/outputs/apk/debug/app-debug.apk Aston-Mataram-Dashboard-WiFi.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aston-Mataram-Dashboard-WiFi-apk
+          path: Aston-Mataram-Dashboard-WiFi.apk
+          retention-days: 30

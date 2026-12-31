@@ -13,6 +13,7 @@ import {
   Edit3,
   FileSpreadsheet,
   Fuel,
+  Gamepad2,
   Globe,
   History,
   KeyRound,
@@ -47,6 +48,7 @@ import { FoWorkspace, type FoSubTab } from './components/fo/FoWorkspace';
 import { HkWorkspace, type HkSubTab } from './components/hk/HkWorkspace';
 import { HrWorkspace, type HrSubTab } from './components/hr/HrWorkspace';
 import { ItWorkspace, type ItSubTab } from './components/it/ItWorkspace';
+import { BreakArcadeWorkspace } from './components/arcade/BreakArcadeWorkspace';
 import { LoginModal } from './components/LoginModal';
 import { MealWorkspace, type MealSubTab } from './components/meal/MealWorkspace';
 import { ModWorkspace, type ModTabKey } from './components/mod/ModWorkspace';
@@ -92,6 +94,7 @@ type TabKey =
   | 'finance-dept'
   | 'hr'
   | 'it'
+  | 'arcade'
   | 'request-access';
 
 const LOCALE_STORAGE_KEY = 'aston_ui_locale_v1';
@@ -145,6 +148,7 @@ const ALL_TAB_KEYS: readonly TabKey[] = [
   'finance-dept',
   'hr',
   'it',
+  'arcade',
   'request-access',
 ];
 
@@ -545,6 +549,13 @@ function AdminApp() {
         badge: itBadge > 0 ? itBadge : undefined,
       });
     }
+    if (isRegisteredActiveUser) {
+      tabs.push({
+        id: 'arcade',
+        label: 'Break Arcade',
+        icon: Gamepad2,
+      });
+    }
     if (canRequestAccess) {
       tabs.push({
         id: 'request-access',
@@ -577,6 +588,7 @@ function AdminApp() {
     canSales,
     canUsers,
     canWorkOrder,
+    isRegisteredActiveUser,
     pendingAccessCount,
     unreadByTab,
   ]);
@@ -2112,6 +2124,10 @@ function AdminApp() {
             pendingAccessCount={pendingAccessCount}
             requestedSubTab={itRequestedSubTab}
           />
+        )}
+
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'arcade' && isRegisteredActiveUser && (
+          <BreakArcadeWorkspace isAdmin={canUsers} />
         )}
       </main>
 

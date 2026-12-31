@@ -15,6 +15,7 @@ export interface Env {
   FONNTE_TOKEN?: string;
   WA_GATEWAY_URL?: string;
   WA_GATEWAY_TOKEN?: string;
+  HOTEL_IP_ALLOWLIST?: string;
 }
 
 export interface SessionTokenPayload {

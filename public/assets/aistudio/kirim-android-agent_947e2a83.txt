@@ -1,4 +1,4 @@
-===== start-adb-relay.bat =====
+﻿===== start-adb-relay.bat =====
 @echo off
 setlocal
 title DisplayGrid Hotel ADB Relay

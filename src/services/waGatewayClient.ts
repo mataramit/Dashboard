@@ -98,3 +98,56 @@ export async function resetLocalWaBotAuth(): Promise<{
   }
   return data as { ok: boolean; message: string };
 }
+
+export type WaNotificationCategory =
+  | 'hk_pa'
+  | 'hk_room'
+  | 'hr_permit_hr'
+  | 'hr_permit_security'
+  | 'kitchen_expiry'
+  | 'gstore_notice';
+
+export interface WaNotificationRules {
+  recipients: Record<WaNotificationCategory, string[]>;
+  kitchenExpiryDays: number[];
+  updatedAt?: string;
+}
+
+export interface WaSelectableUser {
+  key: string;
+  name: string;
+  department: string;
+  whatsappNumber: string;
+  hasWhatsapp: boolean;
+}
+
+export async function fetchWaNotificationRules(): Promise<{
+  rules: WaNotificationRules;
+  users: WaSelectableUser[];
+}> {
+  const res = await authFetch('/api/it/wa-gateway/notification-rules');
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memuat aturan notifikasi WhatsApp.');
+  }
+  return {
+    rules: data.rules as WaNotificationRules,
+    users: (Array.isArray(data.users) ? data.users : []) as WaSelectableUser[],
+  };
+}
+
+export async function saveWaNotificationRules(payload: {
+  recipients: Record<WaNotificationCategory, string[]>;
+  kitchenExpiryDays: number[];
+}): Promise<WaNotificationRules> {
+  const res = await authFetch('/api/it/wa-gateway/notification-rules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyimpan aturan notifikasi WhatsApp.');
+  }
+  return data.rules as WaNotificationRules;
+}

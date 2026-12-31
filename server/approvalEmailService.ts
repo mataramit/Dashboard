@@ -6,7 +6,8 @@ export type ApprovalEmailTargetType =
   | 'hk_room'
   | 'hr_permit_dept'
   | 'hr_permit_hr'
-  | 'hr_permit_security';
+  | 'hr_permit_security'
+  | 'kitchen_used';
 
 export interface ApprovalEmailStoredConfig {
   enabled: boolean;
@@ -410,6 +411,52 @@ export function renderApprovalResultPage(params: {
     <p style="font-size:13px;color:#cbd5e1;line-height:1.6;margin:0;">${safeMsg}</p>
     ${confirmForm}
     <div style="margin-top:20px;">
+      <a href="${safeAppUrl}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#132B52;border:1px solid #254578;color:#e2e8f0;text-decoration:none;font-size:12px;font-weight:600;">
+        Buka Dashboard Aplikasi
+      </a>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+export function renderKitchenUsedConfirmPage(params: {
+  itemName: string;
+  expiryDate: string | null;
+  actionToken: string;
+  appUrl?: string;
+}): string {
+  const safeName = escapeHtml(params.itemName || 'Item Kitchen Store');
+  const safeExp = escapeHtml(params.expiryDate || '-');
+  const safeToken = escapeHtml(params.actionToken);
+  const safeAppUrl = escapeHtml(
+    params.appUrl && /^https?:\/\//i.test(params.appUrl)
+      ? params.appUrl
+      : DEFAULT_BASE_URL
+  );
+  return `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Konfirmasi Sudah Digunakan — Aston Inn Mataram</title>
+</head>
+<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#071122;font-family:system-ui,-apple-system,sans-serif;color:#f8fafc;">
+  <div style="width:100%;max-width:460px;background:#0E2242;border:1px solid #254578;border-radius:18px;padding:28px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,0.45);">
+    <div style="font-size:11px;font-weight:700;letter-spacing:1.2px;color:#E7C675;text-transform:uppercase;">Aston Inn Mataram · Kitchen Store</div>
+    <h1 style="font-size:20px;font-weight:700;margin:10px 0 8px;color:#34d399;">Tandai Sudah Digunakan?</h1>
+    <p style="font-size:13px;color:#cbd5e1;line-height:1.6;margin:0;">Konfirmasi bahwa bahan berikut sudah digunakan agar tidak lagi memicu pengingat expired.</p>
+    <div style="margin-top:16px;padding:14px;border-radius:12px;background:#0B1B36;border:1px solid #254578;text-align:left;font-size:13px;color:#e2e8f0;">
+      <div><strong>Nama Item:</strong> ${safeName}</div>
+      <div style="margin-top:6px;"><strong>Use By / Exp:</strong> ${safeExp}</div>
+    </div>
+    <form method="POST" action="/api/kitchen/mark-used/execute" style="margin-top:18px;">
+      <input type="hidden" name="token" value="${safeToken}" />
+      <button type="submit" style="width:100%;min-height:46px;border:none;border-radius:12px;background:#34d399;color:#071122;font-size:14px;font-weight:700;cursor:pointer;">
+        Ya, Tandai Sudah Digunakan (Stok = 0)
+      </button>
+    </form>
+    <div style="margin-top:18px;">
       <a href="${safeAppUrl}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#132B52;border:1px solid #254578;color:#e2e8f0;text-decoration:none;font-size:12px;font-weight:600;">
         Buka Dashboard Aplikasi
       </a>

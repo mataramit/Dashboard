@@ -12,6 +12,8 @@ import {
 
 export const DEFAULT_HR_PERMIT_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1aRfEHSxqVNqEhIS_RJJJet-vK3fcyx1bx1xQIokmJL4/edit?usp=sharing';
+export const DEFAULT_HR_PERMIT_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbzfBy0UBwDJrn51obQdGIOrtuiPbb0JR5P1Wx3wEKX3KrvJGFTZLiNYmQ89LFQ-3dri/exec';
 
 export type HrPermitStatus =
   | 'pending_dept'
@@ -250,7 +252,11 @@ function makeEmptyState(): HrPermitDatabaseState {
     permits: [],
     history: [],
     deptApproverRules: DEFAULT_HR_DEPT_RULES.map((r) => ({ ...r })),
-    sheetsSync: sanitizeStoredSheetsSync(undefined),
+    sheetsSync: {
+      enabled: true,
+      scriptUrl: DEFAULT_HR_PERMIT_SCRIPT_URL,
+      scriptSecret: '',
+    },
   };
 }
 
@@ -397,6 +403,19 @@ function normalizeState(raw: unknown): HrPermitDatabaseState {
         .filter((x): x is HrPermitHistoryEntry => x !== null)
         .slice(0, MAX_HISTORY)
     : [];
+  const sanitizedSync = sanitizeStoredSheetsSync(
+    obj.sheetsSync as Partial<SheetsSyncStoredConfig> | undefined
+  );
+  const sheetsSync: SheetsSyncStoredConfig = sanitizedSync.scriptUrl
+    ? sanitizedSync
+    : {
+        ...sanitizedSync,
+        enabled:
+          (obj.sheetsSync as Partial<SheetsSyncStoredConfig> | undefined)?.enabled !== undefined
+            ? Boolean((obj.sheetsSync as Partial<SheetsSyncStoredConfig>).enabled)
+            : true,
+        scriptUrl: DEFAULT_HR_PERMIT_SCRIPT_URL,
+      };
   return {
     permits,
     history,
@@ -404,7 +423,7 @@ function normalizeState(raw: unknown): HrPermitDatabaseState {
       obj.deptApproverRules !== undefined
         ? normalizeDeptRules(obj.deptApproverRules)
         : DEFAULT_HR_DEPT_RULES.map((r) => ({ ...r })),
-    sheetsSync: sanitizeStoredSheetsSync(obj.sheetsSync as Partial<SheetsSyncStoredConfig> | undefined),
+    sheetsSync,
   };
 }
 

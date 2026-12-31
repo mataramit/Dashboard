@@ -61,6 +61,7 @@ import {
   type CarLogDirection,
   type FoActorInfo,
   type OfferHandleStatus,
+  type WaNotificationCategory,
   type WorkOrderStatus,
 } from './server/foStore.ts';
 import {
@@ -91,6 +92,15 @@ import {
   isKitchenReminderLeader,
   kitchenStore,
 } from './server/kitchenStore.ts';
+import {
+  buildGStoreOutNoticeHtml,
+  buildGStoreOutNoticeMessage,
+  gstoreStore,
+  isGStoreDefaultNoticeUser,
+  type GStoreActor,
+  type GStoreBatchEntry,
+} from './server/gstoreStore.ts';
+import { readGStoreDocumentWithGemini } from './server/gstoreDocReader.ts';
 import {
   buildPermitCaptureBlock,
   hrStageLabel,
@@ -135,6 +145,7 @@ import {
   isValidAppsScriptUrl,
   parseEmailList,
   renderApprovalResultPage,
+  renderKitchenUsedConfirmPage,
   sendViaApprovalAppsScript,
   signApprovalToken,
   verifyApprovalToken,
@@ -2717,6 +2728,88 @@ async function startServer() {
     }
   );
 
+  const getUserRuleKey = (u: { email?: string; username?: string }): string =>
+    String(u.email || u.username || '').trim().toLowerCase();
+
+  const matchesWaRuleRecipient = (
+    category: WaNotificationCategory,
+    fallbackMatcher: (u: ReturnType<typeof usersStore.listUsers>[number]) => boolean
+  ): ((u: ReturnType<typeof usersStore.listUsers>[number]) => boolean) => {
+    const selected = foStore.getWaNotificationRules().recipients[category] || [];
+    if (selected.length === 0) return fallbackMatcher;
+    const selectedSet = new Set(selected.map((k) => k.trim().toLowerCase()));
+    return (u) => {
+      if (!u.isActive) return false;
+      const emailKey = String(u.email || '').trim().toLowerCase();
+      const userKey = String(u.username || '').trim().toLowerCase();
+      const contactKey = String(u.contactEmail || '').trim().toLowerCase();
+      return Boolean(
+        (emailKey && selectedSet.has(emailKey)) ||
+        (userKey && selectedSet.has(userKey)) ||
+        (contactKey && selectedSet.has(contactKey))
+      );
+    };
+  };
+
+  app.get(
+    '/api/it/wa-gateway/notification-rules',
+    requireMenuPermission('users'),
+    (_req, res) => {
+      const rules = foStore.getWaNotificationRules();
+      const users = usersStore
+        .listUsers()
+        .filter((u) => u.isActive)
+        .map((u) => ({
+          key: getUserRuleKey(u),
+          name: u.displayName || u.username || u.email || 'User',
+          department: u.department || '-',
+          whatsappNumber: u.whatsappNumber || '',
+          hasWhatsapp: Boolean(
+            String(u.whatsappNumber || '').replace(/\D/g, '').length >= 8
+          ),
+        }))
+        .filter((u) => u.key)
+        .sort((a, b) => a.name.localeCompare(b.name));
+      res.json({ ok: true, rules, users });
+    }
+  );
+
+  app.post(
+    '/api/it/wa-gateway/notification-rules',
+    requireMenuPermission('users'),
+    (req, res) => {
+      try {
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        const authUser = (
+          req as express.Request & { authUser?: ResolvedSessionUser }
+        ).authUser;
+        const actor = authUser ? toFoActor(authUser) : undefined;
+        const saved = foStore.updateWaNotificationRules(
+          {
+            recipients:
+              body.recipients && typeof body.recipients === 'object'
+                ? (body.recipients as Partial<
+                    Record<WaNotificationCategory, string[]>
+                  >)
+                : undefined,
+            kitchenExpiryDays: Array.isArray(body.kitchenExpiryDays)
+              ? body.kitchenExpiryDays.map((n: unknown) => Number(n))
+              : undefined,
+          },
+          actor
+        );
+        res.json({ ok: true, rules: saved });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyimpan aturan notifikasi WhatsApp.',
+        });
+      }
+    }
+  );
+
   app.get(
     '/api/it/wa-gateway/health',
     requireMenuPermission('users'),
@@ -3309,6 +3402,148 @@ async function startServer() {
     handleApprovalLinkExecute
   );
 
+  app.get('/api/kitchen/mark-used', (req, res) => {
+    const token =
+      typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const cfg = usersStore.getApprovalEmailConfig();
+    const baseUrl = (cfg.appBaseUrl || 'https://astonim.my.id').replace(/\/+$/, '');
+    const verified = verifyApprovalToken(token, cfg.secretToken);
+    if (!verified.ok || verified.payload.type !== 'kitchen_used') {
+      res
+        .status(400)
+        .type('html')
+        .send(
+          renderApprovalResultPage({
+            ok: false,
+            title: 'Tautan Tidak Valid',
+            message: verified.ok
+              ? 'Jenis tautan tidak sesuai.'
+              : verified.error,
+            appUrl: baseUrl,
+          })
+        );
+      return;
+    }
+    if (usersStore.isApprovalNonceUsed(verified.payload.jti)) {
+      res
+        .status(200)
+        .type('html')
+        .send(
+          renderApprovalResultPage({
+            ok: true,
+            title: 'Sudah Ditandai Digunakan',
+            message: `Item "${verified.payload.summary}" sudah ditandai habis/digunakan sebelumnya.`,
+            appUrl: baseUrl,
+          })
+        );
+      return;
+    }
+    const existingItem = kitchenStore
+      .getSnapshot()
+      .items.find((it) => it.id === verified.payload.targetId);
+    if (existingItem && (existingItem.status === 'used' || existingItem.qty <= 0)) {
+      res
+        .status(200)
+        .type('html')
+        .send(
+          renderApprovalResultPage({
+            ok: true,
+            title: 'Item Sudah Habis',
+            message: `Item "${existingItem.itemName}" sudah berstatus digunakan/habis di Kitchen Store.`,
+            appUrl: baseUrl,
+          })
+        );
+      return;
+    }
+    res
+      .status(200)
+      .type('html')
+      .send(
+        renderKitchenUsedConfirmPage({
+          itemName: existingItem?.itemName || verified.payload.summary,
+          expiryDate: existingItem?.expiryDate ?? verified.payload.meta ?? null,
+          actionToken: token,
+          appUrl: baseUrl,
+        })
+      );
+  });
+
+  app.post(
+    '/api/kitchen/mark-used/execute',
+    express.urlencoded({ extended: false }),
+    (req, res) => {
+      const token =
+        typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+      const cfg = usersStore.getApprovalEmailConfig();
+      const baseUrl = (cfg.appBaseUrl || 'https://astonim.my.id').replace(/\/+$/, '');
+      const verified = verifyApprovalToken(token, cfg.secretToken);
+      if (!verified.ok || verified.payload.type !== 'kitchen_used') {
+        res
+          .status(400)
+          .type('html')
+          .send(
+            renderApprovalResultPage({
+              ok: false,
+              title: 'Tautan Tidak Valid',
+              message: verified.ok
+                ? 'Jenis tautan tidak sesuai.'
+                : verified.error,
+              appUrl: baseUrl,
+            })
+          );
+        return;
+      }
+      if (usersStore.isApprovalNonceUsed(verified.payload.jti)) {
+        res
+          .status(200)
+          .type('html')
+          .send(
+            renderApprovalResultPage({
+              ok: true,
+              title: 'Sudah Diproses',
+              message: `Item "${verified.payload.summary}" sudah ditandai habis/digunakan sebelumnya.`,
+              appUrl: baseUrl,
+            })
+          );
+        return;
+      }
+      try {
+        const updated = kitchenStore.markItemUsedById(verified.payload.targetId, {
+          userKey: 'wa:kitchen-used',
+          displayName: verified.payload.approverName || 'Leader (WhatsApp)',
+          department: 'Kitchen',
+        });
+        usersStore.markApprovalNonceUsed(verified.payload.jti);
+        res
+          .status(200)
+          .type('html')
+          .send(
+            renderApprovalResultPage({
+              ok: true,
+              title: 'Berhasil Ditandai Sudah Digunakan',
+              message: `Item "${updated.itemName}" telah ditandai sudah digunakan (stok = 0) dan tidak akan memicu pengingat expired lagi.`,
+              appUrl: baseUrl,
+            })
+          );
+      } catch (err) {
+        res
+          .status(400)
+          .type('html')
+          .send(
+            renderApprovalResultPage({
+              ok: false,
+              title: 'Gagal Memperbarui Item',
+              message:
+                err instanceof Error
+                  ? err.message
+                  : 'Item tidak ditemukan atau sudah dihapus.',
+              appUrl: baseUrl,
+            })
+          );
+      }
+    }
+  );
+
   app.post(
     '/api/access-requests/:id/approve',
     requireMenuPermission('users'),
@@ -3505,6 +3740,7 @@ async function startServer() {
           mod: modSnap.sheetsSync ?? null,
           sales: salesStore.getPublicSheetsSyncConfig(),
           finance: financeSnap.sheetsSync ?? null,
+          'finance-gstore': gstoreStore.getPublicSheetsSyncConfig(),
           'hr-permit': hrStore.getPublicSheetsSyncConfig(),
           tv: fleetSnap.sheetsSync ?? null,
         },
@@ -6096,11 +6332,102 @@ async function startServer() {
         ],
         captureBlock: buildHkRoomCaptureBlock(result.inspection),
         note: 'Silakan tinjau ringkasan di atas lalu pilih Approve atau Unapprove.',
-        matcher: (u) => u.isOwner || u.permissions.includes('hk-room-leader'),
+        matcher: matchesWaRuleRecipient(
+          'hk_room',
+          (u) => u.isOwner || u.permissions.includes('hk-room-leader')
+        ),
       });
+
+      // Auto-create Engineering Work Order for every item with status "no"
+      const noItems = (result.inspection.orderedItems || []).filter(
+        (it) => it.status === 'no'
+      );
+      let createdWorkOrdersCount = 0;
+      if (noItems.length > 0) {
+        const photoDataUrlById = new Map<string, string>();
+        for (const ph of result.photosToSave) {
+          const url = `data:${ph.mimeType};base64,${ph.base64}`;
+          if (url.length <= 360_000) {
+            photoDataUrlById.set(ph.photoId, url);
+          }
+        }
+        const depts = foStore.getPublicSettings().departments || [];
+        const engDept =
+          depts.find((d) => /\b(eng|engineering|maintenance)\b/i.test(d)) ||
+          'Engineering';
+        const woActor = toFoActor(authUser);
+        const engAdmins = usersStore
+          .findDepartmentAdmins(engDept)
+          .filter((a) => Boolean(a.whatsappNumber))
+          .map((a) => ({
+            displayName: a.displayName,
+            whatsappNumber: a.whatsappNumber!,
+          }));
+        const portalUrl = resolveRequestOrigin(req);
+        const envFallback = {
+          fonnteToken: process.env.FONNTE_TOKEN,
+          webhookUrl: process.env.WA_GATEWAY_URL,
+          webhookToken: process.env.WA_GATEWAY_TOKEN,
+        };
+        const waGateway = foStore.getWaGatewayConfig();
+
+        for (const item of noItems) {
+          try {
+            const firstPhotoId = item.photos?.[0]?.photoId;
+            const photoDataUrl = firstPhotoId
+              ? photoDataUrlById.get(firstPhotoId)
+              : undefined;
+            const createdWo = foStore.createWorkOrder(
+              {
+                roomNumber: result.inspection.roomNumber,
+                title: `[HK Room ${result.inspection.roomNumber}] ${item.questionLabelSnapshot}`.slice(0, 120),
+                detail: `${item.sectionTitleSnapshot} — ${item.questionLabelSnapshot}: ${item.remark || 'Perlu pengecekan Engineering'}`,
+                category: engDept,
+                department: engDept,
+                priority: 'High',
+                photoDataUrl,
+              },
+              woActor
+            );
+            createdWorkOrdersCount += 1;
+            void dispatchWorkOrderWhatsApp({
+              workOrder: createdWo,
+              admins: engAdmins,
+              gateway: waGateway,
+              envFallback,
+              portalUrl,
+            }).then((waDispatch) => {
+              foStore.attachWorkOrderWaDispatch(createdWo.id, waDispatch, woActor);
+            }).catch(() => {});
+            void dispatchPushToUsers(
+              (u) =>
+                u.permissions.includes('workorder') &&
+                (u.isOwner || doesDepartmentMatch(u.department, createdWo.department)),
+              {
+                id: `wo:${createdWo.id}:${createdWo.status}:${createdWo.updatedAt}`,
+                category: 'work_order',
+                severity: 'urgent',
+                title: `WO Otomatis HK Kamar ${createdWo.roomNumber}`,
+                body: `${item.questionLabelSnapshot} — ${item.remark || 'Status NO'}`,
+                tag: `workorder-${createdWo.id}`,
+                targetTab: 'workorder',
+                requireInteraction: true,
+              },
+              actor.userKey
+            );
+          } catch (woErr) {
+            console.error('[HK Room -> Auto WO] Gagal membuat WO:', woErr);
+          }
+        }
+        if (createdWorkOrdersCount > 0) {
+          void foStore.autoSyncWoSheetsIfEnabled();
+        }
+      }
+
       res.status(201).json({
         ok: true,
         inspection: result.inspection,
+        createdWorkOrdersCount,
         state: getScopedHkSnapshot(authUser, result.inspection.reportDate),
       });
     } catch (err) {
@@ -7321,6 +7648,12 @@ async function startServer() {
         id,
         {
           itemName: typeof req.body?.itemName === 'string' ? req.body.itemName : undefined,
+          prepDate:
+            req.body?.prepDate === null
+              ? null
+              : typeof req.body?.prepDate === 'string'
+                ? req.body.prepDate
+                : undefined,
           expiryDate:
             req.body?.expiryDate === null
               ? null
@@ -7354,6 +7687,366 @@ async function startServer() {
       });
     }
   });
+
+  // --------------------------------------------------------------------------
+  // Finance -> GStore (General Store) Routes
+  // --------------------------------------------------------------------------
+  const gstoreAnyGuard = requireAnyMenuPermission([
+    'finance-gstore-in',
+    'finance-gstore-out',
+    'finance-gstore-adjust',
+  ]);
+  const gstoreInGuard = requireAnyMenuPermission([
+    'finance-gstore-in',
+    'finance-gstore-adjust',
+  ]);
+  const gstoreOutGuard = requireAnyMenuPermission([
+    'finance-gstore-out',
+    'finance-gstore-adjust',
+  ]);
+  const gstoreAdjustGuard = requireMenuPermission('finance-gstore-adjust');
+
+  const toGStoreActor = (user: ResolvedSessionUser): GStoreActor => ({
+    userKey: (user.email || user.username || '').trim().toLowerCase(),
+    displayName: (user.name || user.username || user.email || '').trim(),
+    department: (user.department || '-').trim() || '-',
+  });
+
+  const dispatchGStoreOutNotice = async (params: {
+    entries: GStoreBatchEntry[];
+    actor: GStoreActor;
+    timeWita: string;
+    transactionDate?: string;
+    viaQr: boolean;
+    afterHours: boolean;
+    note?: string;
+    portalUrl: string;
+  }): Promise<{ waSent: number; emailSent: boolean }> => {
+    const matcher = matchesWaRuleRecipient(
+      'gstore_notice',
+      isGStoreDefaultNoticeUser
+    );
+    const waGateway = foStore.getWaGatewayConfig();
+    const envFallback = {
+      fonnteToken: process.env.FONNTE_TOKEN,
+      webhookUrl: process.env.WA_GATEWAY_URL,
+      webhookToken: process.env.WA_GATEWAY_TOKEN,
+    };
+    const message = buildGStoreOutNoticeMessage({
+      items: params.entries,
+      actorName: params.actor.displayName,
+      actorDepartment: params.actor.department,
+      timeWita: params.timeWita,
+      transactionDate: params.transactionDate,
+      viaQr: params.viaQr,
+      afterHours: params.afterHours,
+      note: params.note,
+    });
+    const leaders = usersStore.findApprovalLeaderPhones(matcher);
+    let waSent = 0;
+    if (leaders.length > 0) {
+      const results = await Promise.allSettled(
+        leaders.map((leader) =>
+          sendDirectWhatsAppText({
+            targetPhone: leader.phone,
+            message,
+            gateway: waGateway,
+            envFallback,
+          })
+        )
+      );
+      waSent = results.filter((r) => r.status === 'fulfilled' && r.value.ok).length;
+    }
+
+    let emailSent = false;
+    const cfg = usersStore.getApprovalEmailConfig();
+    if (cfg.enabled && cfg.scriptUrl && isValidAppsScriptUrl(cfg.scriptUrl)) {
+      const emailTargets = usersStore
+        .findApprovalLeaderEmails(matcher)
+        .map((e) => e.email);
+      if (emailTargets.length > 0) {
+        const subject = `[GStore Notice] Barang Keluar oleh ${params.actor.displayName} (${params.afterHours ? '19:00–08:00' : 'Scan QR'})`;
+        const htmlBody = buildGStoreOutNoticeHtml({
+          items: params.entries,
+          actorName: params.actor.displayName,
+          actorDepartment: params.actor.department,
+          timeWita: params.timeWita,
+          transactionDate: params.transactionDate,
+          viaQr: params.viaQr,
+          afterHours: params.afterHours,
+          note: params.note,
+          portalUrl: params.portalUrl,
+        });
+        const emRes = await sendViaApprovalAppsScript({
+          config: cfg,
+          to: emailTargets,
+          subject,
+          htmlBody,
+          textBody: message,
+        });
+        emailSent = Boolean(emRes.ok);
+      }
+    }
+    return { waSent, emailSent };
+  };
+
+  app.get('/api/finance/gstore/state', gstoreAnyGuard, (_req, res) => {
+    res.json({ ok: true, snapshot: gstoreStore.getSnapshot() });
+  });
+
+  // Document parser: parses PR/PO/SR photo or PDF in memory only — NEVER stored
+  app.post('/api/finance/gstore/scan-doc', requireRegisteredUser, async (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    const kind = req.body?.kind === 'in' ? 'in' : 'out';
+    if (
+      kind === 'in' &&
+      !authUser.isOwner &&
+      !authUser.permissions.includes('finance-gstore-in') &&
+      !authUser.permissions.includes('finance-gstore-adjust')
+    ) {
+      res.status(403).json({ error: 'Anda tidak memiliki akses barang masuk GStore.' });
+      return;
+    }
+    const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
+    try {
+      const apiKey = (
+        process.env.GEMINI_API_KEY ||
+        process.env.API_KEY ||
+        ''
+      ).trim();
+      const parsed = await readGStoreDocumentWithGemini({
+        apiKey,
+        dataUrl,
+        expectedKind: kind,
+      });
+      res.json({ ok: true, ...parsed });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal membaca dokumen PR/PO/SR.',
+      });
+    }
+  });
+
+  app.post('/api/finance/gstore/in', gstoreInGuard, (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    try {
+      const source = req.body?.source === 'doc_pr_po' ? 'doc_pr_po' : 'manual';
+      const transactionDate =
+        typeof req.body?.transactionDate === 'string'
+          ? req.body.transactionDate
+          : undefined;
+      const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+      const entries = Array.isArray(req.body?.items) ? req.body.items : [];
+      const result = gstoreStore.recordBatchIn({
+        entries,
+        source,
+        transactionDate,
+        note,
+        actor: toGStoreActor(authUser),
+      });
+      void gstoreStore.autoSyncToGoogleSheetsIfEnabled();
+      res.status(201).json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : 'Gagal menyimpan barang masuk GStore.',
+      });
+    }
+  });
+
+  app.post('/api/finance/gstore/out', gstoreOutGuard, async (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    try {
+      const source = req.body?.source === 'doc_sr' ? 'doc_sr' : 'manual';
+      const transactionDate =
+        typeof req.body?.transactionDate === 'string'
+          ? req.body.transactionDate
+          : undefined;
+      const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+      const entries = Array.isArray(req.body?.items) ? req.body.items : [];
+      const actor = toGStoreActor(authUser);
+      const result = gstoreStore.recordBatchOut({
+        entries,
+        source,
+        transactionDate,
+        note,
+        actor,
+      });
+      void gstoreStore.autoSyncToGoogleSheetsIfEnabled();
+      let noticeStatus = { waSent: 0, emailSent: false };
+      if (result.isAfterHours) {
+        noticeStatus = await dispatchGStoreOutNotice({
+          entries: result.applied,
+          actor,
+          timeWita: result.timeWita,
+          transactionDate: result.transactionDate,
+          viaQr: false,
+          afterHours: true,
+          note,
+          portalUrl: resolveRequestOrigin(req),
+        });
+      }
+      res.status(201).json({ ok: true, ...result, noticeStatus });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : 'Gagal menyimpan barang keluar GStore.',
+      });
+    }
+  });
+
+  // Public to any LOGGED-IN active user (no GStore permission required — for after-hours QR checkout)
+  app.post('/api/finance/gstore/qr-checkout', requireRegisteredUser, async (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    try {
+      const transactionDate =
+        typeof req.body?.transactionDate === 'string'
+          ? req.body.transactionDate
+          : undefined;
+      const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+      const entries = Array.isArray(req.body?.items) ? req.body.items : [];
+      const actor = toGStoreActor(authUser);
+      const result = gstoreStore.recordBatchOut({
+        entries,
+        source: 'qr',
+        transactionDate,
+        note,
+        actor,
+      });
+      void gstoreStore.autoSyncToGoogleSheetsIfEnabled();
+      const noticeStatus = await dispatchGStoreOutNotice({
+        entries: result.applied,
+        actor,
+        timeWita: result.timeWita,
+        transactionDate: result.transactionDate,
+        viaQr: true,
+        afterHours: result.isAfterHours,
+        note,
+        portalUrl: resolveRequestOrigin(req),
+      });
+      res.status(201).json({ ok: true, ...result, noticeStatus });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : 'Gagal mencatat pengambilan barang GStore.',
+      });
+    }
+  });
+
+  app.patch('/api/finance/gstore/items/:id', gstoreAdjustGuard, (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    try {
+      const id = decodeURIComponent(String(req.params.id || '').trim());
+      const snapshot = gstoreStore.updateItem(
+        id,
+        {
+          name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+          qty: typeof req.body?.qty === 'number' ? req.body.qty : undefined,
+        },
+        toGStoreActor(authUser)
+      );
+      void gstoreStore.autoSyncToGoogleSheetsIfEnabled();
+      res.json({ ok: true, snapshot });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memperbarui item GStore.',
+      });
+    }
+  });
+
+  app.delete('/api/finance/gstore/items/:id', gstoreAdjustGuard, (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    try {
+      const id = decodeURIComponent(String(req.params.id || '').trim());
+      const snapshot = gstoreStore.deleteItem(id, toGStoreActor(authUser));
+      void gstoreStore.autoSyncToGoogleSheetsIfEnabled();
+      res.json({ ok: true, snapshot });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus item GStore.',
+      });
+    }
+  });
+
+  // GStore Google Sheets Sync Admin Routes (IT -> Database)
+  app.put(
+    '/api/finance/gstore/sheets/config',
+    requireMenuPermission('users'),
+    (req, res) => {
+      try {
+        const sheetsSync = gstoreStore.updateSheetsSyncConfig(req.body || {});
+        res.json({ ok: true, sheetsSync });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyimpan konfigurasi Spreadsheet GStore.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/finance/gstore/sheets/test',
+    requireMenuPermission('users'),
+    async (req, res) => {
+      const result = await gstoreStore.testGoogleSheetsConnection({
+        scriptUrl:
+          typeof req.body?.scriptUrl === 'string' ? req.body.scriptUrl : undefined,
+        scriptSecret:
+          typeof req.body?.scriptSecret === 'string'
+            ? req.body.scriptSecret
+            : undefined,
+      });
+      if (!result.ok) {
+        res.status(400).json({ error: result.error, sheetsSync: result.sheetsSync });
+        return;
+      }
+      res.json(result);
+    }
+  );
+
+  app.post(
+    '/api/finance/gstore/sheets/sync',
+    requireMenuPermission('users'),
+    async (_req, res) => {
+      const result = await gstoreStore.syncToGoogleSheetsNow();
+      if (!result.ok) {
+        res.status(400).json({ error: result.error, sheetsSync: result.sheetsSync });
+        return;
+      }
+      res.json(result);
+    }
+  );
+
+  app.post(
+    '/api/finance/gstore/sheets/pull',
+    requireMenuPermission('users'),
+    async (_req, res) => {
+      const result = await gstoreStore.pullFromGoogleSheets();
+      if (!result.ok) {
+        res.status(400).json({ error: result.error, sheetsSync: result.sheetsSync });
+        return;
+      }
+      res.json(result);
+    }
+  );
 
   app.get('/api/finance/fb/articles/template-csv', financeAnyGuard, (_req, res) => {
     const csv = financeStore.buildArticleCsvTemplate();
@@ -7809,12 +8502,19 @@ async function startServer() {
       return u.permissions.includes('hr-security');
     };
 
-    const hasMatchedPhone = usersStore.findApprovalLeaderPhones(primaryMatcher).length > 0;
+    const configuredRuleMatcher =
+      stage === 'hr'
+        ? matchesWaRuleRecipient('hr_permit_hr', primaryMatcher)
+        : stage === 'security'
+          ? matchesWaRuleRecipient('hr_permit_security', primaryMatcher)
+          : primaryMatcher;
+
+    const hasMatchedPhone = usersStore.findApprovalLeaderPhones(configuredRuleMatcher).length > 0;
     const matcher =
       stage === 'dept' && !hasMatchedPhone
         ? (u: ReturnType<typeof usersStore.listUsers>[number]) =>
             Boolean(u.isActive && (u.isOwner || u.permissions.includes('hr-approver')))
-        : primaryMatcher;
+        : configuredRuleMatcher;
 
     const stageNumber = stage === 'dept' ? '1/3' : stage === 'hr' ? '2/3' : '3/3';
     const stageTitle = hrStageLabel(stage);
@@ -9995,7 +10695,10 @@ async function startServer() {
             ],
             captureBlock,
             note: 'Section telah berakhir + 1 jam dan otomatis terkunci untuk staf. Hanya pemilik akses HK Approver yang dapat mengubah/approve.',
-            matcher: (u) => u.isOwner || u.permissions.includes('hk-leader'),
+            matcher: matchesWaRuleRecipient(
+              'hk_pa',
+              (u) => u.isOwner || u.permissions.includes('hk-leader')
+            ),
           });
         }
       }
@@ -10003,7 +10706,7 @@ async function startServer() {
       hkAutoSweepRunning = false;
     }
   };
-  // Auto-dispatch Kitchen Store expiring/expired WA reminder to F&B/Kitchen leaders (once per item/day from 07:00 WITA)
+  // Auto-dispatch Kitchen Store expiring/expired WA reminder based on IT -> WhatsApp rules (once per item/rule-day from 07:00 WITA)
   let kitchenWaSweepRunning = false;
   let kitchenWaLastFailAt = 0;
   const runKitchenExpiryWaReminderSweep = async () => {
@@ -10013,24 +10716,28 @@ async function startServer() {
     try {
       const now = new Date();
       if (getKitchenWitaHour(now) < 7) return;
+      const waRules = foStore.getWaNotificationRules();
+      const targetDays = waRules.kitchenExpiryDays;
       const snap = kitchenStore.getSnapshot();
       const expiring = snap.items.filter(
         (it) =>
           it.status === 'active' &&
           it.qty > 0 &&
-          (it.expiryStatus === 'expired' || it.expiryStatus === 'urgent')
+          it.daysLeft !== null &&
+          (it.daysLeft < 0 || targetDays.includes(it.daysLeft))
       );
       if (expiring.length === 0) return;
 
-      const unsent = expiring.filter((it) => {
-        const key = `${snap.todayDate}__${it.id}__${it.expiryDate || 'na'}__${it.expiryStatus}`;
-        return !kitchenStore.hasWaReminderBeenSent(key);
-      });
+      const sentKeyFor = (it: (typeof expiring)[number]) =>
+        `${snap.todayDate}__${it.id}__${it.expiryDate || 'na'}__d${it.daysLeft}`;
+      const unsent = expiring.filter(
+        (it) => !kitchenStore.hasWaReminderBeenSent(sentKeyFor(it))
+      );
       if (unsent.length === 0) return;
 
       const waGateway = foStore.getWaGatewayConfig();
       const leaders = usersStore.findApprovalLeaderPhones(
-        isKitchenReminderLeader
+        matchesWaRuleRecipient('kitchen_expiry', isKitchenReminderLeader)
       );
       if (leaders.length === 0) return;
 
@@ -10039,11 +10746,6 @@ async function startServer() {
         /\/+$/,
         ''
       );
-      const message = buildKitchenExpiryWaMessage(
-        unsent,
-        snap.todayDate,
-        baseUrl
-      );
       const envFallback = {
         fonnteToken: process.env.FONNTE_TOKEN,
         webhookUrl: process.env.WA_GATEWAY_URL,
@@ -10051,25 +10753,42 @@ async function startServer() {
       };
 
       const results = await Promise.allSettled(
-        leaders.map((leader) =>
-          sendDirectWhatsAppText({
+        leaders.map((leader) => {
+          const markUsedLinks: Record<string, string> = {};
+          for (const it of unsent) {
+            const token = signApprovalToken(
+              {
+                type: 'kitchen_used',
+                targetId: it.id,
+                meta: it.expiryDate || undefined,
+                approverName: leader.name,
+                approverEmail: leader.email || `wa:${leader.phone}`,
+                summary: `${it.itemName}${it.expiryDate ? ` (Exp: ${it.expiryDate})` : ''}`,
+              },
+              cfg.secretToken
+            );
+            markUsedLinks[it.id] =
+              `${baseUrl}/api/kitchen/mark-used?token=${encodeURIComponent(token)}`;
+          }
+          const message = buildKitchenExpiryWaMessage(
+            unsent,
+            snap.todayDate,
+            baseUrl,
+            { markUsedLinks, daysBeforeList: targetDays }
+          );
+          return sendDirectWhatsAppText({
             targetPhone: leader.phone,
             message,
             gateway: waGateway,
             envFallback,
-          })
-        )
+          });
+        })
       );
       const anySent = results.some(
         (r) => r.status === 'fulfilled' && r.value.ok
       );
       if (anySent) {
-        kitchenStore.markWaRemindersSent(
-          unsent.map(
-            (it) =>
-              `${snap.todayDate}__${it.id}__${it.expiryDate || 'na'}__${it.expiryStatus}`
-          )
-        );
+        kitchenStore.markWaRemindersSent(unsent.map(sentKeyFor));
         kitchenWaLastFailAt = 0;
       } else {
         kitchenWaLastFailAt = Date.now();

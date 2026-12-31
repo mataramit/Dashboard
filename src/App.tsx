@@ -41,6 +41,7 @@ import { TvKioskClient } from './components/displaygrid/TvKioskClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeatureManualButton } from './components/FeatureManualButton';
 import { FinanceWorkspace } from './components/finance/FinanceWorkspace';
+import { GStorePanel } from './components/finance/GStorePanel';
 import { KitchenStorePanel } from './components/finance/KitchenStorePanel';
 import { FoWorkspace, type FoSubTab } from './components/fo/FoWorkspace';
 import { HkWorkspace, type HkSubTab } from './components/hk/HkWorkspace';
@@ -88,6 +89,7 @@ type TabKey =
   | 'hk'
   | 'sales'
   | 'finance'
+  | 'finance-dept'
   | 'hr'
   | 'it'
   | 'request-access';
@@ -96,6 +98,20 @@ const LOCALE_STORAGE_KEY = 'aston_ui_locale_v1';
 const ACTIVE_TAB_SESSION_KEY = 'aston_active_tab_v1';
 const FB_SUBMENU_SESSION_KEY = 'aston_fb_submenu_v1';
 const ASTON_AUTO_OPEN_SESSION_KEY = 'aston_ai_auto_opened_v1';
+const PENDING_QR_GSTORE_SESSION_KEY = 'aston_pending_qr_gstore_v1';
+
+function detectInitialQrGStore(): boolean {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('qr') === 'gstore-out') {
+      sessionStorage.setItem(PENDING_QR_GSTORE_SESSION_KEY, '1');
+      return true;
+    }
+    return sessionStorage.getItem(PENDING_QR_GSTORE_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 type FbSubMenuKey = 'fb-store' | 'kitchen-store';
 
@@ -126,6 +142,7 @@ const ALL_TAB_KEYS: readonly TabKey[] = [
   'hk',
   'sales',
   'finance',
+  'finance-dept',
   'hr',
   'it',
   'request-access',
@@ -207,6 +224,9 @@ function AdminApp() {
   );
   const [authInitialized, setAuthInitialized] = useState(false);
   const [fbSubMenu, setFbSubMenu] = useState<FbSubMenuKey>(() => loadSavedFbSubMenu());
+  const [pendingQrGStore, setPendingQrGStore] = useState<boolean>(() =>
+    detectInitialQrGStore()
+  );
   const [expandedMenus, setExpandedMenus] = useState<Partial<Record<TabKey, boolean>>>({});
   const [itRequestedSubTab, setItRequestedSubTab] = useState<{
     tab: ItSubTab;
@@ -356,6 +376,10 @@ function AdminApp() {
     hasMenuAccess('finance-fb-out') ||
     hasMenuAccess('finance-fb-adjust') ||
     hasMenuAccess('finance-fb-settings');
+  const canGStoreIn = hasMenuAccess('finance-gstore-in');
+  const canGStoreOut = hasMenuAccess('finance-gstore-out');
+  const canGStoreAdjust = hasMenuAccess('finance-gstore-adjust');
+  const canFinanceDept = canGStoreIn || canGStoreOut || canGStoreAdjust;
   const canHr =
     hasMenuAccess('hr-permit') ||
     hasMenuAccess('hr-dept-head') ||
@@ -391,6 +415,9 @@ function AdminApp() {
       }
       return;
     }
+    if (pendingQrGStore && !isRegisteredActiveUser) {
+      setLoginModalOpen(true);
+    }
     const userKey = (signedInUser.username || signedInUser.email || 'active').toLowerCase();
     setAuthMenuOpen(false);
     try {
@@ -402,7 +429,14 @@ function AdminApp() {
     } catch {
       // Ignore storage errors
     }
-  }, [authInitialized, isRegisteredActiveUser, signedInUser]);
+  }, [authInitialized, isRegisteredActiveUser, pendingQrGStore, signedInUser]);
+
+  useEffect(() => {
+    if (!authInitialized) return;
+    if (pendingQrGStore && !isRegisteredActiveUser) {
+      setLoginModalOpen(true);
+    }
+  }, [authInitialized, isRegisteredActiveUser, pendingQrGStore]);
 
   const visibleNavTabs = useMemo(() => {
     const dashboardBadge = unreadByTab.dashboard ?? 0;
@@ -483,6 +517,13 @@ function AdminApp() {
         badge: fbBadge > 0 ? fbBadge : undefined,
       });
     }
+    if (canFinanceDept) {
+      tabs.push({
+        id: 'finance-dept',
+        label: 'Finance',
+        icon: Package,
+      });
+    }
     if (canHr) {
       const hrBadge = unreadByTab.hr ?? 0;
       tabs.push({
@@ -525,6 +566,7 @@ function AdminApp() {
     appT.nav.sales,
     appT.nav.workorder,
     canFinance,
+    canFinanceDept,
     canFo,
     canHk,
     canHr,
@@ -872,6 +914,19 @@ function AdminApp() {
       ];
     }
 
+    // Finance sub-menus (GStore)
+    if (canFinanceDept) {
+      map['finance-dept'] = [
+        {
+          id: 'gstore',
+          label: 'GStore',
+          icon: Package,
+          active: activeTab === 'finance-dept',
+          onSelect: () => {},
+        },
+      ];
+    }
+
     // HR sub-menus
     if (canHr) {
       map.hr = [
@@ -957,6 +1012,7 @@ function AdminApp() {
     appT.nav.users,
     canDashboardTv,
     canFinance,
+    canFinanceDept,
     canFo,
     canFoCarChecklist,
     canFoCarLog,
@@ -1911,17 +1967,17 @@ function AdminApp() {
 
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-7 space-y-5 sm:space-y-6">
-        {activeTab === 'dashboard' && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'dashboard' && (
           <DashboardOverview t={appT} locale={locale} />
         )}
 
-        {activeTab === 'request-access' && canRequestAccess && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'request-access' && canRequestAccess && (
           <RequestAccessPanel
             onBackToLogin={() => setLoginModalOpen(true)}
           />
         )}
 
-        {activeTab === 'fo' && canFo && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'fo' && canFo && (
           <FoWorkspace
             user={signedInUser}
             locale={locale}
@@ -1929,7 +1985,7 @@ function AdminApp() {
           />
         )}
 
-        {activeTab === 'workorder' && canWorkOrder && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'workorder' && canWorkOrder && (
           <WorkOrderWorkspace
             user={signedInUser}
             locale={locale}
@@ -1937,7 +1993,7 @@ function AdminApp() {
           />
         )}
 
-        {activeTab === 'meal' && canMeal && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'meal' && canMeal && (
           <MealWorkspace
             user={signedInUser}
             locale={locale}
@@ -1945,7 +2001,7 @@ function AdminApp() {
           />
         )}
 
-        {activeTab === 'mod' && canMod && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'mod' && canMod && (
           <ModWorkspace
             user={signedInUser}
             locale={locale}
@@ -1953,7 +2009,7 @@ function AdminApp() {
           />
         )}
 
-        {activeTab === 'hk' && canHk && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'hk' && canHk && (
           <HkWorkspace
             user={signedInUser}
             locale={locale}
@@ -1961,7 +2017,7 @@ function AdminApp() {
           />
         )}
 
-        {activeTab === 'sales' && canSales && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'sales' && canSales && (
           <SalesWorkspace
             user={signedInUser}
             locale={locale}
@@ -1969,7 +2025,7 @@ function AdminApp() {
           />
         )}
 
-        {activeTab === 'finance' && canFinance && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'finance' && canFinance && (
           fbSubMenu === 'kitchen-store' ? (
             <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-4 pb-8">
               <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 sm:p-5">
@@ -1997,14 +2053,49 @@ function AdminApp() {
           )
         )}
 
-        {activeTab === 'hr' && canHr && (
+        {pendingQrGStore && isRegisteredActiveUser && (
+          <GStorePanel
+            canIn={canGStoreIn}
+            canOut={canGStoreOut}
+            canAdjust={canGStoreAdjust}
+            qrCheckoutMode
+            userName={signedInUser?.name}
+            userDept={signedInUser?.department}
+            onExitQrMode={() => {
+              setPendingQrGStore(false);
+              try {
+                sessionStorage.removeItem(PENDING_QR_GSTORE_SESSION_KEY);
+                const url = new URL(window.location.href);
+                if (url.searchParams.has('qr')) {
+                  url.searchParams.delete('qr');
+                  window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+                }
+              } catch {
+                // Ignore
+              }
+              navigateToTab('dashboard', { resetHistory: true });
+            }}
+          />
+        )}
+
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'finance-dept' && canFinanceDept && (
+          <GStorePanel
+            canIn={canGStoreIn}
+            canOut={canGStoreOut}
+            canAdjust={canGStoreAdjust}
+            userName={signedInUser?.name}
+            userDept={signedInUser?.department}
+          />
+        )}
+
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'hr' && canHr && (
           <HrWorkspace
             user={signedInUser}
             requestedSubTab={hrRequestedSubTab}
           />
         )}
 
-        {activeTab === 'it' && canIt && (
+        {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'it' && canIt && (
           <ItWorkspace
             canSignage={canSignage}
             canDashboardTv={canDashboardTv}
@@ -2033,7 +2124,9 @@ function AdminApp() {
           setAuthInitialized(true);
         }}
         onLoginSuccess={() => {
-          navigateToTab('dashboard', { resetHistory: true });
+          if (!pendingQrGStore) {
+            navigateToTab('dashboard', { resetHistory: true });
+          }
           setLogoMenuOpen(false);
           setLangMenuOpen(false);
           setFloatingBubbleVisible(true);

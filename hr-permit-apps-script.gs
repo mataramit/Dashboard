@@ -4,6 +4,8 @@
  * ============================================================================
  * Spreadsheet khusus HR Permit (Employee Official Permit):
  * https://docs.google.com/spreadsheets/d/1aRfEHSxqVNqEhIS_RJJJet-vK3fcyx1bx1xQIokmJL4/edit?usp=sharing
+ * Web App Deployment Aktif (/exec):
+ * https://script.google.com/macros/s/AKfycbzfBy0UBwDJrn51obQdGIOrtuiPbb0JR5P1Wx3wEKX3KrvJGFTZLiNYmQ89LFQ-3dri/exec
  *
  * Cara Pasang (1 Google Spreadsheet khusus HR Permit):
  * 1. Buka Google Spreadsheet HR Permit di atas.

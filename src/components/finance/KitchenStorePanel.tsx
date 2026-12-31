@@ -74,6 +74,7 @@ export const KitchenStorePanel: React.FC = () => {
   const [editingItem, setEditingItem] = useState<{
     id: string;
     itemName: string;
+    prepDate: string;
     expiryDate: string;
     qty: string;
     notes: string;
@@ -115,14 +116,17 @@ export const KitchenStorePanel: React.FC = () => {
       if (mode === 'in') {
         const res = await scanKitchenLabelIn(dataUrl);
         setSnapshot(res.snapshot);
+        const prepTxt = res.item.prepDate
+          ? ` · Prep: ${formatDateId(res.item.prepDate)}${res.item.prepTime ? ` ${res.item.prepTime}` : ''}`
+          : '';
         setNotice(
-          `✅ Masuk (+1): ${res.item.itemName} · Exp: ${formatDateId(res.item.expiryDate)} · Stok sekarang: ${res.item.qty}`
+          `✅ Masuk (+1): ${res.item.itemName}${prepTxt} · Use By: ${formatDateId(res.item.expiryDate)} · Stok: ${res.item.qty}`
         );
       } else {
         const res = await scanKitchenLabelOut(dataUrl);
         setSnapshot(res.snapshot);
         setNotice(
-          `📤 Keluar (-1): ${res.item.itemName} · Exp: ${formatDateId(res.item.expiryDate)} · Sisa stok: ${res.item.qty}`
+          `📤 Keluar (-1): ${res.item.itemName} · Use By: ${formatDateId(res.item.expiryDate)} · Sisa stok: ${res.item.qty}`
         );
       }
     } catch (err) {
@@ -153,6 +157,7 @@ export const KitchenStorePanel: React.FC = () => {
     try {
       const snap = await updateKitchenItem(editingItem.id, {
         itemName: editingItem.itemName.trim(),
+        prepDate: editingItem.prepDate.trim() || null,
         expiryDate: editingItem.expiryDate.trim() || null,
         qty: Math.max(0, Number(editingItem.qty) || 0),
         notes: editingItem.notes.trim(),
@@ -229,7 +234,7 @@ export const KitchenStorePanel: React.FC = () => {
               Kitchen Store — Scan Label Tanpa Ketik
             </h2>
             <p className="text-xs text-slate-300 mt-0.5">
-              Cukup foto label bumbu/daging (nama &amp; tanggal expired). Sistem otomatis membaca label, mencatat masuk/keluar, dan memberi reminder H-7.
+              Cukup foto label (seperti PREPsafe). Sistem otomatis membaca <strong>Nama</strong>, <strong>PREP</strong>, dan <strong>Use By (Expired Date)</strong>, lalu mengirim pengingat WA sesuai jadwal di IT → WhatsApp.
             </p>
           </div>
           <button
@@ -439,7 +444,13 @@ export const KitchenStorePanel: React.FC = () => {
                         {item.itemName}
                       </h3>
                       <p className="text-[11px] text-slate-300 mt-0.5 tabular-nums">
-                        Exp: <strong className="text-white">{formatDateId(item.expiryDate)}</strong>
+                        {item.prepDate ? (
+                          <span>
+                            Prep: <strong className="text-slate-100">{formatDateId(item.prepDate)}</strong>
+                            {item.prepTime ? ` ${item.prepTime}` : ''} ·{' '}
+                          </span>
+                        ) : null}
+                        Use By: <strong className="text-white">{formatDateId(item.expiryDate)}</strong>
                       </p>
                     </div>
                     <span
@@ -490,6 +501,7 @@ export const KitchenStorePanel: React.FC = () => {
                           setEditingItem({
                             id: item.id,
                             itemName: item.itemName,
+                            prepDate: item.prepDate || '',
                             expiryDate: item.expiryDate || '',
                             qty: String(item.qty),
                             notes: item.notes || '',
@@ -593,9 +605,18 @@ export const KitchenStorePanel: React.FC = () => {
                 className="w-full min-h-[38px] px-3 rounded-xl border border-[#254578] bg-[#0B1B36] text-xs text-white"
               />
             </label>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <label className="block space-y-1">
-                <span className="text-xs text-slate-300">Tanggal Expired</span>
+                <span className="text-xs text-slate-300">Tanggal PREP</span>
+                <input
+                  type="date"
+                  value={editingItem.prepDate}
+                  onChange={(e) => setEditingItem({ ...editingItem, prepDate: e.target.value })}
+                  className="w-full min-h-[38px] px-3 rounded-xl border border-[#254578] bg-[#0B1B36] text-xs text-white"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-300">Use By / Expired</span>
                 <input
                   type="date"
                   value={editingItem.expiryDate}

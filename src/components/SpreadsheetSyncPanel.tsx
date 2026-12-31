@@ -31,7 +31,7 @@ import {
 } from '../utils/googleAppsScripts';
 
 interface SpreadsheetSyncPanelProps {
-  mode: 'fo' | 'fo-card' | 'wo' | 'meal' | 'mod' | 'dashboard' | 'sales' | 'hk' | 'tv' | 'finance' | 'hr-permit';
+  mode: 'fo' | 'fo-card' | 'wo' | 'meal' | 'mod' | 'dashboard' | 'sales' | 'hk' | 'tv' | 'finance' | 'finance-gstore' | 'hr-permit';
   sectionNumber?: string;
   config?: SheetsSyncConfig | null;
   enabled: boolean;
@@ -127,6 +127,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
         ? generateTvAppsScriptCode()
         : mode === 'finance'
         ? generateFinanceAppsScriptCode()
+        : mode === 'finance-gstore'
+        ? `// Salin isi file gstore-apps-script.gs dari repository ke Google Apps Script\n// Spreadsheet Finance · GStore (General Store):\n// https://docs.google.com/spreadsheets/d/12rj1X6b3jrE5xfhZ5KmuZ4yzSqpr48bC5FKDFp8bBNM/edit?usp=sharing\n// Deploy sebagai Web App (Execute as: Me, Who has access: Anyone), lalu tempel URL /exec di atas.`
         : mode === 'hr-permit'
         ? `// Salin isi file hr-permit-apps-script.gs dari repository ke Google Apps Script\n// Spreadsheet HR Permit (EOP):\n// https://docs.google.com/spreadsheets/d/1aRfEHSxqVNqEhIS_RJJJet-vK3fcyx1bx1xQIokmJL4/edit?usp=sharing\n// Deploy sebagai Web App (Execute as: Me, Who has access: Anyone), lalu tempel URL /exec di atas.`
         : mode === 'sales'
@@ -144,6 +146,8 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
   const isHk = mode === 'hk';
   const isTv = mode === 'tv';
   const isFinance = mode === 'finance';
+  const isFinanceGStore = mode === 'finance-gstore';
+  const isHrPermit = mode === 'hr-permit';
   const titlePrefix = sectionNumber ? `${sectionNumber}. ` : '';
   const heading = isFo
     ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu FO)`
@@ -162,7 +166,11 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     : isTv
     ? `${titlePrefix}Backup & Sinkronisasi Google Spreadsheet (Menu TV / DisplayGrid)`
     : isFinance
-    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Finance · FB Store)`
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (F&B · FB Store)`
+    : isFinanceGStore
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Finance · GStore)`
+    : isHrPermit
+    ? `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (HR · Permit EOP)`
     : `${titlePrefix}Penyimpanan Google Spreadsheet Terpisah (Menu Meal & Kantin)`;
 
   const subtitle = isFo
@@ -183,6 +191,10 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? 'Backup & pulihkan data perangkat TV, grup, jadwal, alert, log, dan integrasi ke Google Spreadsheet khusus TV (sheet TvDevices, TvGroups, TvSchedules, TvAlerts, TvLogs, TvIntegrations, dan TvMeta).'
     : isFinance
     ? 'Gunakan 1 file Google Spreadsheet khusus Finance FB Store (sheet FbArticles, FbMovements, dan FbMeta) untuk artikel F&B, barang masuk, barang keluar, dan audit adjustment.'
+    : isFinanceGStore
+    ? 'Gunakan Google Spreadsheet khusus Finance · GStore (sheet GStoreItems, GStoreLogs, dan GStoreMeta) lengkap dengan nama penginput & waktu submit WITA.'
+    : isHrPermit
+    ? 'Gunakan Google Spreadsheet khusus HR Permit (sheet HrPermits, HrPermitHistory, dan HrPermitMeta).'
     : 'Gunakan 1 file Google Spreadsheet terpisah khusus Meal & Kantin (sheet MealAttendances, MealSections, FeedbackCampaigns, FeedbackSubmissions, dan MealHistory).';
 
   const scriptFilename = isFo
@@ -203,6 +215,10 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? 'tv-apps-script.gs'
     : isFinance
     ? 'finance-apps-script.gs'
+    : isFinanceGStore
+    ? 'gstore-apps-script.gs'
+    : isHrPermit
+    ? 'hr-permit-apps-script.gs'
     : 'meal-apps-script.gs';
 
   const scriptLabel = isFo
@@ -223,6 +239,10 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     ? 'TV Fleet / DisplayGrid'
     : isFinance
     ? 'F&B · FB Store'
+    : isFinanceGStore
+    ? 'Finance · GStore'
+    : isHrPermit
+    ? 'HR · Permit (EOP)'
     : 'Meal & Kantin';
 
   const handleCopyScript = async () => {

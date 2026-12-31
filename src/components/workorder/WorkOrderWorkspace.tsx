@@ -120,7 +120,7 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
 
   // List & Status Update state
   const [deptFilter, setDeptFilter] = useState<'all' | 'mine'>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | WorkOrderStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | WorkOrderStatus>('pending');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [statusNotes, setStatusNotes] = useState<Record<string, string>>({});
@@ -512,12 +512,10 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
   };
 
   const visibleOrders = useMemo(() => {
-    return workOrders.filter((item) => {
-      if (deptFilter === 'mine' && user?.department) {
-        if (
-          item.department.trim().toLowerCase() !==
-          user.department.trim().toLowerCase()
-        ) {
+    const myDept = (user?.department || '').trim().toLowerCase();
+    const filtered = workOrders.filter((item) => {
+      if (deptFilter === 'mine' && myDept) {
+        if (item.department.trim().toLowerCase() !== myDept) {
           return false;
         }
       }
@@ -526,6 +524,14 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
       }
       return true;
     });
+    if (deptFilter === 'all' && myDept) {
+      return [...filtered].sort((a, b) => {
+        const aMine = a.department.trim().toLowerCase() === myDept ? 0 : 1;
+        const bMine = b.department.trim().toLowerCase() === myDept ? 0 : 1;
+        return aMine - bMine;
+      });
+    }
+    return filtered;
   }, [deptFilter, statusFilter, user?.department, workOrders]);
 
   return (
@@ -1013,16 +1019,29 @@ export const WorkOrderWorkspace: React.FC<WorkOrderWorkspaceProps> = ({
                       (actorKey && actorKey === wo.createdByKey)
                   );
 
+                  const isMyDept = Boolean(
+                    user?.department &&
+                      user.department.trim().toLowerCase() ===
+                        wo.department.trim().toLowerCase()
+                  );
+
                   return (
                     <div
                       key={wo.id}
-                      className="p-4 sm:px-6 flex flex-col lg:flex-row lg:items-start justify-between gap-4"
+                      className={`p-4 sm:px-6 flex flex-col lg:flex-row lg:items-start justify-between gap-4 ${
+                        isMyDept ? 'bg-[#122A50]/65 border-l-2 border-l-[#D4A853]' : ''
+                      }`}
                     >
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-300">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300">
                           <span className="font-bold text-white">
                             {wo.department}
                           </span>
+                          {isMyDept && (
+                            <span className="inline-flex items-center rounded-md border border-[#D4A853]/45 bg-[#D4A853]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#E7C675]">
+                              Dept. Anda
+                            </span>
+                          )}
                           {wo.roomNumber && (
                             <>
                               <span aria-hidden="true">·</span>

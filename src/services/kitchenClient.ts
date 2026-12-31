@@ -19,6 +19,9 @@ export interface KitchenStoreItemView {
   id: string;
   itemName: string;
   normalizedName: string;
+  prepDate?: string | null;
+  prepTime?: string;
+  rawPrepText?: string;
   expiryDate: string | null;
   rawExpiryText?: string;
   notes?: string;
@@ -56,6 +59,9 @@ export interface KitchenScanResponse {
   item: KitchenStoreItemView;
   scan: {
     itemName: string;
+    prepDate: string | null;
+    prepTime: string;
+    rawPrepText: string;
     expiryDate: string | null;
     rawExpiryText: string;
     notes: string;
@@ -136,7 +142,13 @@ export async function scanKitchenLabelOut(photoDataUrl: string): Promise<Kitchen
 
 export async function updateKitchenItem(
   id: string,
-  patch: { itemName?: string; expiryDate?: string | null; qty?: number; notes?: string }
+  patch: {
+    itemName?: string;
+    prepDate?: string | null;
+    expiryDate?: string | null;
+    qty?: number;
+    notes?: string;
+  }
 ): Promise<KitchenStoreSnapshot> {
   const res = await authFetch(`/api/finance/kitchen/items/${encodeURIComponent(id)}`, {
     method: 'PATCH',

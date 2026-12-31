@@ -530,7 +530,11 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
         answers: answersPayload,
       });
       onSnapshotUpdate(res.state);
-      const msg = `Room Inspection kamar ${res.inspection.roomNumber} berhasil disubmit (${res.inspection.submittedTimeWita}) dan menunggu approval HK Leader.`;
+      const autoWoSuffix =
+        res.createdWorkOrdersCount && res.createdWorkOrdersCount > 0
+          ? ` · ${res.createdWorkOrdersCount} WO otomatis dikirim ke Engineering.`
+          : '';
+      const msg = `Room Inspection kamar ${res.inspection.roomNumber} berhasil disubmit (${res.inspection.submittedTimeWita}) dan menunggu approval HK Leader${autoWoSuffix}`;
       setSubmittedNotice(msg);
       onNotify(msg);
       handleResetForm();

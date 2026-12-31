@@ -229,6 +229,21 @@ const MENU_OPTIONS: Array<{
     desc: 'Tambah/ubah/hapus artikel FB, download/upload CSV & sync Google Sheets',
   },
   {
+    key: 'finance-gstore-in',
+    label: 'Finance · GStore Masuk',
+    desc: 'Input barang masuk General Store via foto/PDF PR/PO (preview & koreksi) atau manual',
+  },
+  {
+    key: 'finance-gstore-out',
+    label: 'Finance · GStore Keluar',
+    desc: 'Input barang keluar General Store via foto/PDF Store Requisition (preview & koreksi) atau manual',
+  },
+  {
+    key: 'finance-gstore-adjust',
+    label: 'Finance · GStore Kelola & QR',
+    desc: 'Koreksi/hapus item GStore & cetak QR Code barang keluar untuk ambil di luar jam kerja',
+  },
+  {
     key: 'hr-permit',
     label: 'HR · Permit',
     desc: 'Ajukan form Employee Official Permit (EOP), pantau status & cetak laporan',

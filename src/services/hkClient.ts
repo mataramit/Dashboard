@@ -576,6 +576,7 @@ export async function submitHkRoomInspection(payload: {
 }): Promise<{
   ok: boolean;
   inspection: HkRoomInspectionSubmission;
+  createdWorkOrdersCount?: number;
   state: HkSnapshot;
 }> {
   const res = await authFetch('/api/hk/room/submit', {

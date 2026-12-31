@@ -27,6 +27,9 @@ export interface KitchenStoreItem {
   id: string;
   itemName: string;
   normalizedName: string;
+  prepDate?: string | null;
+  prepTime?: string;
+  rawPrepText?: string;
   expiryDate: string | null;
   rawExpiryText?: string;
   notes?: string;
@@ -142,7 +145,11 @@ export function isKitchenReminderLeader(user: {
 export function buildKitchenExpiryWaMessage(
   items: KitchenStoreItemView[],
   todayDate: string,
-  portalUrl?: string
+  portalUrl?: string,
+  options?: {
+    markUsedLinks?: Record<string, string>;
+    daysBeforeList?: number[];
+  }
 ): string {
   const sorted = [...items].sort((a, b) => {
     const da = a.daysLeft ?? 9999;
@@ -150,12 +157,20 @@ export function buildKitchenExpiryWaMessage(
     return da - db;
   });
   const expiredCount = sorted.filter((i) => i.expiryStatus === 'expired').length;
-  const urgentCount = sorted.filter((i) => i.expiryStatus === 'urgent').length;
+  const urgentCount = sorted.length - expiredCount;
+  const rulesLabel =
+    options?.daysBeforeList && options.daysBeforeList.length > 0
+      ? options.daysBeforeList
+          .slice()
+          .sort((a, b) => b - a)
+          .map((d) => (d === 0 ? 'Hari H' : `H-${d}`))
+          .join(', ')
+      : 'H-7';
 
   const lines: string[] = [
     '*PENGINGAT EXPIRED — KITCHEN STORE*',
-    `Tanggal: ${todayDate} (WITA)`,
-    `Total: ${expiredCount} Expired · ${urgentCount} H-7 / Segera Expired`,
+    `Tanggal: ${todayDate} (WITA) · Aturan: ${rulesLabel}`,
+    `Total: ${expiredCount} Expired · ${urgentCount} Segera Expired`,
     '',
   ];
 
@@ -167,16 +182,21 @@ export function buildKitchenExpiryWaMessage(
         : it.daysLeft === 0
           ? 'EXPIRED HARI INI'
           : `H-${it.daysLeft}`;
+    const prepInfo = it.prepDate ? ` · Prep: ${it.prepDate}` : '';
     lines.push(
-      `• *${it.itemName}* (Qty: ${it.qty}) — Exp: ${it.expiryDate || '-'} [${statusLabel}]`
+      `• *${it.itemName}* (Qty: ${it.qty})${prepInfo} — Use By: ${it.expiryDate || '-'} [${statusLabel}]`
     );
+    const usedLink = options?.markUsedLinks?.[it.id];
+    if (usedLink) {
+      lines.push(`  Sudah digunakan? Klik: ${usedLink}`);
+    }
   }
   if (sorted.length > maxLines) {
     lines.push(`...dan ${sorted.length - maxLines} item lainnya.`);
   }
   lines.push('');
   lines.push(
-    'Mohon segera gunakan, label ulang, atau tindak lanjuti item di atas.'
+    'Klik tautan "Sudah digunakan" di atas jika barang sudah dipakai agar tidak muncul lagi.'
   );
   if (portalUrl) {
     lines.push(`Buka Kitchen Store: ${portalUrl}`);
@@ -364,6 +384,9 @@ export class KitchenStore {
       if (params.photoDataUrl && safeThumbnail(params.photoDataUrl)) {
         existing.photoDataUrl = safeThumbnail(params.photoDataUrl);
       }
+      if (params.scan.prepDate) existing.prepDate = params.scan.prepDate;
+      if (params.scan.prepTime) existing.prepTime = params.scan.prepTime;
+      if (params.scan.rawPrepText) existing.rawPrepText = params.scan.rawPrepText;
       if (params.scan.notes) existing.notes = params.scan.notes;
       target = existing;
       mode = 'incremented';
@@ -372,6 +395,9 @@ export class KitchenStore {
         id: randomId('kit'),
         itemName: params.scan.itemName.trim().slice(0, 120),
         normalizedName: normalized,
+        prepDate: params.scan.prepDate || null,
+        prepTime: params.scan.prepTime || undefined,
+        rawPrepText: params.scan.rawPrepText || undefined,
         expiryDate: params.scan.expiryDate,
         rawExpiryText: params.scan.rawExpiryText || undefined,
         notes: params.scan.notes || undefined,
@@ -498,7 +524,13 @@ export class KitchenStore {
 
   updateItem(
     id: string,
-    patch: { itemName?: string; expiryDate?: string | null; qty?: number; notes?: string },
+    patch: {
+      itemName?: string;
+      prepDate?: string | null;
+      expiryDate?: string | null;
+      qty?: number;
+      notes?: string;
+    },
     actor: KitchenStoreActor
   ): KitchenStoreSnapshot {
     const item = this.state.items.find((i) => i.id === id);
@@ -511,6 +543,11 @@ export class KitchenStore {
     if (typeof patch.itemName === 'string' && patch.itemName.trim()) {
       item.itemName = patch.itemName.trim().slice(0, 120);
       item.normalizedName = normalizeKitchenItemName(item.itemName);
+    }
+    if (patch.prepDate === null || patch.prepDate === '') {
+      item.prepDate = null;
+    } else if (typeof patch.prepDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.prepDate.trim())) {
+      item.prepDate = patch.prepDate.trim();
     }
     if (patch.expiryDate === null || patch.expiryDate === '') {
       item.expiryDate = null;
@@ -545,6 +582,44 @@ export class KitchenStore {
 
     this.persist();
     return this.getSnapshot();
+  }
+
+  markItemUsedById(id: string, actor: KitchenStoreActor): KitchenStoreItemView {
+    const item = this.state.items.find((i) => i.id === id);
+    if (!item) {
+      throw new Error('Item Kitchen Store tidak ditemukan.');
+    }
+    if (item.status === 'used' || item.qty <= 0) {
+      const snapAlready = this.getSnapshot();
+      const existingView = snapAlready.items.find((i) => i.id === id)!;
+      return existingView;
+    }
+    const now = getKitchenWitaNow();
+    const prevQty = item.qty;
+    item.qty = 0;
+    item.status = 'used';
+    item.updatedAt = now.iso;
+    item.updatedTimeWita = now.timeStr;
+    item.updatedByName = actor.displayName;
+
+    this.state.logs.unshift({
+      id: randomId('klog'),
+      action: 'out',
+      itemId: item.id,
+      itemName: item.itemName,
+      expiryDate: item.expiryDate,
+      delta: -prevQty,
+      qtyAfter: 0,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      note: 'Ditandai sudah digunakan via tautan WhatsApp',
+      timestamp: now.iso,
+      timeWita: now.timeStr,
+    });
+
+    this.persist();
+    const snapshot = this.getSnapshot();
+    return snapshot.items.find((i) => i.id === item.id)!;
   }
 
   deleteItem(id: string, actor: KitchenStoreActor): KitchenStoreSnapshot {

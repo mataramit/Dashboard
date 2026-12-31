@@ -96,6 +96,31 @@ export interface FoVehicle {
   updatedAt: string;
 }
 
+export type WaNotificationCategory =
+  | 'hk_pa'
+  | 'hk_room'
+  | 'hr_permit_hr'
+  | 'hr_permit_security'
+  | 'kitchen_expiry'
+  | 'gstore_notice';
+
+export const WA_NOTIFICATION_CATEGORIES: WaNotificationCategory[] = [
+  'hk_pa',
+  'hk_room',
+  'hr_permit_hr',
+  'hr_permit_security',
+  'kitchen_expiry',
+  'gstore_notice',
+];
+
+export const DEFAULT_KITCHEN_EXPIRY_DAYS = [7, 3, 1, 0];
+
+export interface WaNotificationRulesConfig {
+  recipients: Record<WaNotificationCategory, string[]>;
+  kitchenExpiryDays: number[];
+  updatedAt?: string;
+}
+
 export interface FoSettings {
   vehicles: FoVehicle[];
   fuelTypes: FoFuelType[];
@@ -103,6 +128,7 @@ export interface FoSettings {
   departments: string[];
   priorities: string[];
   whatsappGateway?: FoWaGatewayStoredConfig;
+  waNotificationRules?: WaNotificationRulesConfig;
   sheetsSync?: SheetsSyncStoredConfig;
   woSheetsSync?: SheetsSyncStoredConfig;
   updatedAt: string;
@@ -508,6 +534,7 @@ function hydrateState(raw?: Partial<FoDatabaseState>): FoDatabaseState {
       departments: cleanStringList(settingsRaw?.departments, DEFAULT_DEPARTMENTS),
       priorities: cleanStringList(settingsRaw?.priorities, DEFAULT_PRIORITIES),
       whatsappGateway: sanitizeStoredGateway(settingsRaw?.whatsappGateway),
+      waNotificationRules: sanitizeWaNotificationRules(settingsRaw?.waNotificationRules),
       sheetsSync:
         settingsRaw?.sheetsSync !== undefined
           ? sanitizeStoredSheetsSync(settingsRaw.sheetsSync)
@@ -556,6 +583,63 @@ function hydrateState(raw?: Partial<FoDatabaseState>): FoDatabaseState {
     },
     cardLogs: Array.isArray(raw.cardLogs) ? raw.cardLogs : [],
     history: Array.isArray(raw.history) ? raw.history : [],
+  };
+}
+
+function sanitizeWaRecipientKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().toLowerCase().slice(0, 160);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+function sanitizeKitchenExpiryDays(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_KITCHEN_EXPIRY_DAYS];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const val of raw) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) continue;
+    const d = Math.round(num);
+    if (d < 0 || d > 60 || seen.has(d)) continue;
+    seen.add(d);
+    out.push(d);
+  }
+  out.sort((a, b) => b - a);
+  return out.length > 0 ? out.slice(0, 10) : [...DEFAULT_KITCHEN_EXPIRY_DAYS];
+}
+
+export function sanitizeWaNotificationRules(
+  raw: unknown
+): WaNotificationRulesConfig {
+  const obj =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const recRaw =
+    obj.recipients && typeof obj.recipients === 'object'
+      ? (obj.recipients as Record<string, unknown>)
+      : {};
+  const recipients: Record<WaNotificationCategory, string[]> = {
+    hk_pa: sanitizeWaRecipientKeys(recRaw.hk_pa),
+    hk_room: sanitizeWaRecipientKeys(recRaw.hk_room),
+    hr_permit_hr: sanitizeWaRecipientKeys(recRaw.hr_permit_hr),
+    hr_permit_security: sanitizeWaRecipientKeys(recRaw.hr_permit_security),
+    kitchen_expiry: sanitizeWaRecipientKeys(recRaw.kitchen_expiry),
+    gstore_notice: sanitizeWaRecipientKeys(recRaw.gstore_notice),
+  };
+  return {
+    recipients,
+    kitchenExpiryDays: sanitizeKitchenExpiryDays(obj.kitchenExpiryDays),
+    ...(typeof obj.updatedAt === 'string' && obj.updatedAt.trim()
+      ? { updatedAt: obj.updatedAt.trim() }
+      : {}),
   };
 }
 
@@ -777,6 +861,74 @@ export class FoStore {
     }
     this.persist();
     return toPublicGatewayConfig(nextGateway);
+  }
+
+  public getWaNotificationRules(): WaNotificationRulesConfig {
+    return sanitizeWaNotificationRules(this.state.settings.waNotificationRules);
+  }
+
+  public updateWaNotificationRules(
+    input: {
+      recipients?: Partial<Record<WaNotificationCategory, string[]>>;
+      kitchenExpiryDays?: number[];
+    },
+    actor?: FoActorInfo
+  ): WaNotificationRulesConfig {
+    const prev = sanitizeWaNotificationRules(this.state.settings.waNotificationRules);
+    const mergedRecipients: Record<WaNotificationCategory, string[]> = {
+      hk_pa:
+        input.recipients?.hk_pa !== undefined
+          ? sanitizeWaRecipientKeys(input.recipients.hk_pa)
+          : prev.recipients.hk_pa,
+      hk_room:
+        input.recipients?.hk_room !== undefined
+          ? sanitizeWaRecipientKeys(input.recipients.hk_room)
+          : prev.recipients.hk_room,
+      hr_permit_hr:
+        input.recipients?.hr_permit_hr !== undefined
+          ? sanitizeWaRecipientKeys(input.recipients.hr_permit_hr)
+          : prev.recipients.hr_permit_hr,
+      hr_permit_security:
+        input.recipients?.hr_permit_security !== undefined
+          ? sanitizeWaRecipientKeys(input.recipients.hr_permit_security)
+          : prev.recipients.hr_permit_security,
+      kitchen_expiry:
+        input.recipients?.kitchen_expiry !== undefined
+          ? sanitizeWaRecipientKeys(input.recipients.kitchen_expiry)
+          : prev.recipients.kitchen_expiry,
+      gstore_notice:
+        input.recipients?.gstore_notice !== undefined
+          ? sanitizeWaRecipientKeys(input.recipients.gstore_notice)
+          : prev.recipients.gstore_notice,
+    };
+    const nextRules: WaNotificationRulesConfig = {
+      recipients: mergedRecipients,
+      kitchenExpiryDays:
+        input.kitchenExpiryDays !== undefined
+          ? sanitizeKitchenExpiryDays(input.kitchenExpiryDays)
+          : prev.kitchenExpiryDays,
+      updatedAt: new Date().toISOString(),
+    };
+    this.state.settings = {
+      ...this.state.settings,
+      waNotificationRules: nextRules,
+      updatedAt: nextRules.updatedAt!,
+    };
+    if (actor) {
+      this.appendHistory({
+        category: 'settings',
+        action: 'UPDATE_WA_RULES',
+        summary: `Aturan penerima notifikasi WA diperbarui (expired kitchen: ${nextRules.kitchenExpiryDays
+          .map((d) => (d === 0 ? 'Hari H' : `H-${d}`))
+          .join(', ')}).`,
+        actorKey: actor.key,
+        actorName: actor.name,
+        actorDepartment: actor.department,
+        timestamp: nextRules.updatedAt!,
+      });
+    }
+    this.persist();
+    return nextRules;
   }
 
   public getSheetsSyncConfig(): SheetsSyncStoredConfig {

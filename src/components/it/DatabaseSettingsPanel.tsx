@@ -76,6 +76,12 @@ import {
   syncSalesSheetsNow,
   testSalesSheetsConnection,
 } from '../../services/salesClient';
+import {
+  pullGStoreFromSheets,
+  saveGStoreSheetsConfig,
+  syncGStoreSheetsNow,
+  testGStoreSheetsConnection,
+} from '../../services/gstoreClient';
 import type { FleetSheetsSyncConfig } from '../../types/fleet';
 import { SpreadsheetSyncPanel } from '../SpreadsheetSyncPanel';
 
@@ -89,6 +95,7 @@ export type DatabaseModuleId =
   | 'mod'
   | 'sales'
   | 'finance'
+  | 'finance-gstore'
   | 'hr-permit'
   | 'tv';
 
@@ -153,6 +160,12 @@ const DATABASE_MODULES: DatabaseModuleMeta[] = [
     title: 'F&B · FB Store',
     subtitle: 'Artikel barang, barang masuk/keluar, adjustment stok, & laporan FB Store',
     scriptFile: 'finance-apps-script.gs',
+  },
+  {
+    id: 'finance-gstore',
+    title: 'Finance · GStore',
+    subtitle: 'Stok General Store (nama & qty), pelaku submit, waktu WITA, & riwayat QR',
+    scriptFile: 'gstore-apps-script.gs',
   },
   {
     id: 'hr-permit',
@@ -497,6 +510,11 @@ export const DatabaseSettingsPanel: React.FC = () => {
           nextCfg = res.sheetsSync ?? res.state?.sheetsSync ?? null;
           break;
         }
+        case 'finance-gstore': {
+          const res = await saveGStoreSheetsConfig(payload);
+          nextCfg = res.sheetsSync ?? null;
+          break;
+        }
         case 'hr-permit': {
           const res = await saveHrPermitSheetsConfig(payload);
           nextCfg = res.sheetsSync ?? null;
@@ -616,6 +634,14 @@ export const DatabaseSettingsPanel: React.FC = () => {
           message = res.message || 'Koneksi berhasil.';
           break;
         }
+        case 'finance-gstore': {
+          const res = await testGStoreSheetsConnection(override);
+          nextCfg = res.sheetsSync ?? null;
+          message = res.spreadsheetName
+            ? `Koneksi berhasil ke "${res.spreadsheetName}".`
+            : 'Koneksi berhasil.';
+          break;
+        }
         case 'hr-permit': {
           const res = await testHrPermitSheetsConnection();
           message = res.spreadsheetName
@@ -725,6 +751,14 @@ export const DatabaseSettingsPanel: React.FC = () => {
           const res = await syncFinanceSheetsNow();
           nextCfg = res.state?.sheetsSync ?? null;
           message = res.message || 'Sinkronisasi selesai.';
+          break;
+        }
+        case 'finance-gstore': {
+          const res = await syncGStoreSheetsNow();
+          nextCfg = res.sheetsSync ?? null;
+          message = res.spreadsheetName
+            ? `Sinkronisasi selesai ke "${res.spreadsheetName}".`
+            : 'Sinkronisasi selesai.';
           break;
         }
         case 'hr-permit': {
@@ -837,6 +871,12 @@ export const DatabaseSettingsPanel: React.FC = () => {
           const res = await pullFinanceFromSheets();
           nextCfg = res.state?.sheetsSync ?? null;
           message = res.message || message;
+          break;
+        }
+        case 'finance-gstore': {
+          const res = await pullGStoreFromSheets();
+          nextCfg = res.sheetsSync ?? null;
+          message = `Data dipulihkan (${res.importedItems} item, ${res.importedLogs} log).`;
           break;
         }
         case 'hr-permit': {

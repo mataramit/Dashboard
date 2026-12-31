@@ -20,6 +20,7 @@ import {
   testItWaGateway,
   type LocalWaBotHealth,
 } from '../../services/waGatewayClient';
+import { WaNotificationRulesSection } from './WaNotificationRulesSection';
 
 export const WhatsAppGatewayPanel: React.FC = () => {
   const [loading, setLoading] = useState(true);
@@ -556,6 +557,9 @@ export const WhatsAppGatewayPanel: React.FC = () => {
           </div>
         </section>
       )}
+
+      {/* Per-Category WA Notification Recipients & Kitchen Expiry Rules */}
+      <WaNotificationRulesSection />
 
       {/* Test WhatsApp Send Card */}
       {provider !== 'none' && (

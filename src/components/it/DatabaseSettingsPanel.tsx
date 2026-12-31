@@ -143,7 +143,7 @@ const DATABASE_MODULES: DatabaseModuleMeta[] = [
   },
   {
     id: 'finance',
-    title: 'Finance · FB Store',
+    title: 'F&B · FB Store',
     subtitle: 'Artikel barang, barang masuk/keluar, adjustment stok, & laporan FB Store',
     scriptFile: 'finance-apps-script.gs',
   },
@@ -1088,10 +1088,10 @@ export const DatabaseSettingsPanel: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-300 mt-0.5">
-                Kirim email approval Request Access, HK PA, &amp; HK Room langsung ke email leader dengan tombol Setujui 1-klik.
+                Approval utama kini dikirim otomatis ke <strong>WhatsApp leader</strong> (lengkap link Approve &amp; Unapprove). Email ini aktif sebagai cadangan opsional.
               </p>
               <span className="inline-block mt-1 font-mono text-[10px] text-[#E7C675]/80">
-                approval-email-apps-script.gs
+                approval-email-apps-script.gs · Cadangan Email
               </span>
             </div>
           </div>

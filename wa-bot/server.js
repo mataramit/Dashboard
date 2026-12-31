@@ -147,11 +147,14 @@ async function startWhatsAppSocket() {
     const nextSock = makeWASocket({
       ...(version ? { version } : {}),
       auth: state,
-      logger: pino({ level: 'silent' }),
+      logger: pino({ level: 'error' }),
       printQRInTerminal: false,
       browser: ['Aston Inn Mataram Bot', 'Chrome', '1.0.0'],
       syncFullHistory: false,
-      markOnlineOnConnect: false,
+      shouldSyncHistoryMessage: () => false,
+      generateHighQualityLinkPreview: false,
+      markOnlineOnConnect: true,
+      getMessage: async () => undefined,
     });
 
     sock = nextSock;
@@ -267,15 +270,72 @@ const server = http.createServer(async (req, res) => {
       });
       return;
     }
+    const safeText = message.slice(0, 4000);
+    const defaultJid = `${digits}@s.whatsapp.net`;
+    let targetJid = defaultJid;
+
     try {
-      const jid = `${digits}@s.whatsapp.net`;
-      await sock.sendMessage(jid, { text: message.slice(0, 4000) });
-      console.log(`[WA-BOT] Pesan terkirim ke +${digits}`);
-      sendJson(res, 200, { ok: true, to: digits });
+      // Resolve canonical WhatsApp JID/LID so newer WA accounts don't return 400 bad-request
+      try {
+        const checks = await sock.onWhatsApp(digits);
+        const match = Array.isArray(checks)
+          ? checks.find((c) => c && c.exists && typeof c.jid === 'string')
+          : null;
+        if (Array.isArray(checks) && checks.length > 0 && !match) {
+          sendJson(res, 400, {
+            ok: false,
+            error: `Nomor +${digits} tidak terdaftar di WhatsApp.`,
+          });
+          return;
+        }
+        if (match?.jid) {
+          targetJid = match.jid;
+        }
+      } catch (lookupErr) {
+        console.warn(
+          `[WA-BOT] onWhatsApp(+${digits}) dilewati:`,
+          lookupErr instanceof Error ? lookupErr.message : String(lookupErr)
+        );
+      }
+
+      try {
+        await sock.sendMessage(targetJid, { text: safeText });
+      } catch (firstErr) {
+        const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const statusCode = firstErr?.output?.statusCode;
+        console.error(
+          `[WA-BOT] Percobaan 1 gagal ke ${targetJid} (status=${statusCode ?? '-'}):`,
+          firstMsg,
+          firstErr?.data ?? ''
+        );
+        // Fallback retry using direct phone JID if resolved JID failed with bad-request
+        if (targetJid !== defaultJid) {
+          await sock.sendMessage(defaultJid, { text: safeText });
+          targetJid = defaultJid;
+        } else if (statusCode === 400 || firstMsg.toLowerCase().includes('bad-request')) {
+          // One more short retry after socket settle
+          await new Promise((r) => setTimeout(r, 800));
+          await sock.sendMessage(defaultJid, { text: safeText });
+        } else {
+          throw firstErr;
+        }
+      }
+
+      console.log(`[WA-BOT] Pesan terkirim ke ${targetJid} (+${digits})`);
+      sendJson(res, 200, { ok: true, to: digits, jid: targetJid });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal mengirim pesan WhatsApp.';
-      console.error(`[WA-BOT] Gagal kirim ke +${digits}:`, msg);
-      sendJson(res, 500, { ok: false, error: msg });
+      const rawMsg = err instanceof Error ? err.message : 'Gagal mengirim pesan WhatsApp.';
+      const statusCode = err?.output?.statusCode;
+      console.error(
+        `[WA-BOT] Gagal kirim ke +${digits} (jid=${targetJid}, status=${statusCode ?? '-'}):`,
+        rawMsg,
+        err?.data ?? ''
+      );
+      const friendly =
+        rawMsg.toLowerCase().includes('bad-request') || statusCode === 400
+          ? `WhatsApp menolak pengiriman (bad-request). Jalankan update-server.bat agar paket wa-bot terbaru terpasang; jika masih muncul, hapus wa-bot/auth_info lalu scan QR ulang.`
+          : rawMsg;
+      sendJson(res, 500, { ok: false, error: friendly });
     }
     return;
   }

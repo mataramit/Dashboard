@@ -1,0 +1,472 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { KitchenLabelScanResult } from './kitchenLabelReader.ts';
+
+export interface KitchenStoreActor {
+  userKey: string;
+  displayName: string;
+  department: string;
+}
+
+export interface KitchenStoreLog {
+  id: string;
+  action: 'in' | 'out' | 'adjust' | 'delete';
+  itemId: string;
+  itemName: string;
+  expiryDate: string | null;
+  delta: number;
+  qtyAfter: number;
+  actorKey: string;
+  actorName: string;
+  note?: string;
+  timestamp: string;
+  timeWita: string;
+}
+
+export interface KitchenStoreItem {
+  id: string;
+  itemName: string;
+  normalizedName: string;
+  expiryDate: string | null;
+  rawExpiryText?: string;
+  notes?: string;
+  qty: number;
+  photoDataUrl: string;
+  confidence?: 'high' | 'medium' | 'low';
+  status: 'active' | 'used';
+  createdAt: string;
+  createdTimeWita: string;
+  createdByKey: string;
+  createdByName: string;
+  updatedAt: string;
+  updatedTimeWita: string;
+  updatedByName: string;
+}
+
+export interface KitchenStoreDatabaseState {
+  version: number;
+  items: KitchenStoreItem[];
+  logs: KitchenStoreLog[];
+}
+
+export interface KitchenStoreItemView extends KitchenStoreItem {
+  daysLeft: number | null;
+  expiryStatus: 'expired' | 'urgent' | 'safe' | 'unknown';
+}
+
+export interface KitchenStoreSnapshot {
+  todayDate: string;
+  items: KitchenStoreItemView[];
+  logs: KitchenStoreLog[];
+  summary: {
+    totalActiveItems: number;
+    totalActiveQty: number;
+    expiredCount: number;
+    expiringSoonCount: number;
+    safeCount: number;
+  };
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_FILE = path.join(DATA_DIR, 'kitchen-store.json');
+const MAX_ITEMS = 600;
+const MAX_LOGS = 800;
+
+function randomId(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}_${rand}`;
+}
+
+export function getKitchenWitaNow(date: Date = new Date()): {
+  dateStr: string;
+  timeStr: string;
+  iso: string;
+} {
+  const iso = date.toISOString();
+  const dateStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Makassar',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+  const timeStr = `${new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Makassar',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)} WITA`;
+  return { dateStr, timeStr, iso };
+}
+
+export function normalizeKitchenItemName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function computeDaysLeft(expiryDate: string | null, todayDate: string): number | null {
+  if (!expiryDate || !/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) return null;
+  const expMs = Date.parse(`${expiryDate}T00:00:00Z`);
+  const todayMs = Date.parse(`${todayDate}T00:00:00Z`);
+  if (!Number.isFinite(expMs) || !Number.isFinite(todayMs)) return null;
+  return Math.round((expMs - todayMs) / (24 * 60 * 60 * 1000));
+}
+
+function classifyExpiry(daysLeft: number | null): 'expired' | 'urgent' | 'safe' | 'unknown' {
+  if (daysLeft === null) return 'unknown';
+  if (daysLeft < 0) return 'expired';
+  if (daysLeft <= 7) return 'urgent';
+  return 'safe';
+}
+
+function safeThumbnail(dataUrl: string): string {
+  const clean = (dataUrl || '').trim();
+  if (!clean.startsWith('data:image/')) return '';
+  // Keep compact stored thumbnail (under ~280 KB text)
+  if (clean.length > 290_000) return '';
+  return clean;
+}
+
+function createEmptyState(): KitchenStoreDatabaseState {
+  return { version: 1, items: [], logs: [] };
+}
+
+export class KitchenStore {
+  private state: KitchenStoreDatabaseState;
+  private skipDisk: boolean;
+  private onChange?: (state: KitchenStoreDatabaseState) => void;
+
+  constructor(options?: {
+    skipDisk?: boolean;
+    initialState?: KitchenStoreDatabaseState | null;
+    onChange?: (state: KitchenStoreDatabaseState) => void;
+  }) {
+    this.skipDisk = Boolean(options?.skipDisk);
+    this.onChange = options?.onChange;
+    if (options?.initialState && Array.isArray(options.initialState.items)) {
+      this.state = options.initialState;
+    } else if (!this.skipDisk) {
+      this.state = this.loadFromDisk();
+    } else {
+      this.state = createEmptyState();
+    }
+  }
+
+  private loadFromDisk(): KitchenStoreDatabaseState {
+    try {
+      if (!fs.existsSync(DB_FILE)) return createEmptyState();
+      const raw = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8')) as Partial<KitchenStoreDatabaseState>;
+      return {
+        version: 1,
+        items: Array.isArray(raw.items) ? raw.items : [],
+        logs: Array.isArray(raw.logs) ? raw.logs : [],
+      };
+    } catch {
+      return createEmptyState();
+    }
+  }
+
+  private persist(): void {
+    this.state.items = this.state.items.slice(0, MAX_ITEMS);
+    this.state.logs = this.state.logs.slice(0, MAX_LOGS);
+    if (!this.skipDisk) {
+      try {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+        const tmp = `${DB_FILE}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf-8');
+        fs.renameSync(tmp, DB_FILE);
+      } catch {
+        // Ignore transient fs errors
+      }
+    }
+    this.onChange?.(this.state);
+  }
+
+  getRawState(): KitchenStoreDatabaseState {
+    return this.state;
+  }
+
+  getSnapshot(): KitchenStoreSnapshot {
+    const { dateStr: todayDate } = getKitchenWitaNow();
+    const views: KitchenStoreItemView[] = this.state.items.map((item) => {
+      const daysLeft = computeDaysLeft(item.expiryDate, todayDate);
+      return {
+        ...item,
+        daysLeft,
+        expiryStatus: classifyExpiry(daysLeft),
+      };
+    });
+
+    // Sort active items first, soonest expiry on top
+    views.sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+      if (a.daysLeft !== null && b.daysLeft !== null && a.daysLeft !== b.daysLeft) {
+        return a.daysLeft - b.daysLeft;
+      }
+      if (a.daysLeft !== null && b.daysLeft === null) return -1;
+      if (a.daysLeft === null && b.daysLeft !== null) return 1;
+      return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+    });
+
+    const active = views.filter((i) => i.status === 'active' && i.qty > 0);
+    return {
+      todayDate,
+      items: views,
+      logs: this.state.logs.slice(0, 120),
+      summary: {
+        totalActiveItems: active.length,
+        totalActiveQty: active.reduce((sum, i) => sum + i.qty, 0),
+        expiredCount: active.filter((i) => i.expiryStatus === 'expired').length,
+        expiringSoonCount: active.filter((i) => i.expiryStatus === 'urgent').length,
+        safeCount: active.filter((i) => i.expiryStatus === 'safe' || i.expiryStatus === 'unknown').length,
+      },
+    };
+  }
+
+  processPhotoIn(params: {
+    photoDataUrl: string;
+    scan: KitchenLabelScanResult;
+    actor: KitchenStoreActor;
+  }): { item: KitchenStoreItemView; mode: 'created' | 'incremented'; snapshot: KitchenStoreSnapshot } {
+    const now = getKitchenWitaNow();
+    const normalized = normalizeKitchenItemName(params.scan.itemName);
+    if (!normalized) {
+      throw new Error('Nama bahan dari label tidak valid.');
+    }
+
+    const existing = this.state.items.find(
+      (it) =>
+        it.status === 'active' &&
+        it.normalizedName === normalized &&
+        (it.expiryDate || null) === (params.scan.expiryDate || null)
+    );
+
+    let target: KitchenStoreItem;
+    let mode: 'created' | 'incremented';
+
+    if (existing) {
+      existing.qty += 1;
+      existing.updatedAt = now.iso;
+      existing.updatedTimeWita = now.timeStr;
+      existing.updatedByName = params.actor.displayName;
+      if (params.photoDataUrl && safeThumbnail(params.photoDataUrl)) {
+        existing.photoDataUrl = safeThumbnail(params.photoDataUrl);
+      }
+      if (params.scan.notes) existing.notes = params.scan.notes;
+      target = existing;
+      mode = 'incremented';
+    } else {
+      target = {
+        id: randomId('kit'),
+        itemName: params.scan.itemName.trim().slice(0, 120),
+        normalizedName: normalized,
+        expiryDate: params.scan.expiryDate,
+        rawExpiryText: params.scan.rawExpiryText || undefined,
+        notes: params.scan.notes || undefined,
+        qty: 1,
+        photoDataUrl: safeThumbnail(params.photoDataUrl),
+        confidence: params.scan.confidence,
+        status: 'active',
+        createdAt: now.iso,
+        createdTimeWita: now.timeStr,
+        createdByKey: params.actor.userKey,
+        createdByName: params.actor.displayName,
+        updatedAt: now.iso,
+        updatedTimeWita: now.timeStr,
+        updatedByName: params.actor.displayName,
+      };
+      this.state.items.unshift(target);
+      mode = 'created';
+    }
+
+    this.state.logs.unshift({
+      id: randomId('klog'),
+      action: 'in',
+      itemId: target.id,
+      itemName: target.itemName,
+      expiryDate: target.expiryDate,
+      delta: 1,
+      qtyAfter: target.qty,
+      actorKey: params.actor.userKey,
+      actorName: params.actor.displayName,
+      note:
+        mode === 'incremented'
+          ? 'Scan label masuk (+1 ke stok sama)'
+          : 'Scan label masuk (item baru)',
+      timestamp: now.iso,
+      timeWita: now.timeStr,
+    });
+
+    this.persist();
+    const snapshot = this.getSnapshot();
+    const view = snapshot.items.find((i) => i.id === target.id)!;
+    return { item: view, mode, snapshot };
+  }
+
+  processPhotoOut(params: {
+    scan: KitchenLabelScanResult;
+    actor: KitchenStoreActor;
+  }): { item: KitchenStoreItemView; snapshot: KitchenStoreSnapshot } {
+    const now = getKitchenWitaNow();
+    const normalized = normalizeKitchenItemName(params.scan.itemName);
+    if (!normalized) {
+      throw new Error('Nama bahan dari label tidak valid.');
+    }
+
+    const activeItems = this.state.items.filter(
+      (it) => it.status === 'active' && it.qty > 0
+    );
+
+    // 1. Exact normalized name + exact expiry date
+    let matched = activeItems.find(
+      (it) =>
+        it.normalizedName === normalized &&
+        (it.expiryDate || null) === (params.scan.expiryDate || null)
+    );
+
+    // 2. FEFO fallback: exact normalized name, earliest expiry date
+    if (!matched) {
+      const sameName = activeItems
+        .filter((it) => it.normalizedName === normalized)
+        .sort((a, b) => (a.expiryDate || '9999-99-99').localeCompare(b.expiryDate || '9999-99-99'));
+      matched = sameName[0];
+    }
+
+    // 3. Fuzzy token / substring match fallback (handles slight OCR differences on handwritten labels)
+    if (!matched) {
+      const tokens = normalized.split(' ').filter((t) => t.length >= 3);
+      const fuzzy = activeItems
+        .filter((it) => {
+          if (it.normalizedName.includes(normalized) || normalized.includes(it.normalizedName)) {
+            return true;
+          }
+          if (tokens.length === 0) return false;
+          const overlap = tokens.filter((t) => it.normalizedName.includes(t)).length;
+          return overlap >= Math.max(1, Math.ceil(tokens.length * 0.6));
+        })
+        .sort((a, b) => (a.expiryDate || '9999-99-99').localeCompare(b.expiryDate || '9999-99-99'));
+      matched = fuzzy[0];
+    }
+
+    if (!matched) {
+      throw new Error(
+        `Item "${params.scan.itemName}"${params.scan.expiryDate ? ` (Exp: ${params.scan.expiryDate})` : ''} tidak ditemukan di stok aktif Kitchen Store.`
+      );
+    }
+
+    matched.qty = Math.max(0, matched.qty - 1);
+    matched.status = matched.qty === 0 ? 'used' : 'active';
+    matched.updatedAt = now.iso;
+    matched.updatedTimeWita = now.timeStr;
+    matched.updatedByName = params.actor.displayName;
+
+    this.state.logs.unshift({
+      id: randomId('klog'),
+      action: 'out',
+      itemId: matched.id,
+      itemName: matched.itemName,
+      expiryDate: matched.expiryDate,
+      delta: -1,
+      qtyAfter: matched.qty,
+      actorKey: params.actor.userKey,
+      actorName: params.actor.displayName,
+      note:
+        matched.qty === 0
+          ? 'Scan label keluar (habis terpakai)'
+          : 'Scan label keluar (-1)',
+      timestamp: now.iso,
+      timeWita: now.timeStr,
+    });
+
+    this.persist();
+    const snapshot = this.getSnapshot();
+    const view = snapshot.items.find((i) => i.id === matched!.id)!;
+    return { item: view, snapshot };
+  }
+
+  updateItem(
+    id: string,
+    patch: { itemName?: string; expiryDate?: string | null; qty?: number; notes?: string },
+    actor: KitchenStoreActor
+  ): KitchenStoreSnapshot {
+    const item = this.state.items.find((i) => i.id === id);
+    if (!item) {
+      throw new Error('Item Kitchen Store tidak ditemukan.');
+    }
+    const now = getKitchenWitaNow();
+    const prevQty = item.qty;
+
+    if (typeof patch.itemName === 'string' && patch.itemName.trim()) {
+      item.itemName = patch.itemName.trim().slice(0, 120);
+      item.normalizedName = normalizeKitchenItemName(item.itemName);
+    }
+    if (patch.expiryDate === null || patch.expiryDate === '') {
+      item.expiryDate = null;
+    } else if (typeof patch.expiryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.expiryDate.trim())) {
+      item.expiryDate = patch.expiryDate.trim();
+    }
+    if (typeof patch.notes === 'string') {
+      item.notes = patch.notes.trim().slice(0, 200) || undefined;
+    }
+    if (typeof patch.qty === 'number' && Number.isFinite(patch.qty)) {
+      item.qty = Math.max(0, Math.min(9999, Math.round(patch.qty)));
+      item.status = item.qty === 0 ? 'used' : 'active';
+    }
+    item.updatedAt = now.iso;
+    item.updatedTimeWita = now.timeStr;
+    item.updatedByName = actor.displayName;
+
+    this.state.logs.unshift({
+      id: randomId('klog'),
+      action: 'adjust',
+      itemId: item.id,
+      itemName: item.itemName,
+      expiryDate: item.expiryDate,
+      delta: item.qty - prevQty,
+      qtyAfter: item.qty,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      note: 'Koreksi manual',
+      timestamp: now.iso,
+      timeWita: now.timeStr,
+    });
+
+    this.persist();
+    return this.getSnapshot();
+  }
+
+  deleteItem(id: string, actor: KitchenStoreActor): KitchenStoreSnapshot {
+    const idx = this.state.items.findIndex((i) => i.id === id);
+    if (idx === -1) {
+      throw new Error('Item Kitchen Store tidak ditemukan.');
+    }
+    const [removed] = this.state.items.splice(idx, 1);
+    const now = getKitchenWitaNow();
+    this.state.logs.unshift({
+      id: randomId('klog'),
+      action: 'delete',
+      itemId: removed.id,
+      itemName: removed.itemName,
+      expiryDate: removed.expiryDate,
+      delta: -removed.qty,
+      qtyAfter: 0,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      note: 'Item dihapus manual',
+      timestamp: now.iso,
+      timeWita: now.timeStr,
+    });
+    this.persist();
+    return this.getSnapshot();
+  }
+}
+
+export const kitchenStore = new KitchenStore();

@@ -1286,7 +1286,7 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({ user }) => {
               </div>
               <div className="min-w-0">
                 <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
-                  Finance · FB Store
+                  F&amp;B · FB Store
                 </h1>
                 <p className="text-xs text-slate-300">
                   Pencatatan stok barang F&amp;B (Masuk, Keluar &amp; Audit)

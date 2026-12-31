@@ -24,6 +24,14 @@ interface DailyGoldPricesResponse {
   updatedLabel?: string;
 }
 
+interface DailyExchangeRatesResponse {
+  date: string;
+  eur: number | null;
+  usd: number | null;
+  cny: number | null;
+  updatedLabel?: string;
+}
+
 function formatGoldPriceCompact(value: number | null): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   return new Intl.NumberFormat('id-ID', {
@@ -80,6 +88,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const [goldPrices, setGoldPrices] = useState<DailyGoldPricesResponse | null>(
     null
   );
+  const [exchangeRates, setExchangeRates] =
+    useState<DailyExchangeRatesResponse | null>(null);
 
   useEffect(() => {
     if (requestedTool?.tool) {
@@ -119,15 +129,40 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         });
     };
 
+    const loadRates = () => {
+      fetch('/api/exchange-rates', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data) return;
+          if (data.eur !== null || data.usd !== null || data.cny !== null) {
+            setExchangeRates({
+              date: String(data.date || ''),
+              eur: typeof data.eur === 'number' ? data.eur : null,
+              usd: typeof data.usd === 'number' ? data.usd : null,
+              cny: typeof data.cny === 'number' ? data.cny : null,
+              updatedLabel:
+                typeof data.updatedLabel === 'string'
+                  ? data.updatedLabel
+                  : undefined,
+            });
+          }
+        })
+        .catch(() => {
+          // Silent fail: quote & gold stay clean even if FX source is down
+        });
+    };
+
     const scheduleMidnightRefresh = () => {
       midnightTimer = window.setTimeout(() => {
         if (!active) return;
         loadGold();
+        loadRates();
         scheduleMidnightRefresh();
       }, msUntilNextWitaMidnight());
     };
 
     loadGold();
+    loadRates();
     scheduleMidnightRefresh();
 
     return () => {
@@ -230,6 +265,47 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <span className="text-slate-100 font-semibold">
                 <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
                 {formatGoldPriceCompact(goldPrices.galeri24)}
+              </span>
+            </span>
+          </div>
+        )}
+
+        {exchangeRates && (
+          <div
+            title={`Kurs Rupiah hari ini${exchangeRates.updatedLabel ? ` (${exchangeRates.updatedLabel})` : ''} · Update otomatis jam 00:00 WITA — EUR: Rp${formatGoldPriceCompact(exchangeRates.eur)} | USD: Rp${formatGoldPriceCompact(exchangeRates.usd)} | CNY: Rp${formatGoldPriceCompact(exchangeRates.cny)}`}
+            className={`relative ${goldPrices ? 'mt-2 pt-2' : 'mt-3 pt-2.5'} border-t border-[#254578]/70 flex items-center justify-between gap-1.5 sm:gap-4 whitespace-nowrap overflow-hidden text-[10px] min-[375px]:text-[10.5px] sm:text-xs tabular-nums`}
+          >
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <span className="w-4 h-4 rounded bg-indigo-500/15 border border-indigo-400/40 text-indigo-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
+                €
+              </span>
+              <span className="text-slate-100 font-semibold">
+                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
+                {formatGoldPriceCompact(exchangeRates.eur)}
+              </span>
+            </span>
+
+            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
+
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <span className="w-4 h-4 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
+                $
+              </span>
+              <span className="text-slate-100 font-semibold">
+                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
+                {formatGoldPriceCompact(exchangeRates.usd)}
+              </span>
+            </span>
+
+            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
+
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <span className="w-4 h-4 rounded bg-rose-500/15 border border-rose-400/40 text-rose-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
+                ¥
+              </span>
+              <span className="text-slate-100 font-semibold">
+                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
+                {formatGoldPriceCompact(exchangeRates.cny)}
               </span>
             </span>
           </div>

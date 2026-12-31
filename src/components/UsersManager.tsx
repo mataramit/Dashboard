@@ -210,22 +210,22 @@ const MENU_OPTIONS: Array<{
   },
   {
     key: 'finance-fb-in',
-    label: 'Finance · FB Masuk',
+    label: 'F&B · FB Masuk',
     desc: 'Catat barang masuk ke gudang FB Store & lihat stok FB',
   },
   {
     key: 'finance-fb-out',
-    label: 'Finance · FB Keluar',
+    label: 'F&B · FB Keluar',
     desc: 'Catat barang keluar dari gudang FB Store & lihat stok FB',
   },
   {
     key: 'finance-fb-adjust',
-    label: 'Finance · FB Adjustment',
+    label: 'F&B · FB Adjustment',
     desc: 'Audit fisik & sesuaikan selisih stok barang FB Store (Accounting)',
   },
   {
     key: 'finance-fb-settings',
-    label: 'Finance · FB Pengaturan',
+    label: 'F&B · FB Pengaturan',
     desc: 'Tambah/ubah/hapus artikel FB, download/upload CSV & sync Google Sheets',
   },
   {

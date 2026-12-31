@@ -732,6 +732,7 @@ export type NotificationTargetTab =
   | 'mod'
   | 'hk'
   | 'sales'
+  | 'finance'
   | 'it';
 
 export type NotificationTargetSubTab =
@@ -743,6 +744,8 @@ export type NotificationTargetSubTab =
   | 'room'
   | 'leader'
   | 'report'
+  | 'fb-store'
+  | 'kitchen-store'
   | 'settings';
 
 export interface UserNotificationItem {

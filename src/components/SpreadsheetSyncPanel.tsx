@@ -220,7 +220,7 @@ export const SpreadsheetSyncPanel: React.FC<SpreadsheetSyncPanelProps> = ({
     : isTv
     ? 'TV Fleet / DisplayGrid'
     : isFinance
-    ? 'Finance · FB Store'
+    ? 'F&B · FB Store'
     : 'Meal & Kantin';
 
   const handleCopyScript = async () => {

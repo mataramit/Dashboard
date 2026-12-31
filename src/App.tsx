@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Briefcase,
+  Camera,
   Check,
   ChevronDown,
   ClipboardCheck,
@@ -11,13 +12,13 @@ import {
   LayoutDashboard,
   LogIn,
   MessageSquare,
+  Package,
   ShieldCheck,
   Smartphone,
   Sparkles,
   UserCheck,
   UserPlus,
   Utensils,
-  Wallet,
   Wrench,
 } from 'lucide-react';
 import { AstonAssistantWidget } from './components/aston/AstonAssistantWidget';
@@ -26,6 +27,7 @@ import { TvKioskClient } from './components/displaygrid/TvKioskClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeatureManualButton } from './components/FeatureManualButton';
 import { FinanceWorkspace } from './components/finance/FinanceWorkspace';
+import { KitchenStorePanel } from './components/finance/KitchenStorePanel';
 import { FoWorkspace, type FoSubTab } from './components/fo/FoWorkspace';
 import { HkWorkspace, type HkSubTab } from './components/hk/HkWorkspace';
 import { ItWorkspace, type ItSubTab } from './components/it/ItWorkspace';
@@ -73,7 +75,28 @@ type TabKey =
 
 const LOCALE_STORAGE_KEY = 'aston_ui_locale_v1';
 const ACTIVE_TAB_SESSION_KEY = 'aston_active_tab_v1';
+const FB_SUBMENU_SESSION_KEY = 'aston_fb_submenu_v1';
 const ASTON_AUTO_OPEN_SESSION_KEY = 'aston_ai_auto_opened_v1';
+
+type FbSubMenuKey = 'fb-store' | 'kitchen-store';
+
+function loadSavedFbSubMenu(): FbSubMenuKey {
+  try {
+    const saved = sessionStorage.getItem(FB_SUBMENU_SESSION_KEY);
+    if (saved === 'kitchen-store' || saved === 'fb-store') return saved;
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'fb-store';
+}
+
+function saveFbSubMenu(sub: FbSubMenuKey): void {
+  try {
+    sessionStorage.setItem(FB_SUBMENU_SESSION_KEY, sub);
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 const ALL_TAB_KEYS: readonly TabKey[] = [
   'dashboard',
@@ -163,6 +186,8 @@ function AdminApp() {
     null
   );
   const [authInitialized, setAuthInitialized] = useState(false);
+  const [fbSubMenu, setFbSubMenu] = useState<FbSubMenuKey>(() => loadSavedFbSubMenu());
+  const [fbMenuOpen, setFbMenuOpen] = useState(false);
   const [itRequestedSubTab, setItRequestedSubTab] = useState<{
     tab: ItSubTab;
     nonce: number;
@@ -402,10 +427,12 @@ function AdminApp() {
       });
     }
     if (canFinance) {
+      const fbBadge = unreadByTab.finance ?? 0;
       tabs.push({
         id: 'finance',
         label: appT.nav.finance,
-        icon: Wallet,
+        icon: Utensils,
+        badge: fbBadge > 0 ? fbBadge : undefined,
       });
     }
     if (canIt) {
@@ -662,6 +689,12 @@ function AdminApp() {
           targetSubTab === 'settings')
       ) {
         setHkRequestedSubTab({ tab: targetSubTab, nonce: Date.now() });
+      }
+      if (targetTab === 'finance') {
+        const nextSub: FbSubMenuKey =
+          targetSubTab === 'kitchen-store' ? 'kitchen-store' : 'fb-store';
+        setFbSubMenu(nextSub);
+        saveFbSubMenu(nextSub);
       }
     },
     [closeAllMenus, navigateToTab, visibleNavTabs]
@@ -957,6 +990,86 @@ function AdminApp() {
                     {visibleNavTabs.map((item) => {
                       const Icon = item.icon;
                       const isActive = activeTab === item.id;
+                      if (item.id === 'finance') {
+                        const expanded = fbMenuOpen || isActive;
+                        return (
+                          <div key={item.id}>
+                            <button
+                              type="button"
+                              aria-expanded={expanded}
+                              onClick={() => setFbMenuOpen((v) => !v)}
+                              className={`w-full min-h-[42px] px-3 py-2 rounded-xl flex items-center justify-between gap-2.5 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                                isActive
+                                  ? 'bg-[#132B52] border border-[#D4A853]/60 text-white'
+                                  : 'border border-transparent text-slate-200 hover:bg-[#132B52]/80 hover:text-white'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2.5 min-w-0">
+                                <Icon
+                                  className={`w-4 h-4 shrink-0 ${
+                                    isActive ? 'text-[#E7C675]' : 'text-slate-400'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">{item.label}</span>
+                              </span>
+                              <span className="flex items-center gap-1.5 shrink-0">
+                                {typeof item.badge === 'number' && item.badge > 0 && (
+                                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#D4A853] text-[#081428] text-[10px] font-bold tabular-nums inline-flex items-center justify-center leading-none">
+                                    {item.badge > 99 ? '99+' : item.badge}
+                                  </span>
+                                )}
+                                <ChevronDown
+                                  className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                                    expanded ? 'rotate-180' : ''
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                              </span>
+                            </button>
+                            {expanded && (
+                              <div className="mt-1 ml-3 pl-2.5 border-l border-[#254578] space-y-0.5">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setFbSubMenu('fb-store');
+                                    saveFbSubMenu('fb-store');
+                                    navigateToTab('finance');
+                                    closeAllMenus();
+                                  }}
+                                  className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                                    isActive && fbSubMenu === 'fb-store'
+                                      ? 'bg-[#D4A853]/20 text-[#E7C675] border border-[#D4A853]/40'
+                                      : 'border border-transparent text-slate-300 hover:bg-[#132B52]/70 hover:text-white'
+                                  }`}
+                                >
+                                  <Package className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span className="truncate">FB Store</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setFbSubMenu('kitchen-store');
+                                    saveFbSubMenu('kitchen-store');
+                                    navigateToTab('finance');
+                                    closeAllMenus();
+                                  }}
+                                  className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                                    isActive && fbSubMenu === 'kitchen-store'
+                                      ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                                      : 'border border-transparent text-slate-300 hover:bg-[#132B52]/70 hover:text-white'
+                                  }`}
+                                >
+                                  <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span className="truncate">Kitchen Store</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
                       return (
                         <button
                           key={item.id}
@@ -1336,10 +1449,31 @@ function AdminApp() {
         )}
 
         {activeTab === 'finance' && canFinance && (
-          <FinanceWorkspace
-            user={signedInUser}
-            locale={locale}
-          />
+          fbSubMenu === 'kitchen-store' ? (
+            <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-4 pb-8">
+              <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 sm:p-5">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center shrink-0">
+                    <Camera className="w-5 h-5 text-emerald-300" />
+                  </div>
+                  <div className="min-w-0">
+                    <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
+                      F&amp;B · Kitchen Store
+                    </h1>
+                    <p className="text-xs text-slate-300">
+                      Labeling bumbu &amp; bahan makanan dengan scan foto otomatis &amp; reminder H-7 expired
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <KitchenStorePanel />
+            </div>
+          ) : (
+            <FinanceWorkspace
+              user={signedInUser}
+              locale={locale}
+            />
+          )
         )}
 
         {activeTab === 'it' && canIt && (

@@ -3,6 +3,7 @@ import type { MealRoleSnapshot } from './mealStore.ts';
 import type { ModSnapshot } from './modStore.ts';
 import type { HkSnapshot } from './hkStore.ts';
 import type { SalesCallRecord } from './salesStore.ts';
+import type { KitchenStoreSnapshot } from './kitchenStore.ts';
 import { doesDepartmentMatch } from './webPush.ts';
 import { TV_OFFLINE_ALERT_THRESHOLD_MS } from './fleetStore.ts';
 import type { FleetSnapshot } from '../src/types/fleet.ts';
@@ -15,7 +16,8 @@ export type NotificationCategory =
   | 'mod_report'
   | 'hk_pa'
   | 'sales_call'
-  | 'tv_alert';
+  | 'tv_alert'
+  | 'kitchen_expiry';
 
 export type NotificationSeverity = 'info' | 'warning' | 'urgent';
 
@@ -27,6 +29,7 @@ export type NotificationTargetTab =
   | 'mod'
   | 'hk'
   | 'sales'
+  | 'finance'
   | 'it';
 
 export type NotificationTargetSubTab =
@@ -38,6 +41,8 @@ export type NotificationTargetSubTab =
   | 'room'
   | 'leader'
   | 'report'
+  | 'fb-store'
+  | 'kitchen-store'
   | 'settings';
 
 export interface UserNotificationItem {
@@ -85,6 +90,7 @@ export function buildUserNotifications(params: {
   hkSnapshot?: HkSnapshot | null;
   salesCalls?: SalesCallRecord[] | null;
   fleetSnapshot?: FleetSnapshot | null;
+  kitchenSnapshot?: KitchenStoreSnapshot | null;
   readState?: UserNotificationReadState | null;
 }): {
   notifications: UserNotificationItem[];
@@ -99,6 +105,7 @@ export function buildUserNotifications(params: {
     hkSnapshot,
     salesCalls,
     fleetSnapshot,
+    kitchenSnapshot,
     readState,
   } = params;
 
@@ -116,6 +123,13 @@ export function buildUserNotifications(params: {
   const canHkRoomLeader = Boolean(actor.isOwner || perms.has('hk-room-leader'));
   const canSalesAdmin = Boolean(actor.isOwner || perms.has('sales-admin'));
   const canDashboardTv = Boolean(actor.isOwner || perms.has('dashboard-tv'));
+  const canFinance = Boolean(
+    actor.isOwner ||
+      perms.has('finance-fb-in') ||
+      perms.has('finance-fb-out') ||
+      perms.has('finance-fb-adjust') ||
+      perms.has('finance-fb-settings')
+  );
 
   const readIdSet = new Set(readState?.readIds ?? []);
   const readAllBeforeMs = readState?.readAllBefore
@@ -468,6 +482,36 @@ export function buildUserNotifications(params: {
         timestamp: dev.lastHeartbeat,
         targetTab: 'it',
         targetSubTab: 'dashboard-tv',
+      });
+    }
+  }
+
+  // 8. Kitchen Store H-7 Expiry Reminders
+  if (canFinance && kitchenSnapshot?.items?.length) {
+    const expiringItems = kitchenSnapshot.items
+      .filter(
+        (it) =>
+          it.status === 'active' &&
+          it.qty > 0 &&
+          (it.expiryStatus === 'expired' || it.expiryStatus === 'urgent')
+      )
+      .slice(0, 12);
+    for (const item of expiringItems) {
+      const isExpired = item.expiryStatus === 'expired';
+      const dayLabel = isExpired
+        ? `EXPIRED${item.daysLeft !== null && item.daysLeft < 0 ? ` (${Math.abs(item.daysLeft)} hari lalu)` : ''}`
+        : item.daysLeft === 0
+          ? 'Expired HARI INI'
+          : `H-${item.daysLeft} menuju expired`;
+      items.push({
+        id: `kitchen-exp:${item.id}:${item.expiryDate || 'na'}:${isExpired ? 'exp' : 'h7'}`,
+        category: 'kitchen_expiry',
+        severity: isExpired || (item.daysLeft !== null && item.daysLeft <= 2) ? 'urgent' : 'warning',
+        title: `Kitchen Store · ${item.itemName} (${dayLabel})`,
+        message: `Stok aktif ${item.qty} · Expired ${item.expiryDate || '-'}. Segera gunakan atau tindak lanjuti.`,
+        timestamp: item.updatedAt || item.createdAt,
+        targetTab: 'finance',
+        targetSubTab: 'kitchen-store',
       });
     }
   }

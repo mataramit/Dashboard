@@ -1670,6 +1670,10 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 const draft = getDraftForArea(area);
                 const isShiftApproved =
                   currentShiftSummary.status === 'approved';
+                const isCutoffLockedForUser = Boolean(
+                  currentShiftSummary.isLockedByCutoff && !canLeader
+                );
+                const isFormLocked = isShiftApproved || isCutoffLockedForUser;
                 const isSubmitting = submittingAreaKey === key;
                 const areaErr = areaSubmitErrors[key];
                 const shiftQuestions = getHkQuestionsForShift(area, activeShift);
@@ -1677,6 +1681,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                 const canDeleteThisSub = Boolean(
                   sub &&
                     !isShiftApproved &&
+                    !isCutoffLockedForUser &&
                     (canLeader ||
                       canSettings ||
                       sub.staffKey.toLowerCase() === currentActorKey)
@@ -1788,6 +1793,18 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                             </span>
                           </div>
                         )}
+                        {!isShiftApproved && isCutoffLockedForUser && (
+                          <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100 flex items-center gap-2">
+                            <Lock className="w-4 h-4 text-amber-300 shrink-0" />
+                            <span>
+                              Shift ini sudah terkunci otomatis sejak{' '}
+                              <strong className="text-white">
+                                {currentShiftSummary.cutoffTimeWita || 'batas akhir shift + 1 jam'}
+                              </strong>
+                              . Hanya pemilik akses HK Approver yang dapat mengubah data.
+                            </span>
+                          </div>
+                        )}
 
                         <div className="space-y-3">
                           {shiftQuestions.map((q, qIdx) => {
@@ -1843,7 +1860,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                     {photoRule.disabled
                                       ? photoRule.statusLabel
                                       : hasPhoto
-                                        ? 'Foto Terlampir'
+                                        ? 'Foto Siap'
                                         : photoRule.statusLabel}
                                   </span>
                                 </div>
@@ -1852,7 +1869,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                   <div>
                                     <textarea
                                       rows={2}
-                                      disabled={isShiftApproved}
+                                      disabled={isFormLocked}
                                       value={entry.textValue || ''}
                                       onChange={(e) =>
                                         updateQuestionDraft(area, q.id, {
@@ -1872,7 +1889,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                   <div className="grid grid-cols-2 gap-2.5 max-w-xs">
                                     <button
                                       type="button"
-                                      disabled={isShiftApproved}
+                                      disabled={isFormLocked}
                                       onClick={() =>
                                         updateQuestionDraft(area, q.id, {
                                           yesNo: 'yes',
@@ -1890,7 +1907,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
 
                                     <button
                                       type="button"
-                                      disabled={isShiftApproved}
+                                      disabled={isFormLocked}
                                       onClick={() =>
                                         updateQuestionDraft(area, q.id, {
                                           yesNo: 'no',
@@ -1912,7 +1929,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                 <div>
                                   <input
                                     type="text"
-                                    disabled={isShiftApproved}
+                                    disabled={isFormLocked}
                                     value={entry.remark}
                                     onChange={(e) =>
                                       updateQuestionDraft(area, q.id, {
@@ -1975,7 +1992,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                       </div>
                                     ) : null}
 
-                                    {!isShiftApproved && (
+                                    {!isFormLocked && (
                                       <div className="flex flex-wrap items-center gap-2">
                                         <label
                                           className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
@@ -2071,7 +2088,7 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                           </div>
                         )}
 
-                        {!isShiftApproved && (
+                        {!isFormLocked && (
                           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                             <p className="text-[11px] text-slate-300">
                               Pembuat tercatat otomatis sebagai{' '}
@@ -2604,6 +2621,8 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                                   >
                                     <HkPhotoThumb
                                       photoId={ans?.photoId}
+                                      driveFileId={ans?.driveFileId}
+                                      driveUrl={ans?.driveUrl}
                                       alt={`${area.title} - ${q.label}`}
                                       className="w-16 h-16 rounded-lg object-cover border border-[#254578] shrink-0"
                                       onPreview={(src, caption) =>

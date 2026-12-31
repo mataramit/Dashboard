@@ -535,3 +535,37 @@ export async function testWhatsAppGateway(params: {
     ...(result.error ? { error: result.error } : {}),
   };
 }
+
+export async function sendDirectWhatsAppText(params: {
+  targetPhone: string;
+  message: string;
+  gateway?: FoWaGatewayStoredConfig;
+  envFallback?: {
+    fonnteToken?: string;
+    webhookUrl?: string;
+    webhookToken?: string;
+  };
+  metadata?: Record<string, unknown>;
+}): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+  const digits = normalizeWaDigits(params.targetPhone);
+  if (digits.length < 8 || digits.length > 16) {
+    return { ok: false, skipped: true, error: 'Nomor WhatsApp tidak valid.' };
+  }
+  const effective = resolveEffectiveGateway(params.gateway, params.envFallback);
+  if (!effective.enabled || effective.provider === 'none') {
+    return { ok: false, skipped: true, error: 'WA Gateway belum aktif.' };
+  }
+  if (effective.apiUrl && !isAllowedWaGatewayUrl(effective.apiUrl)) {
+    return { ok: false, skipped: true, error: 'URL WA Gateway tidak diizinkan.' };
+  }
+  return sendSingleGatewayMessage({
+    provider: effective.provider as Exclude<WaGatewayProvider, 'none'>,
+    apiUrl: effective.apiUrl,
+    apiToken: effective.apiToken,
+    phoneNumberId: effective.phoneNumberId,
+    targetPhone: digits,
+    message: params.message,
+    metadata: params.metadata,
+  });
+}
+

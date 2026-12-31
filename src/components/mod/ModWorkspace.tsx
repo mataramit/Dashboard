@@ -2207,28 +2207,24 @@ export const ModWorkspace: React.FC<ModWorkspaceProps> = ({
                               ) : q.type === 'text' ? (
                                 <span>{ans?.textValue || '-'}</span>
                               ) : ans?.photoUrl ? (
-                                ans.photoUrl.startsWith('data:image/') ? (
-                                  <div className="space-y-1.5">
-                                    <img
-                                      src={ans.photoUrl}
-                                      alt={ans.photoFileName || q.label}
-                                      className="w-28 h-20 object-cover rounded-lg border border-[#254578]"
-                                    />
-                                    <span className="block text-[11px] text-[#E7C675] truncate max-w-[200px]">
-                                      {ans.photoFileName || 'Foto Terlampir'}
+                                <a
+                                  href={ans.photoUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex flex-col items-end gap-1 group"
+                                  title={ans.photoFileName || 'Buka foto ukuran penuh'}
+                                >
+                                  <img
+                                    src={ans.photoUrl}
+                                    alt={ans.photoFileName || q.label}
+                                    className="w-28 h-20 object-cover rounded-lg border border-[#254578] group-hover:border-[#E7C675] transition-colors"
+                                  />
+                                  {ans.photoFileName && (
+                                    <span className="text-[10px] text-slate-300 truncate max-w-[160px]">
+                                      {ans.photoFileName}
                                     </span>
-                                  </div>
-                                ) : (
-                                  <a
-                                    href={ans.photoUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1.5 text-[#E7C675] hover:underline"
-                                  >
-                                    <span>{ans.photoFileName || 'Lihat Foto'}</span>
-                                    <ExternalLink className="w-3.5 h-3.5" />
-                                  </a>
-                                )
+                                  )}
+                                </a>
                               ) : (
                                 <span className="text-slate-400">Tidak ada foto</span>
                               )}

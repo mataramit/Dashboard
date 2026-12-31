@@ -268,7 +268,7 @@ export const FinanceReportPanel: React.FC<FinanceReportPanelProps> = ({
             </div>
             <div>
               <h2 className="font-display text-sm sm:text-base font-bold text-white">
-                Report Finance · FB Store
+                Report F&amp;B · FB Store
               </h2>
               <p className="text-[11px] text-slate-300">
                 Pilih jenis laporan · Mendukung filter, sort by, download Excel, PDF, &amp; Print

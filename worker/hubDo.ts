@@ -25,6 +25,9 @@ import {
 } from '../server/modStore';
 import {
   HkStore,
+  buildHkRoomCaptureBlock,
+  getHkShiftCutoffInfo,
+  getHkWitaDateAndTime,
   type HkActorInfo,
   type HkDatabaseState,
 } from '../server/hkStore';
@@ -33,6 +36,12 @@ import {
   type FbActorInfo,
   type FinanceDatabaseState,
 } from '../server/financeStore';
+import {
+  KitchenStore,
+  getKitchenWitaNow,
+  type KitchenStoreDatabaseState,
+} from '../server/kitchenStore';
+import { readKitchenLabelWithGemini } from '../server/kitchenLabelReader';
 import {
   SalesStore,
   decodeBase64ToBytes,
@@ -69,6 +78,7 @@ import type {
 } from '../src/data/modTemplate';
 import {
   dispatchWorkOrderWhatsApp,
+  sendDirectWhatsAppText,
   testWhatsAppGateway,
 } from '../server/waNotifier';
 import {
@@ -80,6 +90,12 @@ import {
   normalizeSignageDate,
   normalizeSignageHHMM,
 } from '../src/utils/signageScheduleUtils';
+import {
+  buildAndroidKioskProjectZip,
+  buildLgWebOsPackageZip,
+  buildSignageManifestJson,
+} from '../server/signagePackageBuilder';
+import { proxyGoogleDriveMedia } from '../server/gdriveMediaProxy';
 import type {
   ActivePlaylistSlide,
   PublicScreenPayload,
@@ -122,8 +138,10 @@ import {
 } from '../server/notificationsBuilder';
 import { APP_UPDATES } from '../src/shared/appUpdates';
 import { getDailyGoldPrices } from '../server/goldPriceService';
+import { getDailyExchangeRates } from '../server/exchangeRateService';
 import {
   buildApprovalEmailHtml,
+  buildApprovalWaMessage,
   isValidAppsScriptUrl,
   parseEmailList,
   renderApprovalResultPage,
@@ -263,6 +281,10 @@ interface UsersDatabase {
   pushSubscriptions?: PushSubscriptionRecord[];
   approvalEmailConfig?: ApprovalEmailStoredConfig;
   approvalEmailUsedNonces?: string[];
+  approvalGroupResults?: Record<
+    string,
+    { by: string; decision: 'approve' | 'reject'; at: string }
+  >;
 }
 
 interface SignageDatabase {
@@ -555,6 +577,7 @@ export class AstonHubDO implements DurableObject {
   private modStore!: ModStore;
   private hkStore!: HkStore;
   private financeStore!: FinanceStore;
+  private kitchenStore!: KitchenStore;
   private salesStore!: SalesStore;
 
   private fleetSseClients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
@@ -753,6 +776,17 @@ export class AstonHubDO implements DurableObject {
         initialState: storedFinance ?? undefined,
         onChange: (state) => {
           void this.ctx.storage.put('financeState', state);
+        },
+      });
+
+      this.initPhase = 'kitchenStore';
+      const storedKitchen =
+        await this.ctx.storage.get<KitchenStoreDatabaseState>('kitchenState');
+      this.kitchenStore = new KitchenStore({
+        skipDisk: true,
+        initialState: storedKitchen ?? null,
+        onChange: (state) => {
+          void this.ctx.storage.put('kitchenState', state);
         },
       });
 
@@ -1840,6 +1874,32 @@ export class AstonHubDO implements DurableObject {
     this.saveUsersDb();
   }
 
+  private getApprovalGroupResult(
+    groupId: string
+  ): { by: string; decision: 'approve' | 'reject'; at: string } | null {
+    if (!groupId) return null;
+    return this.usersDb.approvalGroupResults?.[groupId] ?? null;
+  }
+
+  private markApprovalGroupResult(
+    groupId: string,
+    info: { by: string; decision: 'approve' | 'reject'; at: string }
+  ): void {
+    if (!groupId) return;
+    const map: Record<
+      string,
+      { by: string; decision: 'approve' | 'reject'; at: string }
+    > = {
+      ...(this.usersDb.approvalGroupResults ?? {}),
+      [groupId]: info,
+    };
+    const entries = Object.entries(map)
+      .sort((a, b) => String(b[1]?.at || '').localeCompare(String(a[1]?.at || '')))
+      .slice(0, 300);
+    this.usersDb.approvalGroupResults = Object.fromEntries(entries);
+    this.saveUsersDb();
+  }
+
   private findApprovalLeaderEmails(
     matcher: (user: PublicUserAccessRecord) => boolean
   ): Array<{ email: string; name: string }> {
@@ -1870,6 +1930,32 @@ export class AstonHubDO implements DurableObject {
     return results;
   }
 
+  private findApprovalLeaderPhones(
+    matcher: (user: PublicUserAccessRecord) => boolean
+  ): Array<{ phone: string; name: string; email: string }> {
+    const results: Array<{ phone: string; name: string; email: string }> = [];
+    const seen = new Set<string>();
+    for (const raw of this.usersDb.users) {
+      if (!raw.isActive) continue;
+      const pub = toPublicUserRecord(raw);
+      if (!matcher(pub)) continue;
+      const digits = String(raw.whatsappNumber || '').replace(/\D/g, '');
+      const normalized = digits.startsWith('0')
+        ? `62${digits.slice(1)}`
+        : digits;
+      if (normalized.length < 8 || normalized.length > 16) continue;
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        results.push({
+          phone: normalized,
+          name: raw.displayName || raw.username || 'Leader',
+          email: raw.contactEmail || raw.email || '',
+        });
+      }
+    }
+    return results;
+  }
+
   private async sendApprovalEmailForTarget(params: {
     type: ApprovalEmailTargetType;
     targetId: string;
@@ -1880,10 +1966,79 @@ export class AstonHubDO implements DurableObject {
     subject: string;
     rows: Array<{ label: string; value: string }>;
     note?: string;
+    captureBlock?: string;
     matcher: (user: PublicUserAccessRecord) => boolean;
   }): Promise<void> {
     try {
       const cfg = this.getApprovalEmailConfig();
+      const signingSecret = cfg.secretToken || this.getSessionSecret();
+      const baseUrl = (cfg.appBaseUrl || 'https://astonim.my.id').replace(/\/+$/, '');
+      const waGateway = this.foStore.getWaGatewayConfig();
+      const envFallback = {
+        fonnteToken: this.env.FONNTE_TOKEN,
+        webhookUrl: this.env.WA_GATEWAY_URL,
+        webhookToken: this.env.WA_GATEWAY_TOKEN,
+      };
+      // Shared groupId across ALL matching leaders so first approver wins
+      const sharedGroupId = randomHex(8);
+
+      // 1) PRIMARY: WhatsApp Approval (Approve + Unapprove/Tolak)
+      const waLeaders = this.findApprovalLeaderPhones(params.matcher);
+      if (waLeaders.length > 0) {
+        await Promise.allSettled(
+          waLeaders.map((leader) => {
+            const approveToken = signApprovalToken(
+              {
+                groupId: sharedGroupId,
+                decision: 'approve',
+                channel: 'wa',
+                type: params.type,
+                targetId: params.targetId,
+                ...(params.meta ? { meta: params.meta } : {}),
+                approverName: leader.name,
+                approverEmail: leader.email || `wa:${leader.phone}`,
+                summary: params.summary,
+              },
+              signingSecret
+            );
+            const rejectToken = signApprovalToken(
+              {
+                groupId: sharedGroupId,
+                decision: 'reject',
+                channel: 'wa',
+                type: params.type,
+                targetId: params.targetId,
+                ...(params.meta ? { meta: params.meta } : {}),
+                approverName: leader.name,
+                approverEmail: leader.email || `wa:${leader.phone}`,
+                summary: params.summary,
+              },
+              signingSecret
+            );
+            const approveUrl = `${baseUrl}/api/approval-link/confirm?token=${encodeURIComponent(approveToken)}`;
+            const rejectUrl = `${baseUrl}/api/approval-link/confirm?token=${encodeURIComponent(rejectToken)}`;
+            const message = buildApprovalWaMessage({
+              badge: params.badge,
+              title: params.title,
+              rows: params.rows,
+              approveUrl,
+              rejectUrl,
+              openAppUrl: baseUrl,
+              note: params.note,
+              captureBlock: params.captureBlock,
+            });
+            return sendDirectWhatsAppText({
+              targetPhone: leader.phone,
+              message,
+              gateway: waGateway,
+              envFallback,
+              metadata: { approvalType: params.type, targetId: params.targetId },
+            });
+          })
+        );
+      }
+
+      // 2) OPTIONAL BACKUP: Email Approval
       if (!cfg.enabled || !cfg.scriptUrl || !isValidAppsScriptUrl(cfg.scriptUrl)) {
         return;
       }
@@ -1897,12 +2052,13 @@ export class AstonHubDO implements DurableObject {
         }
       }
       if (recipients.length === 0) return;
-      const signingSecret = cfg.secretToken || this.getSessionSecret();
-      const baseUrl = (cfg.appBaseUrl || 'https://astonim.my.id').replace(/\/+$/, '');
       await Promise.allSettled(
         recipients.map((recipient) => {
           const token = signApprovalToken(
             {
+              groupId: sharedGroupId,
+              decision: 'approve',
+              channel: 'email',
               type: params.type,
               targetId: params.targetId,
               ...(params.meta ? { meta: params.meta } : {}),
@@ -1912,7 +2068,7 @@ export class AstonHubDO implements DurableObject {
             },
             signingSecret
           );
-          const approveUrl = `${baseUrl}/api/approval-email/confirm?token=${encodeURIComponent(token)}`;
+          const approveUrl = `${baseUrl}/api/approval-link/confirm?token=${encodeURIComponent(token)}`;
           const { htmlBody, textBody } = buildApprovalEmailHtml({
             badge: params.badge,
             title: params.title,
@@ -1920,6 +2076,7 @@ export class AstonHubDO implements DurableObject {
             approveUrl,
             openAppUrl: baseUrl,
             note: params.note,
+            captureBlock: params.captureBlock,
           });
           return sendViaApprovalAppsScript({
             config: cfg,
@@ -1930,6 +2087,50 @@ export class AstonHubDO implements DurableObject {
           });
         })
       );
+    } catch {
+      // Non-blocking
+    }
+  }
+
+  private async runHkPaAutoApprovalSweep(): Promise<void> {
+    try {
+      const now = new Date();
+      const todayWita = getHkWitaDateAndTime(now).hkDate;
+      const yesterdayWita = getHkWitaDateAndTime(
+        new Date(now.getTime() - 24 * 60 * 60 * 1000)
+      ).hkDate;
+      const dates = [yesterdayWita, todayWita];
+      const shifts: Array<'pagi' | 'sore' | 'malam'> = ['pagi', 'sore', 'malam'];
+      for (const reportDate of dates) {
+        for (const shift of shifts) {
+          const sentKey = `${reportDate}__${shift}`;
+          if (this.hkStore.hasAutoApprovalBeenSent(sentKey)) continue;
+          const cutoff = getHkShiftCutoffInfo(reportDate, shift, now);
+          if (!cutoff.isPastCutoff) continue;
+          const summary = this.hkStore.computeShiftSummary(reportDate, shift);
+          if (summary.approval || summary.submittedCount < 1) continue;
+          this.hkStore.markAutoApprovalSent(sentKey);
+          const captureBlock = this.hkStore.buildShiftCaptureBlock(reportDate, shift);
+          await this.sendApprovalEmailForTarget({
+            type: 'hk_pa',
+            targetId: sentKey,
+            meta: sentKey,
+            badge: 'HK Public Area Approval',
+            title: `Siap Approve HK PA · ${summary.shiftLabel}`,
+            summary: `HK PA ${summary.shiftLabel} tanggal ${reportDate} (${summary.submittedCount}/${summary.totalAreas} area)`,
+            subject: `[Aston Inn] Approval HK PA ${summary.shiftLabel} · ${reportDate}`,
+            rows: [
+              { label: 'Tanggal Laporan', value: reportDate },
+              { label: 'Shift', value: summary.shiftLabel },
+              { label: 'Area Terisi', value: `${summary.submittedCount} / ${summary.totalAreas} area` },
+              { label: 'Jam Berakhir + 1 Jam', value: `${cutoff.cutoffTimeWita} (Terkunci)` },
+            ],
+            captureBlock,
+            note: 'Section telah berakhir + 1 jam dan otomatis terkunci untuk staf. Hanya pemilik akses HK Approver yang dapat mengubah/approve.',
+            matcher: (u) => u.isOwner || u.permissions.includes('hk-leader'),
+          });
+        }
+      }
     } catch {
       // Non-blocking
     }
@@ -2756,6 +2957,7 @@ export class AstonHubDO implements DurableObject {
       hkSnapshot: canHk ? this.hkStore.getSnapshot() : null,
       salesCalls: canSalesAdmin ? this.salesStore.getRawState().calls : null,
       fleetSnapshot: canTv ? this.fleetStore.getSnapshot() : null,
+      kitchenSnapshot: this.kitchenStore.getSnapshot(),
       readState: this.getNotificationReadState(actorKey),
     });
   }
@@ -3937,6 +4139,22 @@ export class AstonHubDO implements DurableObject {
       }
     }
 
+    if (pathname === '/api/exchange-rates' && method === 'GET') {
+      try {
+        const rates = await getDailyExchangeRates();
+        return jsonResponse({ ok: true, ...rates });
+      } catch {
+        return jsonResponse({
+          ok: false,
+          date: '',
+          eur: null,
+          usd: null,
+          cny: null,
+          source: 'open.er-api.com',
+        });
+      }
+    }
+
     if (pathname === '/api/app-updates/seen' && method === 'POST') {
       const { user: authUser, errorResponse } =
         await this.requireRegisteredUser(request);
@@ -4355,6 +4573,7 @@ export class AstonHubDO implements DurableObject {
             }
           )
         );
+        const reqTimeLabel = new Date(requestItem.createdAt).toLocaleString('id-ID');
         this.ctx.waitUntil(
           this.sendApprovalEmailForTarget({
             type: 'access_request',
@@ -4369,8 +4588,16 @@ export class AstonHubDO implements DurableObject {
               { label: 'Departemen', value: requestItem.department },
               { label: 'WhatsApp', value: `+${requestItem.whatsappNumber}` },
               { label: 'Email Kontak', value: requestItem.contactEmail || '-' },
-              { label: 'Waktu Pengajuan', value: new Date(requestItem.createdAt).toLocaleString('id-ID') },
+              { label: 'Waktu Pengajuan', value: reqTimeLabel },
             ],
+            captureBlock: [
+              '*📋 Capture Request Access:*',
+              `Pemohon: ${requestItem.displayName} (${identityLabel})`,
+              `Departemen: ${requestItem.department}`,
+              `Kontak WA: +${requestItem.whatsappNumber}`,
+              `Email: ${requestItem.contactEmail || '-'}`,
+              `Diajukan: ${reqTimeLabel}`,
+            ].join('\n'),
             note: 'Setelah disetujui, akun akan aktif otomatis. Atur hak akses menu di IT → Users.',
             matcher: (u) => u.isOwner || u.permissions.includes('users'),
           })
@@ -4577,7 +4804,11 @@ export class AstonHubDO implements DurableObject {
       });
     }
 
-    if (pathname === '/api/approval-email/confirm' && method === 'GET') {
+    if (
+      (pathname === '/api/approval-email/confirm' ||
+        pathname === '/api/approval-link/confirm') &&
+      method === 'GET'
+    ) {
       const token = (url.searchParams.get('token') || '').trim();
       const cfg = this.getApprovalEmailConfig();
       const baseUrl = cfg.appBaseUrl || 'https://astonim.my.id';
@@ -4594,25 +4825,42 @@ export class AstonHubDO implements DurableObject {
           { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
         );
       }
-      if (this.isApprovalNonceUsed(verified.payload.jti)) {
+      const alreadyUsed =
+        this.isApprovalNonceUsed(verified.payload.jti) ||
+        (verified.payload.groupId
+          ? this.isApprovalNonceUsed(`grp:${verified.payload.groupId}`)
+          : false);
+      if (alreadyUsed) {
+        const grpResult = verified.payload.groupId
+          ? this.getApprovalGroupResult(verified.payload.groupId)
+          : null;
         return new Response(
           renderApprovalResultPage({
             ok: true,
             title: 'Sudah Diproses',
-            message: 'Tautan approval ini sudah pernah digunakan sebelumnya.',
+            message: grpResult
+              ? `Request ini sudah lebih dulu di-${grpResult.decision === 'reject' ? 'unapprove/tolak' : 'approve'} oleh ${grpResult.by}.`
+              : 'Tautan approval ini (atau pasangannya) sudah pernah digunakan sebelumnya.',
             appUrl: baseUrl,
           }),
           { status: 409, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
         );
       }
+      const decision = verified.payload.decision === 'reject' ? 'reject' : 'approve';
       return new Response(
         renderApprovalResultPage({
           ok: true,
-          title: 'Konfirmasi Persetujuan',
+          title:
+            decision === 'reject'
+              ? 'Konfirmasi Unapprove / Tolak'
+              : 'Konfirmasi Persetujuan',
           message:
-            'Klik tombol di bawah untuk menyelesaikan persetujuan. Langkah ini mencegah scanner keamanan email menyetujui secara otomatis.',
+            decision === 'reject'
+              ? 'Klik tombol merah di bawah untuk menolak / membatalkan persetujuan (unapprove) item ini.'
+              : 'Klik tombol di bawah untuk menyelesaikan persetujuan. Langkah ini mencegah pratinjau tautan otomatis menyetujui tanpa sengaja.',
           appUrl: baseUrl,
           actionToken: token,
+          decision,
           summary: verified.payload.summary,
           approverName: verified.payload.approverName,
         }),
@@ -4620,7 +4868,11 @@ export class AstonHubDO implements DurableObject {
       );
     }
 
-    if (pathname === '/api/approval-email/execute' && method === 'POST') {
+    if (
+      (pathname === '/api/approval-email/execute' ||
+        pathname === '/api/approval-link/execute') &&
+      method === 'POST'
+    ) {
       const contentType = request.headers.get('content-type') || '';
       let token = '';
       if (contentType.includes('application/x-www-form-urlencoded')) {
@@ -4648,25 +4900,66 @@ export class AstonHubDO implements DurableObject {
         );
       }
       const { payload } = verified;
-      if (this.isApprovalNonceUsed(payload.jti)) {
+      const alreadyUsed =
+        this.isApprovalNonceUsed(payload.jti) ||
+        (payload.groupId
+          ? this.isApprovalNonceUsed(`grp:${payload.groupId}`)
+          : false);
+      if (alreadyUsed) {
+        const grpResult = payload.groupId
+          ? this.getApprovalGroupResult(payload.groupId)
+          : null;
         return new Response(
           renderApprovalResultPage({
             ok: true,
             title: 'Sudah Diproses',
-            message: 'Tautan approval ini sudah pernah digunakan sebelumnya.',
+            message: grpResult
+              ? `Request ini sudah lebih dulu di-${grpResult.decision === 'reject' ? 'unapprove/tolak' : 'approve'} oleh ${grpResult.by}.`
+              : 'Tautan approval ini sudah pernah digunakan sebelumnya.',
             appUrl: baseUrl,
           }),
           { status: 409, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
         );
       }
-      const approverLabel = `${payload.approverName || 'Leader'} (Email)`;
+      const channelLabel = payload.channel === 'wa' ? 'WhatsApp' : 'Email';
+      const isReject = payload.decision === 'reject';
+      const approverLabel = `${payload.approverName || 'Leader'} (${channelLabel})`;
+      const markPairUsed = () => {
+        this.markApprovalNonceUsed(payload.jti);
+        if (payload.groupId) {
+          this.markApprovalNonceUsed(`grp:${payload.groupId}`);
+          this.markApprovalGroupResult(payload.groupId, {
+            by: approverLabel,
+            decision: isReject ? 'reject' : 'approve',
+            at: new Date().toISOString(),
+          });
+        }
+      };
       try {
         if (payload.type === 'access_request') {
+          if (isReject) {
+            const updated = this.rejectAccessRequest(
+              payload.targetId,
+              approverLabel,
+              `Ditolak melalui ${channelLabel} Approval`
+            );
+            markPairUsed();
+            this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+            return new Response(
+              renderApprovalResultPage({
+                ok: true,
+                title: 'Request Access Ditolak',
+                message: `Permintaan akses atas nama ${updated.displayName} telah ditolak melalui ${channelLabel}.`,
+                appUrl: baseUrl,
+              }),
+              { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+            );
+          }
           const result = this.approveAccessRequest(
             payload.targetId,
             approverLabel
           );
-          this.markApprovalNonceUsed(payload.jti);
+          markPairUsed();
           this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
           return new Response(
             renderApprovalResultPage({
@@ -4678,8 +4971,8 @@ export class AstonHubDO implements DurableObject {
             { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
           );
         }
-        const emailActor: HkActorInfo = {
-          userKey: `email:${(payload.approverEmail || 'leader').toLowerCase()}`,
+        const actor: HkActorInfo = {
+          userKey: `${channelLabel.toLowerCase()}:${(payload.approverEmail || 'leader').toLowerCase()}`,
           displayName: approverLabel,
           department: 'Housekeeping',
         };
@@ -4692,13 +4985,34 @@ export class AstonHubDO implements DurableObject {
           if (!reportDate || !shift) {
             throw new Error('Data shift HK PA pada tautan tidak lengkap.');
           }
+          if (isReject) {
+            const result = this.hkStore.reopenShift(
+              reportDate,
+              shift as Parameters<HkStore['reopenShift']>[1],
+              actor,
+              `Unapprove melalui ${channelLabel} Approval`
+            );
+            markPairUsed();
+            this.ctx.waitUntil(
+              this.hkStore.autoSyncToGoogleSheetsIfEnabled(emailHkPhotoLoader)
+            );
+            return new Response(
+              renderApprovalResultPage({
+                ok: true,
+                title: 'HK PA Di-Unapprove / Dibuka Kembali',
+                message: `Laporan HK PA ${result.shiftSummary.shiftLabel} tanggal ${result.shiftSummary.reportDate} telah dibuka kembali.`,
+                appUrl: baseUrl,
+              }),
+              { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+            );
+          }
           const result = this.hkStore.approveShift(
             reportDate,
             shift as Parameters<HkStore['approveShift']>[1],
-            emailActor,
-            'Disetujui melalui Email Approval'
+            actor,
+            `Disetujui melalui ${channelLabel} Approval`
           );
-          this.markApprovalNonceUsed(payload.jti);
+          markPairUsed();
           this.ctx.waitUntil(
             this.hkStore.autoSyncToGoogleSheetsIfEnabled(emailHkPhotoLoader)
           );
@@ -4713,12 +5027,32 @@ export class AstonHubDO implements DurableObject {
           );
         }
         if (payload.type === 'hk_room') {
+          if (isReject) {
+            const inspection = this.hkStore.reopenRoomInspection(
+              payload.targetId,
+              actor,
+              `Unapprove melalui ${channelLabel} Approval`
+            );
+            markPairUsed();
+            this.ctx.waitUntil(
+              this.hkStore.autoSyncToGoogleSheetsIfEnabled(emailHkPhotoLoader)
+            );
+            return new Response(
+              renderApprovalResultPage({
+                ok: true,
+                title: 'Room Inspection Di-Unapprove / Dibuka Kembali',
+                message: `Inspeksi kamar ${inspection.roomNumber} tanggal ${inspection.reportDate} telah dibuka kembali.`,
+                appUrl: baseUrl,
+              }),
+              { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+            );
+          }
           const inspection = this.hkStore.approveRoomInspection(
             payload.targetId,
-            emailActor,
-            'Disetujui melalui Email Approval'
+            actor,
+            `Disetujui melalui ${channelLabel} Approval`
           );
-          this.markApprovalNonceUsed(payload.jti);
+          markPairUsed();
           this.ctx.waitUntil(
             this.hkStore.autoSyncToGoogleSheetsIfEnabled(emailHkPhotoLoader)
           );
@@ -4737,11 +5071,11 @@ export class AstonHubDO implements DurableObject {
         return new Response(
           renderApprovalResultPage({
             ok: false,
-            title: 'Approval Gagal',
+            title: isReject ? 'Unapprove / Tolak Gagal' : 'Approval Gagal',
             message:
               err instanceof Error
                 ? err.message
-                : 'Gagal memproses persetujuan.',
+                : 'Gagal memproses tindakan.',
             appUrl: baseUrl,
           }),
           { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
@@ -7922,6 +8256,7 @@ export class AstonHubDO implements DurableObject {
           'hk-settings',
         ]);
       if (errorResponse || !authUser) return errorResponse!;
+      this.ctx.waitUntil(this.runHkPaAutoApprovalSweep());
       const dateParam = url.searchParams.get('date') || undefined;
       const startDateParam = url.searchParams.get('startDate') || undefined;
       const endDateParam = url.searchParams.get('endDate') || undefined;
@@ -7953,7 +8288,11 @@ export class AstonHubDO implements DurableObject {
         const body = (await request.json().catch(() => ({}))) as Parameters<
           HkStore['submitAreaChecklist']
         >[1];
-        const result = this.hkStore.submitAreaChecklist(areaId, body, actor);
+        const canBypassCutoff =
+          authUser.isOwner || authUser.permissions.includes('hk-leader');
+        const result = this.hkStore.submitAreaChecklist(areaId, body, actor, {
+          canBypassCutoff,
+        });
         for (const photo of result.photosToSave) {
           await this.ctx.storage.put(`hkPhoto:${photo.photoId}`, photo.base64);
         }
@@ -7970,10 +8309,10 @@ export class AstonHubDO implements DurableObject {
               category: 'hk_pa',
               severity: isPendingApproval ? 'urgent' : 'info',
               title: isPendingApproval
-                ? `Siap Approve HK PA · ${result.shiftSummary.shiftLabel}`
+                ? `HK PA Lengkap · ${result.shiftSummary.shiftLabel}`
                 : `HK PA ${result.shiftSummary.shiftShortLabel}: ${result.submission.areaTitleSnapshot}`,
               body: isPendingApproval
-                ? `Semua area (${result.shiftSummary.submittedCount}/${result.shiftSummary.totalAreas}) tanggal ${result.submission.reportDate} telah disubmit. Terakhir oleh ${result.submission.staffName} (${result.submission.submittedTimeWita}).`
+                ? `Semua area (${result.shiftSummary.submittedCount}/${result.shiftSummary.totalAreas}) tanggal ${result.submission.reportDate} telah disubmit. WA Approval dikirim otomatis pukul ${result.shiftSummary.cutoffTimeWita}.`
                 : `${result.submission.staffName} (${result.submission.staffDepartment}) submit ${result.submission.areaTitleSnapshot} pukul ${result.submission.submittedTimeWita} (${result.shiftSummary.submittedCount}/${result.shiftSummary.totalAreas} area).`,
               tag: `hk-pa-${result.submission.reportDate}-${result.submission.shift}`,
               targetTab: 'hk',
@@ -7986,27 +8325,18 @@ export class AstonHubDO implements DurableObject {
         this.ctx.waitUntil(
           this.hkStore.autoSyncToGoogleSheetsIfEnabled(doHkPhotoLoader)
         );
-        if (isPendingApproval) {
-          this.ctx.waitUntil(
-            this.sendApprovalEmailForTarget({
-              type: 'hk_pa',
-              targetId: `${result.submission.reportDate}__${result.submission.shift}`,
-              meta: `${result.submission.reportDate}__${result.submission.shift}`,
-              badge: 'HK Public Area Approval',
-              title: `Siap Approve HK PA · ${result.shiftSummary.shiftLabel}`,
-              summary: `HK PA ${result.shiftSummary.shiftLabel} tanggal ${result.submission.reportDate} (${result.shiftSummary.submittedCount}/${result.shiftSummary.totalAreas} area)`,
-              subject: `[Aston Inn] Approval HK PA ${result.shiftSummary.shiftLabel} · ${result.submission.reportDate}`,
-              rows: [
-                { label: 'Tanggal Laporan', value: result.submission.reportDate },
-                { label: 'Shift', value: result.shiftSummary.shiftLabel },
-                { label: 'Area Selesai', value: `${result.shiftSummary.submittedCount} / ${result.shiftSummary.totalAreas} area` },
-                { label: 'Terakhir Submit', value: `${result.submission.staffName} (${result.submission.submittedTimeWita})` },
-              ],
-              note: 'Semua area pada shift ini telah disubmit dan siap di-Approve oleh HK Leader.',
-              matcher: (u) => u.isOwner || u.permissions.includes('hk-leader'),
-            })
-          );
+        // Schedule DO alarm for shift end + 1 hour so WA approval fires even with zero traffic
+        const cutoffMs = result.shiftSummary.cutoffIso
+          ? Date.parse(result.shiftSummary.cutoffIso)
+          : NaN;
+        if (Number.isFinite(cutoffMs) && cutoffMs > Date.now()) {
+          void this.ctx.storage.getAlarm().then((existing) => {
+            if (!existing || cutoffMs < existing) {
+              return this.ctx.storage.setAlarm(cutoffMs + 5000);
+            }
+          });
         }
+        this.ctx.waitUntil(this.runHkPaAutoApprovalSweep());
         return jsonResponse(
           {
             ok: true,
@@ -8282,20 +8612,38 @@ export class AstonHubDO implements DurableObject {
       const storedBase64 = await this.ctx.storage.get<string>(
         `hkPhoto:${photoId}`
       );
-      if (!storedBase64) {
-        return jsonResponse(
-          { error: 'Berkas foto bukti tidak ditemukan.' },
-          404
-        );
+      if (storedBase64) {
+        const bytes = decodeBase64ToBytes(storedBase64);
+        return new Response(bytes as unknown as BodyInit, {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/jpeg',
+            'Cache-Control': 'private, max-age=86400',
+          },
+        });
       }
-      const bytes = decodeBase64ToBytes(storedBase64);
-      return new Response(bytes as unknown as BodyInit, {
-        status: 200,
-        headers: {
-          'Content-Type': 'image/jpeg',
-          'Cache-Control': 'private, max-age=86400',
-        },
-      });
+      const meta = this.hkStore.findPhotoMeta(photoId);
+      const driveId = meta?.driveFileId
+        ? meta.driveFileId
+        : meta?.driveUrl
+          ? (meta.driveUrl.match(/\/d\/([a-zA-Z0-9_-]{10,120})|[?&]id=([a-zA-Z0-9_-]{10,120})/)?.[1] ||
+             meta.driveUrl.match(/\/d\/([a-zA-Z0-9_-]{10,120})|[?&]id=([a-zA-Z0-9_-]{10,120})/)?.[2] ||
+             '')
+          : '';
+      if (driveId) {
+        const proxyRes = await proxyGoogleDriveMedia(
+          new Request(
+            `https://local.invalid/api/signage/gdrive-media/${encodeURIComponent(driveId)}?type=image`,
+            { method: 'GET' }
+          ),
+          driveId
+        );
+        if (proxyRes.ok) return proxyRes;
+      }
+      return jsonResponse(
+        { error: 'Berkas foto bukti tidak ditemukan.' },
+        404
+      );
     }
 
     // ------------------------------------------------------------------------
@@ -8352,7 +8700,8 @@ export class AstonHubDO implements DurableObject {
               { label: 'Diperiksa Oleh', value: `${result.inspection.checkedByName} (${result.inspection.submittedTimeWita})` },
               { label: 'Ringkasan', value: `Yes ${result.inspection.yesCount} · No ${result.inspection.noCount}` },
             ],
-            note: 'Silakan tinjau detail atau langsung Approve inspeksi kamar ini.',
+            captureBlock: buildHkRoomCaptureBlock(result.inspection),
+            note: 'Silakan tinjau ringkasan di atas lalu pilih Approve atau Unapprove.',
             matcher: (u) => u.isOwner || u.permissions.includes('hk-room-leader'),
           })
         );
@@ -9749,6 +10098,120 @@ export class AstonHubDO implements DurableObject {
     // ------------------------------------------------------------------------
     // Finance -> FB Store Endpoints
     // ------------------------------------------------------------------------
+    if (pathname.startsWith('/api/finance/kitchen/')) {
+      const KITCHEN_PERMS: MenuPermissionKey[] = [
+        'finance-fb-in',
+        'finance-fb-out',
+        'finance-fb-adjust',
+        'finance-fb-settings',
+      ];
+      const toKitchenActor = (user: ResolvedSessionUser): FbActorInfo => ({
+        userKey: user.username?.trim()
+          ? `staff:${user.username.trim().toLowerCase()}`
+          : `staff:${(user.email || '').trim().toLowerCase()}`,
+        displayName: user.name || user.username || user.email || 'Staff',
+        department: user.department || 'Finance',
+      });
+      const { user: authUser, errorResponse } =
+        await this.requireAnyMenuPermission(request, KITCHEN_PERMS);
+      if (errorResponse || !authUser) return errorResponse!;
+
+      if (pathname === '/api/finance/kitchen/state' && method === 'GET') {
+        return jsonResponse({ ok: true, snapshot: this.kitchenStore.getSnapshot() });
+      }
+      if (pathname === '/api/finance/kitchen/scan-in' && method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { photoDataUrl?: string };
+        const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl.trim() : '';
+        if (!photoDataUrl) {
+          return jsonResponse({ error: 'Foto label wajib disertakan.' }, 400);
+        }
+        try {
+          const scan = await readKitchenLabelWithGemini({
+            apiKey: this.env.GEMINI_API_KEY || '',
+            photoDataUrl,
+            todayDateWita: getKitchenWitaNow().dateStr,
+          });
+          const result = this.kitchenStore.processPhotoIn({
+            photoDataUrl,
+            scan,
+            actor: toKitchenActor(authUser),
+          });
+          return jsonResponse({
+            ok: true,
+            mode: result.mode,
+            item: result.item,
+            scan,
+            snapshot: result.snapshot,
+          }, 201);
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Gagal membaca foto label barang masuk.' },
+            400
+          );
+        }
+      }
+      if (pathname === '/api/finance/kitchen/scan-out' && method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { photoDataUrl?: string };
+        const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl.trim() : '';
+        if (!photoDataUrl) {
+          return jsonResponse({ error: 'Foto label wajib disertakan.' }, 400);
+        }
+        try {
+          const scan = await readKitchenLabelWithGemini({
+            apiKey: this.env.GEMINI_API_KEY || '',
+            photoDataUrl,
+            todayDateWita: getKitchenWitaNow().dateStr,
+          });
+          const result = this.kitchenStore.processPhotoOut({
+            scan,
+            actor: toKitchenActor(authUser),
+          });
+          return jsonResponse({
+            ok: true,
+            item: result.item,
+            scan,
+            snapshot: result.snapshot,
+          });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Gagal membaca foto label barang keluar.' },
+            400
+          );
+        }
+      }
+      if (pathname.startsWith('/api/finance/kitchen/items/') && method === 'PATCH') {
+        const id = decodeURIComponent(pathname.slice('/api/finance/kitchen/items/'.length)).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          itemName?: string;
+          expiryDate?: string | null;
+          qty?: number;
+          notes?: string;
+        };
+        try {
+          const snapshot = this.kitchenStore.updateItem(id, body, toKitchenActor(authUser));
+          return jsonResponse({ ok: true, snapshot });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Gagal memperbarui item.' },
+            400
+          );
+        }
+      }
+      if (pathname.startsWith('/api/finance/kitchen/items/') && method === 'DELETE') {
+        const id = decodeURIComponent(pathname.slice('/api/finance/kitchen/items/'.length)).trim();
+        try {
+          const snapshot = this.kitchenStore.deleteItem(id, toKitchenActor(authUser));
+          return jsonResponse({ ok: true, snapshot });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Gagal menghapus item.' },
+            400
+          );
+        }
+      }
+      return jsonResponse({ error: 'Endpoint Kitchen Store tidak ditemukan.' }, 404);
+    }
+
     if (pathname.startsWith('/api/finance/fb/')) {
       const FINANCE_FB_PERMS: MenuPermissionKey[] = [
         'finance-fb-in',
@@ -10240,6 +10703,80 @@ export class AstonHubDO implements DurableObject {
       );
       if (errorResponse) return errorResponse;
       return jsonResponse(this.getSignageState());
+    }
+
+    if (
+      pathname.startsWith('/api/signage/screens/') &&
+      pathname.endsWith('/manifest.webmanifest') &&
+      method === 'GET'
+    ) {
+      const id = decodeURIComponent(
+        pathname.slice(
+          '/api/signage/screens/'.length,
+          pathname.length - '/manifest.webmanifest'.length
+        )
+      ).trim();
+      const scr = this.signageDb.screens.find((s) => s.id === id || s.slug === id);
+      if (!scr) return jsonResponse({ error: 'Screen tidak ditemukan.' }, 404);
+      const baseUrl = this.getApprovalEmailConfig().appBaseUrl || url.origin;
+      return new Response(JSON.stringify(buildSignageManifestJson(scr, baseUrl)), {
+        status: 200,
+        headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' },
+      });
+    }
+
+    if (
+      pathname.startsWith('/api/signage/screens/') &&
+      pathname.endsWith('/download/lg-webos') &&
+      method === 'GET'
+    ) {
+      const { errorResponse } = await this.requireMenuPermission(request, 'signage');
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice(
+          '/api/signage/screens/'.length,
+          pathname.length - '/download/lg-webos'.length
+        )
+      ).trim();
+      const scr = this.signageDb.screens.find((s) => s.id === id || s.slug === id);
+      if (!scr) return jsonResponse({ error: 'Screen tidak ditemukan.' }, 404);
+      const baseUrl = this.getApprovalEmailConfig().appBaseUrl || url.origin;
+      const pkg = buildLgWebOsPackageZip(scr, baseUrl);
+      return new Response(pkg.bytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${pkg.filename}"`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    if (
+      pathname.startsWith('/api/signage/screens/') &&
+      pathname.endsWith('/download/android-project') &&
+      method === 'GET'
+    ) {
+      const { errorResponse } = await this.requireMenuPermission(request, 'signage');
+      if (errorResponse) return errorResponse;
+      const id = decodeURIComponent(
+        pathname.slice(
+          '/api/signage/screens/'.length,
+          pathname.length - '/download/android-project'.length
+        )
+      ).trim();
+      const scr = this.signageDb.screens.find((s) => s.id === id || s.slug === id);
+      if (!scr) return jsonResponse({ error: 'Screen tidak ditemukan.' }, 404);
+      const baseUrl = this.getApprovalEmailConfig().appBaseUrl || url.origin;
+      const pkg = buildAndroidKioskProjectZip(scr, baseUrl);
+      return new Response(pkg.bytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${pkg.filename}"`,
+          'Cache-Control': 'no-store',
+        },
+      });
     }
 
     if (pathname.startsWith('/api/signage/screen/') && method === 'GET') {
@@ -11811,5 +12348,10 @@ export class AstonHubDO implements DurableObject {
     }
 
     return jsonResponse({ error: 'Endpoint tidak ditemukan.' }, 404);
+  }
+
+  async alarm(): Promise<void> {
+    await this.ensureInitialized();
+    await this.runHkPaAutoApprovalSweep();
   }
 }

@@ -1165,6 +1165,8 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
                                 <HkPhotoThumb
                                   key={ph.photoId}
                                   photoId={ph.photoId}
+                                  driveFileId={ph.driveFileId}
+                                  driveUrl={ph.driveUrl}
                                   alt={`${it.questionLabelSnapshot} #${pIdx + 1}`}
                                   onPreview={(src) =>
                                     onPreviewPhoto({
@@ -1196,6 +1198,8 @@ export const HkRoomInspectionPanel: React.FC<HkRoomInspectionPanelProps> = ({
             </span>
             <HkPhotoThumb
               photoId={item.photoId}
+              driveFileId={item.driveFileId}
+              driveUrl={item.driveUrl}
               alt={`Foto Room ${item.roomNumber}`}
               onPreview={(src) =>
                 onPreviewPhoto({

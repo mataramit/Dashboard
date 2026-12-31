@@ -102,6 +102,10 @@ export interface HkShiftSummary {
   lastSubmittedAt?: string;
   lastSubmittedTimeWita?: string;
   lastSubmittedBy?: string;
+  endTimeWita?: string;
+  cutoffTimeWita?: string;
+  cutoffIso?: string;
+  isLockedByCutoff?: boolean;
 }
 
 export interface HkHistoryEntry {
@@ -207,25 +211,13 @@ export async function compressHkPhotoToDataUrl(file: File): Promise<string> {
 
 export async function loadHkPhotoObjectUrl(photoId: string): Promise<string> {
   const cleanId = photoId.trim();
-  const cached = hkPhotoObjectUrlCache.get(cleanId);
+  const cached = hkPhotoDataUrlCache.get(cleanId) || hkPhotoObjectUrlCache.get(cleanId);
   if (cached) return cached;
 
   const existing = hkPhotoPendingMap.get(cleanId);
   if (existing) return existing;
 
-  const promise = (async () => {
-    const res = await authFetch(
-      `/api/hk/photos/${encodeURIComponent(cleanId)}`,
-      { cache: 'force-cache' }
-    );
-    if (!res.ok) {
-      throw new Error('Gagal memuat foto bukti PA.');
-    }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    hkPhotoObjectUrlCache.set(cleanId, url);
-    return url;
-  })().finally(() => {
+  const promise = fetchHkPhotoDataUrl(cleanId).finally(() => {
     hkPhotoPendingMap.delete(cleanId);
   });
 
@@ -240,7 +232,7 @@ export async function fetchHkPhotoDataUrl(photoId: string): Promise<string> {
 
   const res = await authFetch(
     `/api/hk/photos/${encodeURIComponent(cleanId)}`,
-    { cache: 'force-cache' }
+    { cache: 'no-store' }
   );
   if (!res.ok) {
     throw new Error('Gagal memuat foto bukti PA.');
@@ -253,7 +245,7 @@ export async function fetchHkPhotoDataUrl(photoId: string): Promise<string> {
     reader.onerror = () => reject(new Error('Gagal membaca foto bukti.'));
     reader.readAsDataURL(blob);
   });
-  if (dataUrl) {
+  if (dataUrl && dataUrl.startsWith('data:image/')) {
     hkPhotoDataUrlCache.set(cleanId, dataUrl);
   }
   return dataUrl;

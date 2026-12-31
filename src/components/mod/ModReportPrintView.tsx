@@ -347,16 +347,21 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
                   },
                 ]);
               } else {
-                const displayRef = ans?.photoUrl?.startsWith('data:image/')
-                  ? 'Foto Terlampir'
-                  : ans?.photoUrl;
+                const isDataImg = Boolean(ans?.photoUrl?.startsWith('data:image/'));
                 const photoText = ans?.photoUrl
-                  ? `${q.label}\n[${ans.photoFileName || 'Foto'}] ${displayRef}`
+                  ? isDataImg
+                    ? `${q.label}\n${ans.photoFileName || ''}`.trim()
+                    : `${q.label}\n[${ans.photoFileName || 'Foto'}] ${ans.photoUrl}`
                   : q.label;
                 tableBody.push([
                   {
                     content: sanitizePdfText(photoText),
                     colSpan: 4,
+                    styles: isDataImg
+                      ? { minCellHeight: 24, cellPadding: { top: 2, right: 32, bottom: 2, left: 1.5 } }
+                      : undefined,
+                    // @ts-expect-error attach inline image data for didDrawCell
+                    _photoDataUrl: isDataImg ? ans?.photoUrl : undefined,
                   },
                 ]);
               }
@@ -392,6 +397,21 @@ export const ModReportPrintView: React.FC<ModReportPrintViewProps> = ({
             3: { cellWidth: 9 },
             4: { cellWidth: usableW - 116 },
             5: { cellWidth: 20 },
+          },
+          didDrawCell: (data) => {
+            if (data.section !== 'body') return;
+            const raw = data.cell.raw as { _photoDataUrl?: string } | undefined;
+            if (!raw?._photoDataUrl) return;
+            try {
+              const fmt = raw._photoDataUrl.includes('image/png') ? 'PNG' : 'JPEG';
+              const imgW = 26;
+              const imgH = 20;
+              const x = data.cell.x + data.cell.width - imgW - 2;
+              const y = data.cell.y + 2;
+              doc.addImage(raw._photoDataUrl, fmt, x, y, imgW, imgH);
+            } catch {
+              // Ignore malformed image data during PDF export
+            }
           },
         });
 

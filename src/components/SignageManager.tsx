@@ -8,6 +8,7 @@ import {
   Clock,
   Cloud,
   Copy,
+  Download,
   ExternalLink,
   Eye,
   Film,
@@ -39,6 +40,7 @@ import type {
   SignageTransitionType,
 } from '../types';
 import type { SupportedLocale } from '../types/fleet';
+import { authFetch } from '../services/authClient';
 import { FeatureManualButton } from './FeatureManualButton';
 
 interface SignageManagerProps {
@@ -830,6 +832,71 @@ export const SignageManager: React.FC<SignageManagerProps> = ({
                           <span>{t.openNewTab}</span>
                         </a>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void (async () => {
+                            try {
+                              const res = await authFetch(
+                                `/api/signage/screens/${encodeURIComponent(scr.id)}/download/android-project`
+                              );
+                              if (!res.ok) return;
+                              const blob = await res.blob();
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = `signage-android-${scr.slug}.zip`;
+                              document.body.appendChild(a);
+                              a.click();
+                              document.body.removeChild(a);
+                              URL.revokeObjectURL(url);
+                            } catch {
+                              // Ignore download interruption
+                            }
+                          })();
+                        }}
+                        title="Download project APK Android TV / Google TV fullscreen untuk layar ini"
+                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Android APK</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void (async () => {
+                            try {
+                              const res = await authFetch(
+                                `/api/signage/screens/${encodeURIComponent(scr.id)}/download/lg-webos`
+                              );
+                              if (!res.ok) return;
+                              const blob = await res.blob();
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = `signage-lg-webos-${scr.slug}.zip`;
+                              document.body.appendChild(a);
+                              a.click();
+                              document.body.removeChild(a);
+                              URL.revokeObjectURL(url);
+                            } catch {
+                              // Ignore download interruption
+                            }
+                          })();
+                        }}
+                        title="Download paket aplikasi LG Smart TV (webOS) fullscreen untuk layar ini"
+                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl border border-sky-400/35 bg-sky-500/15 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Tv className="w-3.5 h-3.5" />
+                        <span>
+                          {scr.slug.toLowerCase().includes('available') ||
+                          scr.screenName.toLowerCase().includes('available')
+                            ? 'LG TV (Available)'
+                            : 'LG webOS'}
+                        </span>
+                      </button>
 
                       <button
                         type="button"

@@ -172,6 +172,10 @@ interface UsersDatabase {
   seenAppUpdateIds?: Record<string, string[]>;
   approvalEmailConfig?: ApprovalEmailStoredConfig;
   approvalEmailUsedNonces?: string[];
+  approvalGroupResults?: Record<
+    string,
+    { by: string; decision: 'approve' | 'reject'; at: string }
+  >;
   vapidKeys?: VapidKeyPairStored;
   pushSubscriptions?: PushSubscriptionRecord[];
 }
@@ -635,6 +639,10 @@ function loadDatabase(): UsersDatabase {
       approvalEmailUsedNonces: Array.isArray(parsed.approvalEmailUsedNonces)
         ? parsed.approvalEmailUsedNonces.filter((n) => typeof n === 'string').slice(0, 500)
         : [],
+      approvalGroupResults:
+        parsed.approvalGroupResults && typeof parsed.approvalGroupResults === 'object'
+          ? parsed.approvalGroupResults
+          : {},
       vapidKeys: isValidStoredVapidKeys(parsed.vapidKeys)
         ? parsed.vapidKeys
         : undefined,
@@ -1266,6 +1274,34 @@ export const usersStore = {
     saveDatabase(db);
   },
 
+  getApprovalGroupResult(
+    groupId: string
+  ): { by: string; decision: 'approve' | 'reject'; at: string } | null {
+    if (!groupId) return null;
+    const db = loadDatabase();
+    return db.approvalGroupResults?.[groupId] ?? null;
+  },
+
+  markApprovalGroupResult(
+    groupId: string,
+    info: { by: string; decision: 'approve' | 'reject'; at: string }
+  ): void {
+    if (!groupId) return;
+    const db = loadDatabase();
+    const map: Record<
+      string,
+      { by: string; decision: 'approve' | 'reject'; at: string }
+    > = {
+      ...(db.approvalGroupResults ?? {}),
+      [groupId]: info,
+    };
+    const entries = Object.entries(map)
+      .sort((a, b) => String(b[1]?.at || '').localeCompare(String(a[1]?.at || '')))
+      .slice(0, 300);
+    db.approvalGroupResults = Object.fromEntries(entries);
+    saveDatabase(db);
+  },
+
   findApprovalLeaderEmails(
     matcher: (user: PublicUserAccessRecord) => boolean
   ): Array<{ email: string; name: string }> {
@@ -1289,6 +1325,33 @@ export const usersStore = {
       if (validEmail && !seen.has(validEmail)) {
         seen.add(validEmail);
         results.push({ email: validEmail, name: raw.displayName || raw.username || 'Leader' });
+      }
+    }
+    return results;
+  },
+
+  findApprovalLeaderPhones(
+    matcher: (user: PublicUserAccessRecord) => boolean
+  ): Array<{ phone: string; name: string; email: string }> {
+    const db = loadDatabase();
+    const results: Array<{ phone: string; name: string; email: string }> = [];
+    const seen = new Set<string>();
+    for (const raw of db.users) {
+      if (!raw.isActive) continue;
+      const pub = toPublicUserRecord(raw);
+      if (!matcher(pub)) continue;
+      const digits = String(raw.whatsappNumber || '').replace(/\D/g, '');
+      const normalized = digits.startsWith('0')
+        ? `62${digits.slice(1)}`
+        : digits;
+      if (normalized.length < 8 || normalized.length > 16) continue;
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        results.push({
+          phone: normalized,
+          name: raw.displayName || raw.username || 'Leader',
+          email: raw.contactEmail || raw.email || '',
+        });
       }
     }
     return results;

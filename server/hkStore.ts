@@ -136,6 +136,10 @@ export interface HkShiftSummary {
   lastSubmittedAt?: string;
   lastSubmittedTimeWita?: string;
   lastSubmittedBy?: string;
+  endTimeWita?: string;
+  cutoffTimeWita?: string;
+  cutoffIso?: string;
+  isLockedByCutoff?: boolean;
 }
 
 export interface HkHistoryEntry {
@@ -158,6 +162,7 @@ export interface HkDatabaseState {
   roomSections?: HkRoomSectionTemplate[];
   roomInspections?: HkRoomInspectionSubmission[];
   history: HkHistoryEntry[];
+  autoApprovalSentKeys?: string[];
   sheetsSync?: SheetsSyncStoredConfig;
 }
 
@@ -269,6 +274,100 @@ function sanitizeDateString(raw: unknown, fallback: string): string {
 export function sanitizeHkShift(raw: unknown): HkShiftKey | null {
   if (raw === 'pagi' || raw === 'sore' || raw === 'malam') return raw;
   return null;
+}
+
+export interface HkShiftCutoffInfo {
+  endTimeWita: string;
+  cutoffTimeWita: string;
+  cutoffIso: string;
+  cutoffMs: number;
+  isPastCutoff: boolean;
+}
+
+/**
+ * Shift end time + 1 hour cutoff in WITA (UTC+8, no DST):
+ * - pagi  (07:00 - 15:00) => cutoff 16:00 WITA on reportDate
+ * - sore  (15:00 - 23:00) => cutoff 00:00 WITA on reportDate + 1 day
+ * - malam (23:00 - 07:00) => cutoff 08:00 WITA on reportDate + 1 day
+ */
+export function getHkShiftCutoffInfo(
+  reportDate: string,
+  shift: HkShiftKey,
+  now: Date = new Date()
+): HkShiftCutoffInfo {
+  const m = String(reportDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const year = m ? Number(m[1]) : 2026;
+  const month = m ? Number(m[2]) : 1;
+  const day = m ? Number(m[3]) : 1;
+
+  let endTimeWita = '15:00 WITA';
+  let cutoffHourWita = 16;
+  let dayOffset = 0;
+  if (shift === 'sore') {
+    endTimeWita = '23:00 WITA';
+    cutoffHourWita = 0;
+    dayOffset = 1;
+  } else if (shift === 'malam') {
+    endTimeWita = '07:00 WITA';
+    cutoffHourWita = 8;
+    dayOffset = 1;
+  }
+
+  // Convert WITA (UTC+8) to UTC epoch ms
+  const cutoffMs = Date.UTC(year, month - 1, day + dayOffset, cutoffHourWita - 8, 0, 0, 0);
+  const cutoffWitaDate = new Date(cutoffMs + 8 * 60 * 60 * 1000);
+  const cDd = String(cutoffWitaDate.getUTCDate()).padStart(2, '0');
+  const cMm = String(cutoffWitaDate.getUTCMonth() + 1).padStart(2, '0');
+  const cHh = String(cutoffWitaDate.getUTCHours()).padStart(2, '0');
+  const cutoffTimeWita =
+    dayOffset > 0 ? `${cDd}/${cMm} ${cHh}:00 WITA` : `${cHh}:00 WITA`;
+
+  return {
+    endTimeWita,
+    cutoffTimeWita,
+    cutoffIso: new Date(cutoffMs).toISOString(),
+    cutoffMs,
+    isPastCutoff: now.getTime() >= cutoffMs,
+  };
+}
+
+export function buildHkRoomCaptureBlock(inspection: {
+  roomNumber: string;
+  reportDate: string;
+  checkedByName: string;
+  submittedTimeWita: string;
+  yesCount: number;
+  noCount: number;
+  answers?: Record<
+    string,
+    { yesNo?: string | null; remark?: string; photoId?: string; questionLabelSnapshot?: string }
+  >;
+}): string {
+  const entries = Object.values(inspection.answers || {});
+  const totalItems = Math.max(entries.length, inspection.yesCount + inspection.noCount);
+  const pct = totalItems > 0 ? Math.round((inspection.yesCount / totalItems) * 100) : 0;
+  const filled = Math.max(0, Math.min(10, Math.round(pct / 10)));
+  const bar = `${'█'.repeat(filled)}${'░'.repeat(10 - filled)}`;
+  const photoCount = entries.filter((a) => Boolean(a?.photoId)).length;
+  const noFindings = entries
+    .filter((a) => a?.yesNo === 'no')
+    .slice(0, 8)
+    .map((a) => {
+      const label = (a?.questionLabelSnapshot || 'Item').slice(0, 60);
+      const rem = a?.remark ? ` — ${a.remark.slice(0, 80)}` : '';
+      return `  • ${label}${rem}`;
+    });
+  const lines = [
+    '*📸 Capture Inspeksi Kamar:*',
+    `Kamar: ${inspection.roomNumber} (${inspection.reportDate})`,
+    `Skor OK: ${bar} ${pct}% (${inspection.yesCount}/${totalItems})`,
+    `Hasil: ✓ Yes ${inspection.yesCount} · ✗ No ${inspection.noCount} · 📷 Foto ${photoCount}`,
+    `Inspector: ${inspection.checkedByName} (${inspection.submittedTimeWita})`,
+  ];
+  if (noFindings.length > 0) {
+    lines.push('', `*Temuan NO (${inspection.noCount}):*`, ...noFindings);
+  }
+  return lines.join('\n');
 }
 
 function sanitizeShortText(raw: unknown, maxLen: number): string {
@@ -557,6 +656,9 @@ export class HkStore {
       roomSections,
       roomInspections,
       history: history.slice(0, MAX_HISTORY_ENTRIES),
+      autoApprovalSentKeys: Array.isArray(obj.autoApprovalSentKeys)
+        ? obj.autoApprovalSentKeys.filter((k): k is string => typeof k === 'string').slice(0, 400)
+        : [],
       sheetsSync: (() => {
         const cleaned = sanitizeStoredSheetsSync(obj.sheetsSync);
         return cleaned.scriptUrl
@@ -743,6 +845,44 @@ export class HkStore {
     return this.isPhotoReferencedElsewhere(photoId);
   }
 
+  findPhotoMeta(photoId: string): { driveFileId?: string; driveUrl?: string } | null {
+    if (!isSafePhotoId(photoId)) return null;
+    for (const sub of this.state.submissions) {
+      for (const ans of Object.values(sub.answers || {})) {
+        if (ans?.photoId === photoId) {
+          return {
+            ...(ans.driveFileId ? { driveFileId: ans.driveFileId } : {}),
+            ...(ans.driveUrl ? { driveUrl: ans.driveUrl } : {}),
+          };
+        }
+      }
+    }
+    for (const rm of this.state.roomInspections || []) {
+      if (rm?.photoId === photoId) {
+        return {
+          ...(rm.driveFileId ? { driveFileId: rm.driveFileId } : {}),
+          ...(rm.driveUrl ? { driveUrl: rm.driveUrl } : {}),
+        };
+      }
+      const items =
+        Array.isArray(rm?.orderedItems) && rm.orderedItems.length > 0
+          ? rm.orderedItems
+          : Object.values(rm?.answers || {});
+      for (const it of items) {
+        if (Array.isArray(it?.photos)) {
+          const found = it.photos.find((p) => p?.photoId === photoId);
+          if (found) {
+            return {
+              ...(found.driveFileId ? { driveFileId: found.driveFileId } : {}),
+              ...(found.driveUrl ? { driveUrl: found.driveUrl } : {}),
+            };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   getRawState(): HkDatabaseState {
     return this.state;
   }
@@ -827,6 +967,8 @@ export class HkStore {
       .map(({ firstIso: _ignored, ...rest }) => rest)
       .sort((a, b) => b.lastSubmittedAt.localeCompare(a.lastSubmittedAt));
 
+    const cutoff = getHkShiftCutoffInfo(reportDate, shift);
+
     return {
       reportDate,
       shift,
@@ -846,7 +988,94 @@ export class HkStore {
             lastSubmittedBy: lastSub.staffName,
           }
         : {}),
+      endTimeWita: cutoff.endTimeWita,
+      cutoffTimeWita: cutoff.cutoffTimeWita,
+      cutoffIso: cutoff.cutoffIso,
+      isLockedByCutoff: cutoff.isPastCutoff,
     };
+  }
+
+  hasAutoApprovalBeenSent(key: string): boolean {
+    return Boolean(this.state.autoApprovalSentKeys?.includes(key));
+  }
+
+  markAutoApprovalSent(key: string): void {
+    const list = Array.isArray(this.state.autoApprovalSentKeys)
+      ? [...this.state.autoApprovalSentKeys]
+      : [];
+    if (!list.includes(key)) {
+      list.unshift(key);
+    }
+    this.state.autoApprovalSentKeys = list.slice(0, 400);
+    this.commit();
+  }
+
+  buildShiftCaptureBlock(reportDate: string, shift: HkShiftKey): string {
+    const summary = this.computeShiftSummary(reportDate, shift);
+    const activeAreas = this.getActiveAreasForShift(shift);
+    const subs = this.state.submissions.filter(
+      (s) => s.reportDate === reportDate && s.shift === shift
+    );
+    const subByArea = new Map<string, HkPaAreaSubmission>();
+    let photoCount = 0;
+    const noFindings: string[] = [];
+    for (const s of subs) {
+      subByArea.set(s.areaId, s);
+      for (const ans of Object.values(s.answers || {})) {
+        if (ans?.photoId) photoCount += 1;
+        if (ans?.yesNo === 'no') {
+          const areaShort = s.areaTitleSnapshot.slice(0, 28);
+          const qShort = (ans.questionLabelSnapshot || 'Item').slice(0, 48);
+          const rem = ans.remark ? ` — ${ans.remark.slice(0, 65)}` : '';
+          noFindings.push(`  • [${areaShort}] ${qShort}${rem}`);
+        }
+      }
+    }
+
+    const total = Math.max(summary.totalAreas, summary.submittedCount);
+    const pct = total > 0 ? Math.round((summary.submittedCount / total) * 100) : 0;
+    const filled = Math.max(0, Math.min(10, Math.round(pct / 10)));
+    const bar = `${'█'.repeat(filled)}${'░'.repeat(10 - filled)}`;
+
+    const staffLines = summary.contributors
+      .slice(0, 6)
+      .map(
+        (c) =>
+          `  • ${c.staffName} (${c.areaCount} area, ${c.firstSubmittedTimeWita}–${c.lastSubmittedTimeWita})`
+      );
+
+    const areaLines = activeAreas.slice(0, 24).map((a) => {
+      const s = subByArea.get(a.id);
+      if (s) {
+        let noInArea = 0;
+        for (const ans of Object.values(s.answers || {})) {
+          if (ans?.yesNo === 'no') noInArea += 1;
+        }
+        const flag = noInArea > 0 ? ` (${noInArea} NO)` : '';
+        return `  ✓ ${a.no}. ${a.title.slice(0, 32)}${flag}`;
+      }
+      return `  ⏳ ${a.no}. ${a.title.slice(0, 32)}`;
+    });
+
+    const lines = [
+      `*📊 Capture Progress ${summary.shiftLabel}:*`,
+      `${bar} ${summary.submittedCount}/${total} area (${pct}%)`,
+      `Hasil: ✓ Yes ${summary.yesCount} · ✗ No ${summary.noCount} · 📷 Foto ${photoCount}`,
+      `Batas Edit: ${summary.cutoffTimeWita || '-'} (Otomatis Terkunci)`,
+    ];
+    if (staffLines.length > 0) {
+      lines.push('', '*Petugas & Jam Kerja:*', ...staffLines);
+    }
+    if (areaLines.length > 0) {
+      lines.push('', '*Status Area:*', ...areaLines);
+    }
+    if (noFindings.length > 0) {
+      lines.push('', `*Temuan NO (${summary.noCount}):*`, ...noFindings.slice(0, 10));
+      if (noFindings.length > 10) {
+        lines.push(`  ... +${noFindings.length - 10} temuan NO lainnya`);
+      }
+    }
+    return lines.join('\n');
   }
 
   getSnapshot(
@@ -1034,7 +1263,8 @@ export class HkStore {
         }
       >;
     },
-    actor: HkActorInfo
+    actor: HkActorInfo,
+    opts?: { canBypassCutoff?: boolean }
   ): {
     submission: HkPaAreaSubmission;
     shiftSummary: HkShiftSummary;
@@ -1071,6 +1301,13 @@ export class HkStore {
     if (existingApproval) {
       throw new Error(
         `Laporan ${getHkShiftMeta(shift).label} tanggal ${reportDate} sudah di-Approve oleh ${existingApproval.approvedByName}. Minta HK Leader membuka kembali jika perlu revisi.`
+      );
+    }
+
+    const cutoffInfo = getHkShiftCutoffInfo(reportDate, shift);
+    if (cutoffInfo.isPastCutoff && !opts?.canBypassCutoff) {
+      throw new Error(
+        `Shift ${getHkShiftMeta(shift).shortLabel} tanggal ${reportDate} sudah terkunci otomatis sejak ${cutoffInfo.cutoffTimeWita} (1 jam setelah jam berakhir shift ${cutoffInfo.endTimeWita}). Hanya pemilik akses HK Approver yang dapat mengubah data.`
       );
     }
 
@@ -1275,6 +1512,12 @@ export class HkStore {
     if (approval && opts.canOverride) {
       throw new Error(
         'Batalkan approval shift terlebih dahulu sebelum menghapus item area ini.'
+      );
+    }
+    const cutoffInfo = getHkShiftCutoffInfo(existing.reportDate, existing.shift);
+    if (cutoffInfo.isPastCutoff && !opts.canOverride) {
+      throw new Error(
+        `Shift ${getHkShiftMeta(existing.shift).shortLabel} tanggal ${existing.reportDate} sudah terkunci otomatis sejak ${cutoffInfo.cutoffTimeWita}. Hanya pemilik akses HK Approver yang dapat menghapus data.`
       );
     }
     const isCreator =

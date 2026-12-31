@@ -20,6 +20,9 @@ export interface ApprovalEmailPublicConfig {
 
 export interface ApprovalEmailTokenPayload {
   jti: string;
+  groupId?: string;
+  decision?: 'approve' | 'reject';
+  channel?: 'wa' | 'email';
   type: ApprovalEmailTargetType;
   targetId: string;
   /** For hk_pa: `${reportDate}__${shift}` */
@@ -223,6 +226,7 @@ export function buildApprovalEmailHtml(params: {
   approveUrl: string;
   openAppUrl: string;
   note?: string;
+  captureBlock?: string;
 }): { htmlBody: string; textBody: string } {
   const rowsHtml = params.rows
     .map(
@@ -252,6 +256,11 @@ export function buildApprovalEmailHtml(params: {
         <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
           ${rowsHtml}
         </table>
+        ${
+          params.captureBlock
+            ? `<pre style="margin:14px 0 0;padding:12px 14px;border-radius:10px;background:#f8fafc;border:1px solid #cbd5e1;color:#0f172a;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;">${escapeHtml(params.captureBlock)}</pre>`
+            : ''
+        }
         ${
           params.note
             ? `<p style="font-size:12px;color:#475569;margin:14px 0 0;line-height:1.5;">${escapeHtml(params.note)}</p>`
@@ -285,6 +294,7 @@ export function buildApprovalEmailHtml(params: {
     `${params.badge}: ${params.title}`,
     '',
     ...params.rows.map((r) => `${r.label}: ${r.value}`),
+    ...(params.captureBlock ? ['', params.captureBlock] : []),
     '',
     `Setujui (Approve): ${params.approveUrl}`,
     `Buka di Aplikasi: ${params.openAppUrl}`,
@@ -293,33 +303,92 @@ export function buildApprovalEmailHtml(params: {
   return { htmlBody, textBody };
 }
 
+export function buildApprovalWaMessage(params: {
+  badge: string;
+  title: string;
+  rows: Array<{ label: string; value: string }>;
+  approveUrl: string;
+  rejectUrl: string;
+  openAppUrl: string;
+  note?: string;
+  captureBlock?: string;
+}): string {
+  const headerLines = [
+    `*ASTON INN MATARAM — ${params.badge.toUpperCase()}*`,
+    `*${params.title}*`,
+    '',
+    ...params.rows.map((r) => `• ${r.label}: ${r.value}`),
+  ];
+  const footerLines: string[] = [];
+  if (params.note) {
+    footerLines.push('', params.note);
+  }
+  footerLines.push(
+    '',
+    'Klik salah satu tautan di bawah (siapa cepat approve, dia yang tercatat):',
+    '',
+    `✅ *APPROVE / SETUJUI:*`,
+    params.approveUrl,
+    '',
+    `❌ *UNAPPROVE / TOLAK:*`,
+    params.rejectUrl,
+    '',
+    `Buka Dashboard: ${params.openAppUrl}`
+  );
+  const headerText = headerLines.join('\n');
+  const footerText = footerLines.join('\n');
+  const maxCaptureLen = Math.max(0, 3850 - headerText.length - footerText.length - 4);
+  let captureSection = '';
+  if (params.captureBlock && maxCaptureLen > 40) {
+    const trimmed =
+      params.captureBlock.length > maxCaptureLen
+        ? `${params.captureBlock.slice(0, maxCaptureLen - 20).trimEnd()}\n... (ringkasan dipotong)`
+        : params.captureBlock;
+    captureSection = `\n\n${trimmed}`;
+  }
+  return `${headerText}${captureSection}\n${footerText}`;
+}
+
 export function renderApprovalResultPage(params: {
   ok: boolean;
   title: string;
   message: string;
   appUrl?: string;
   actionToken?: string;
+  decision?: 'approve' | 'reject';
   summary?: string;
   approverName?: string;
 }): string {
   const safeTitle = escapeHtml(params.title);
   const safeMsg = escapeHtml(params.message);
   const safeAppUrl = escapeHtml(params.appUrl || DEFAULT_BASE_URL);
+  const isReject = params.decision === 'reject';
+  const btnBg = isReject ? '#dc2626' : '#D4A853';
+  const btnColor = isReject ? '#ffffff' : '#081428';
+  const btnLabel = isReject
+    ? 'Konfirmasi Unapprove / Tolak Sekarang'
+    : 'Konfirmasi Approve Sekarang';
   const confirmForm = params.actionToken
     ? `
       <div style="margin:16px 0;padding:14px;border-radius:10px;background:#0B1B36;border:1px solid #254578;text-align:left;font-size:13px;color:#e2e8f0;line-height:1.5;">
         <div><strong>Ringkasan:</strong> ${escapeHtml(params.summary || '-')}</div>
-        <div style="margin-top:6px;"><strong>Disetujui sebagai:</strong> ${escapeHtml(params.approverName || 'Leader')}</div>
+        <div style="margin-top:6px;"><strong>Diproses sebagai:</strong> ${escapeHtml(params.approverName || 'Leader')}</div>
       </div>
-      <form method="POST" action="/api/approval-email/execute" style="margin-top:18px;">
+      <form method="POST" action="/api/approval-link/execute" style="margin-top:18px;">
         <input type="hidden" name="token" value="${escapeHtml(params.actionToken)}" />
-        <button type="submit" style="width:100%;min-height:46px;border:none;border-radius:12px;background:#D4A853;color:#081428;font-size:14px;font-weight:700;cursor:pointer;">
-          Konfirmasi Approve Sekarang
+        <button type="submit" style="width:100%;min-height:46px;border:none;border-radius:12px;background:${btnBg};color:${btnColor};font-size:14px;font-weight:700;cursor:pointer;">
+          ${btnLabel}
         </button>
       </form>`
     : '';
 
-  const accent = params.actionToken ? '#E7C675' : params.ok ? '#34d399' : '#f87171';
+  const accent = params.actionToken
+    ? isReject
+      ? '#f87171'
+      : '#E7C675'
+    : params.ok
+      ? '#34d399'
+      : '#f87171';
 
   return `<!doctype html>
 <html lang="id">

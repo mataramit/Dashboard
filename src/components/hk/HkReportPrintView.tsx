@@ -2149,8 +2149,10 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                                     <td className="py-2 px-3 text-center align-middle">
                                       <HkPhotoThumb
                                         photoId={ans?.photoId}
+                                        driveFileId={ans?.driveFileId}
+                                        driveUrl={ans?.driveUrl}
                                         alt={`${area.title} - ${q.label}`}
-                                        className="w-12 h-12 rounded-lg object-cover border border-slate-200 mx-auto"
+                                        className="w-14 h-14 rounded-lg object-cover border border-slate-200 mx-auto"
                                         onPreview={(src, caption) =>
                                           setPreviewPhoto({ src, caption })
                                         }
@@ -2551,8 +2553,10 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
                                       <td className="py-2 px-3 text-center align-middle">
                                         <HkPhotoThumb
                                           photoId={ans?.photoId}
+                                          driveFileId={ans?.driveFileId}
+                                          driveUrl={ans?.driveUrl}
                                           alt={`${areaTitle} - ${q.label}`}
-                                          className="w-12 h-12 rounded-lg object-cover border border-slate-200 mx-auto"
+                                          className="w-14 h-14 rounded-lg object-cover border border-slate-200 mx-auto"
                                           onPreview={(src, caption) =>
                                             setPreviewPhoto({ src, caption })
                                           }

@@ -338,53 +338,62 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
         </div>
 
-        {/* Gold Prices Bar (flat inline, original layout) */}
+        {/* Gold Prices Bar (compact single-line: A / U / G) */}
         {goldPrices && (
           <div
             title={
               isEn
-                ? `Gold price per 1g${goldPrices.updatedLabel ? ` (${goldPrices.updatedLabel})` : ''} · Auto-updates 00:00 WITA — ANTAM: Rp${formatNumberByLocale(goldPrices.antam, locale)} | UBS: Rp${formatNumberByLocale(goldPrices.ubs, locale)} | G24: Rp${formatNumberByLocale(goldPrices.galeri24, locale)}`
-                : `Harga emas 1g hari ini${goldPrices.updatedLabel ? ` (${goldPrices.updatedLabel})` : ''} · Update otomatis 00:00 WITA — ANTAM: Rp${formatNumberByLocale(goldPrices.antam, locale)} | UBS: Rp${formatNumberByLocale(goldPrices.ubs, locale)} | G24: Rp${formatNumberByLocale(goldPrices.galeri24, locale)}`
+                ? `Gold price per 1g${goldPrices.updatedLabel ? ` (${goldPrices.updatedLabel})` : ''} · Auto-updates 00:00 WITA — Antam: Rp${formatNumberByLocale(goldPrices.antam, locale)} | UBS: Rp${formatNumberByLocale(goldPrices.ubs, locale)} | Galeri 24: Rp${formatNumberByLocale(goldPrices.galeri24, locale)}`
+                : `Harga emas 1g hari ini${goldPrices.updatedLabel ? ` (${goldPrices.updatedLabel})` : ''} · Update otomatis 00:00 WITA — Antam: Rp${formatNumberByLocale(goldPrices.antam, locale)} | UBS: Rp${formatNumberByLocale(goldPrices.ubs, locale)} | Galeri 24: Rp${formatNumberByLocale(goldPrices.galeri24, locale)}`
             }
-            className="relative mt-3 pt-2.5 border-t border-[#254578]/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10.5px] sm:text-xs tabular-nums"
+            className="relative mt-3 pt-2.5 border-t border-[#254578]/70 flex items-center justify-between gap-2 text-[11px] sm:text-xs tabular-nums whitespace-nowrap overflow-x-auto"
           >
-            <span className="inline-flex items-center gap-1.5 min-w-0">
-              <span className="px-1.5 py-0.5 rounded bg-[#D4A853]/20 border border-[#D4A853]/45 text-[#E7C675] font-bold text-[9px] sm:text-[10px] leading-none shrink-0">
-                ANTAM
+            <span
+              title={`Antam 1g: Rp${formatNumberByLocale(goldPrices.antam, locale)}`}
+              className="inline-flex items-center gap-1.5 shrink-0"
+            >
+              <span className="w-[18px] h-[18px] rounded bg-[#D4A853]/20 border border-[#D4A853]/45 text-[#E7C675] font-extrabold text-[10px] leading-none inline-flex items-center justify-center shrink-0">
+                A
               </span>
               <span className="text-slate-100 font-semibold">
-                <span className="text-slate-400 font-normal mr-0.5">Rp</span>
+                <span className="hidden min-[440px]:inline text-slate-400 font-normal mr-0.5">Rp</span>
                 {formatNumberByLocale(goldPrices.antam, locale)}
               </span>
             </span>
 
-            <span className="hidden sm:block w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
+            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
 
-            <span className="inline-flex items-center gap-1.5 min-w-0">
-              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-300 font-bold text-[9px] sm:text-[10px] leading-none shrink-0">
-                UBS
+            <span
+              title={`UBS 1g: Rp${formatNumberByLocale(goldPrices.ubs, locale)}`}
+              className="inline-flex items-center gap-1.5 shrink-0"
+            >
+              <span className="w-[18px] h-[18px] rounded bg-sky-500/15 border border-sky-400/40 text-sky-300 font-extrabold text-[10px] leading-none inline-flex items-center justify-center shrink-0">
+                U
               </span>
               <span className="text-slate-100 font-semibold">
-                <span className="text-slate-400 font-normal mr-0.5">Rp</span>
+                <span className="hidden min-[440px]:inline text-slate-400 font-normal mr-0.5">Rp</span>
                 {formatNumberByLocale(goldPrices.ubs, locale)}
               </span>
             </span>
 
-            <span className="hidden sm:block w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
+            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
 
-            <span className="inline-flex items-center gap-1.5 min-w-0">
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 font-bold text-[9px] sm:text-[10px] leading-none shrink-0">
-                G24
+            <span
+              title={`Galeri 24 1g: Rp${formatNumberByLocale(goldPrices.galeri24, locale)}`}
+              className="inline-flex items-center gap-1.5 shrink-0"
+            >
+              <span className="w-[18px] h-[18px] rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 font-extrabold text-[10px] leading-none inline-flex items-center justify-center shrink-0">
+                G
               </span>
               <span className="text-slate-100 font-semibold">
-                <span className="text-slate-400 font-normal mr-0.5">Rp</span>
+                <span className="hidden min-[440px]:inline text-slate-400 font-normal mr-0.5">Rp</span>
                 {formatNumberByLocale(goldPrices.galeri24, locale)}
               </span>
             </span>
           </div>
         )}
 
-        {/* Priority Exchange Rates Bar (flat inline, no label, no boxes, no Lainnya) */}
+        {/* Priority Exchange Rates Bar (compact single-line symbol badges only) */}
         <div
           title={
             usingFxCache
@@ -395,7 +404,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 ? 'Exchange rates in IDR'
                 : 'Kurs ke IDR'
           }
-          className={`relative ${goldPrices ? 'mt-2 pt-2' : 'mt-3 pt-2.5'} border-t border-[#254578]/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10.5px] sm:text-xs tabular-nums`}
+          className={`relative ${goldPrices ? 'mt-2 pt-2' : 'mt-3 pt-2.5'} border-t border-[#254578]/70 flex items-center justify-between gap-1.5 sm:gap-3 text-[11px] sm:text-xs tabular-nums whitespace-nowrap overflow-x-auto`}
         >
           {PRIMARY_CURRENCIES.map((cur, idx) => {
             const value = exchangeRates?.[cur.code] ?? null;
@@ -403,25 +412,25 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <React.Fragment key={cur.code}>
                 {idx > 0 && (
                   <span
-                    className="hidden sm:block w-px h-3 bg-[#254578] shrink-0"
+                    className="w-px h-3 bg-[#254578] shrink-0"
                     aria-hidden="true"
                   />
                 )}
                 <span
                   title={
                     isEn
-                      ? `1 ${cur.iso} (${cur.symbol}) in IDR`
-                      : `1 ${cur.iso} (${cur.symbol}) ke IDR`
+                      ? `1 ${cur.iso} (${cur.symbol}) = Rp${formatNumberByLocale(value, locale)}`
+                      : `1 ${cur.iso} (${cur.symbol}) = Rp${formatNumberByLocale(value, locale)}`
                   }
-                  className="inline-flex items-center gap-1.5 min-w-0"
+                  className="inline-flex items-center gap-1 sm:gap-1.5 shrink-0"
                 >
                   <span
-                    className={`px-1.5 py-0.5 rounded border font-bold text-[9px] sm:text-[10px] leading-none shrink-0 ${cur.badgeClass}`}
+                    className={`min-w-[18px] h-[18px] px-1 rounded border font-extrabold text-[10px] leading-none inline-flex items-center justify-center shrink-0 ${cur.badgeClass}`}
                   >
-                    {cur.iso}
+                    {cur.symbol}
                   </span>
-                  <span className="text-slate-100 font-semibold whitespace-nowrap">
-                    <span className="text-slate-400 font-normal mr-0.5">Rp</span>
+                  <span className="text-slate-100 font-semibold">
+                    <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
                     {formatNumberByLocale(value, locale)}
                   </span>
                 </span>

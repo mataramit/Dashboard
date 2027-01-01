@@ -10,6 +10,7 @@ import {
   Loader2,
   Minus,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   Trash2,
@@ -25,6 +26,8 @@ import {
   type KitchenStoreItemView,
   type KitchenStoreSnapshot,
 } from '../../services/kitchenClient';
+import { KitchenStoreReportPanel } from './KitchenStoreReportPanel';
+import { useAppLocale } from '../../i18n/LocaleContext';
 
 function formatExpiryBadge(item: KitchenStoreItemView): {
   label: string;
@@ -62,6 +65,7 @@ function formatDateId(iso: string | null): string {
 }
 
 export const KitchenStorePanel: React.FC = () => {
+  const { t } = useAppLocale();
   const [snapshot, setSnapshot] = useState<KitchenStoreSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [scanningMode, setScanningMode] = useState<'in' | 'out' | null>(null);
@@ -70,6 +74,7 @@ export const KitchenStorePanel: React.FC = () => {
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'active' | 'urgent' | 'all'>('active');
   const [showLogs, setShowLogs] = useState(false);
+  const [showReport, setShowReport] = useState(false);
   const [previewImg, setPreviewImg] = useState<{ src: string; title: string } | null>(null);
   const [editingItem, setEditingItem] = useState<{
     id: string;
@@ -227,7 +232,7 @@ export const KitchenStorePanel: React.FC = () => {
       />
 
       {/* Zero-Typing Camera Actions */}
-      <section className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 sm:p-5 space-y-3">
+      <section className="print:hidden rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="font-display text-base sm:text-lg font-bold text-white">
@@ -311,8 +316,8 @@ export const KitchenStorePanel: React.FC = () => {
       </section>
 
       {/* Summary KPI Bar */}
-      {snapshot && (
-        <div className="grid grid-cols-3 gap-2.5">
+      {snapshot && !showReport && (
+        <div className="print:hidden grid grid-cols-3 gap-2.5">
           <div className="rounded-xl border border-rose-400/35 bg-rose-500/10 p-3">
             <p className="text-[11px] text-rose-200 font-semibold">Expired</p>
             <p className="text-xl font-bold text-white tabular-nums mt-0.5">
@@ -335,21 +340,24 @@ export const KitchenStorePanel: React.FC = () => {
       )}
 
       {/* Filter & Search */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <div className="print:hidden flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              { id: 'active', label: `Aktif (${snapshot?.summary.totalActiveItems ?? 0})` },
+              { id: 'active', label: `${t('Aktif', 'Active')} (${snapshot?.summary.totalActiveItems ?? 0})` },
               { id: 'urgent', label: `H-7 / Expired (${urgentCount})` },
-              { id: 'all', label: 'Semua' },
+              { id: 'all', label: t('Semua', 'All') },
             ] as const
           ).map((f) => (
             <button
               key={f.id}
               type="button"
-              onClick={() => setFilterMode(f.id)}
+              onClick={() => {
+                setShowReport(false);
+                setFilterMode(f.id);
+              }}
               className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
-                filterMode === f.id
+                !showReport && filterMode === f.id
                   ? 'bg-[#D4A853] border-[#D4A853] text-[#081428]'
                   : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768]'
               }`}
@@ -359,35 +367,54 @@ export const KitchenStorePanel: React.FC = () => {
           ))}
           <button
             type="button"
-            onClick={() => setShowLogs((v) => !v)}
+            onClick={() => {
+              setShowReport(false);
+              setShowLogs((v) => !v);
+            }}
             className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-              showLogs
+              !showReport && showLogs
                 ? 'bg-sky-500 border-sky-400 text-[#081428]'
                 : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768]'
             }`}
           >
             <History className="w-3.5 h-3.5" />
-            <span>Riwayat</span>
+            <span>{t('Riwayat', 'History')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowReport((v) => !v)}
+            className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              showReport
+                ? 'bg-[#D4A853] border-[#D4A853] text-[#081428]'
+                : 'bg-[#132B52] border-[#254578] text-slate-200 hover:bg-[#193768]'
+            }`}
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>{t('Laporan & Cetak', 'Print Report')}</span>
           </button>
         </div>
 
-        <div className="relative flex-1 min-w-[200px] max-w-xs">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari nama bumbu / daging / tgl..."
-            className="w-full min-h-[36px] pl-9 pr-3 rounded-xl border border-[#254578] bg-[#0B1B36] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
-          />
-        </div>
+        {!showReport && (
+          <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t('Cari nama bumbu / daging / tgl...', 'Search item / expiry date...')}
+              className="w-full min-h-[36px] pl-9 pr-3 rounded-xl border border-[#254578] bg-[#0B1B36] text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4A853]"
+            />
+          </div>
+        )}
       </div>
 
-      {/* Item List */}
-      {loading && !snapshot ? (
+      {/* Print Report View */}
+      {showReport ? (
+        <KitchenStoreReportPanel snapshot={snapshot} />
+      ) : loading && !snapshot ? (
         <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-8 text-center text-xs text-slate-300">
           <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-[#E7C675]" />
-          Memuat Kitchen Store...
+          {t('Memuat Kitchen Store...', 'Loading Kitchen Store...')}
         </div>
       ) : filteredItems.length === 0 ? (
         <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-8 text-center space-y-1">
@@ -530,8 +557,8 @@ export const KitchenStorePanel: React.FC = () => {
       )}
 
       {/* Activity Log */}
-      {showLogs && snapshot && (
-        <section className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 space-y-2.5">
+      {!showReport && showLogs && snapshot && (
+        <section className="print:hidden rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 space-y-2.5">
           <h3 className="text-sm font-bold text-white">Riwayat Aktivitas Kitchen Store</h3>
           {snapshot.logs.length === 0 ? (
             <p className="text-xs text-slate-400">Belum ada aktivitas tercatat.</p>

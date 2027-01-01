@@ -23,6 +23,8 @@ import {
 } from '../fo/CarChecklistSheetReport';
 import { ReportExportActions } from './ReportExportActions';
 import { ReportDatePicker } from '../common/ReportDatePicker';
+import { useAppLocale } from '../../i18n/LocaleContext';
+import { validateWitaDateRange } from '../../utils/witaDateRange';
 
 export type ReportModuleKey =
   | 'fuel'
@@ -119,12 +121,21 @@ export const OperationalReportPrintView: React.FC<
     return availableModules[0]?.key ?? 'fuel';
   }, [availableModules, selectedModule]);
 
+  const { locale, t } = useAppLocale();
+  const rangeCheck = useMemo(
+    () => validateWitaDateRange(startDate, endDate, locale),
+    [startDate, endDate, locale]
+  );
+
   const normalizedRange = useMemo(() => {
+    if (!rangeCheck.valid) {
+      return { start: '9999-12-31', end: '0000-01-01' };
+    }
     if (startDate && endDate && startDate > endDate) {
       return { start: endDate, end: startDate };
     }
     return { start: startDate, end: endDate };
-  }, [endDate, startDate]);
+  }, [endDate, rangeCheck.valid, startDate]);
 
   const queryLower = searchQuery.trim().toLowerCase();
 
@@ -680,17 +691,23 @@ export const OperationalReportPrintView: React.FC<
               htmlFor="report-end-date"
               className="block text-[11px] font-semibold text-slate-300"
             >
-              Sampai Tanggal
+              {t('Sampai Tanggal (WITA)', 'To Date (WITA)')}
             </label>
             <ReportDatePicker
               id="report-end-date"
-              ariaLabel="Sampai Tanggal Laporan"
+              ariaLabel={t('Sampai Tanggal Laporan', 'Report End Date')}
               value={endDate}
               dataDates={activeDataDates}
               onChange={setEndDate}
               className="w-full"
             />
           </div>
+
+          {!rangeCheck.valid && rangeCheck.error && (
+            <div className="sm:col-span-2 lg:col-span-4 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-100">
+              {rangeCheck.error}
+            </div>
+          )}
 
           <div className="space-y-1">
             <span className="block text-[11px] font-semibold text-slate-300">

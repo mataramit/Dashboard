@@ -1,11 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import {
+  DEFAULT_ARCADE_GEOFENCE,
   DEFAULT_MEAL_WINDOWS,
   buildLeaderboardSnapshot,
   checkArcadeAccess,
   createArcadeRoom,
   createInitialArcadeState,
+  evaluateArcadeGeoStatus,
   finalizeMonthlyChampion,
   findArcadeGuessSvg,
   handleGuessAttempt,
@@ -24,6 +26,9 @@ import {
   type ArcadeAccessCheckResult,
   type ArcadeDatabaseState,
   type ArcadeGameType,
+  type ArcadeGeoFenceConfig,
+  type ArcadeGeoSampleInput,
+  type ArcadeGeoVerification,
   type ArcadeMealWindow,
   type ArcadePlayerRef,
   type ArcadeRoom,
@@ -88,6 +93,10 @@ export class ArcadeStore {
       config: {
         hotelIpAllowlist: mergedAllowlist,
         mealWindows: savedWindows,
+        geoFence: {
+          ...DEFAULT_ARCADE_GEOFENCE,
+          ...(raw.config?.geoFence || {}),
+        },
       },
       currentPack:
         raw.currentPack && raw.currentPack.packKey
@@ -105,6 +114,10 @@ export class ArcadeStore {
       dailySignatureCounts:
         raw.dailySignatureCounts && typeof raw.dailySignatureCounts === 'object'
           ? raw.dailySignatureCounts
+          : {},
+      geoStatuses:
+        raw.geoStatuses && typeof raw.geoStatuses === 'object'
+          ? raw.geoStatuses
           : {},
     };
   }
@@ -172,6 +185,7 @@ export class ArcadeStore {
   public updateConfig(patch: {
     hotelIpAllowlist?: string[];
     mealWindows?: ArcadeMealWindow[];
+    geoFence?: Partial<ArcadeGeoFenceConfig>;
   }) {
     if (Array.isArray(patch.hotelIpAllowlist)) {
       this.state.config.hotelIpAllowlist = patch.hotelIpAllowlist
@@ -187,12 +201,54 @@ export class ArcadeStore {
           endTime: String(w.endTime).trim(),
         }));
     }
+    if (patch.geoFence && typeof patch.geoFence === 'object') {
+      const prev = this.state.config.geoFence ?? { ...DEFAULT_ARCADE_GEOFENCE };
+      const lat = Number(patch.geoFence.hotelLat);
+      const lng = Number(patch.geoFence.hotelLng);
+      const rad = Number(patch.geoFence.radiusMeters);
+      this.state.config.geoFence = {
+        enabled:
+          typeof patch.geoFence.enabled === 'boolean'
+            ? patch.geoFence.enabled
+            : prev.enabled,
+        hotelLat: Number.isFinite(lat) && lat >= -90 && lat <= 90 ? lat : prev.hotelLat,
+        hotelLng: Number.isFinite(lng) && lng >= -180 && lng <= 180 ? lng : prev.hotelLng,
+        radiusMeters:
+          Number.isFinite(rad) && rad >= 5 && rad <= 500
+            ? Math.round(rad)
+            : prev.radiusMeters,
+        maxAgeMs: prev.maxAgeMs ?? 120_000,
+      };
+    }
     this.save();
     return { ...this.state.config };
   }
 
   public getConfig() {
-    return { ...this.state.config };
+    return {
+      ...this.state.config,
+      geoFence: this.state.config.geoFence ?? { ...DEFAULT_ARCADE_GEOFENCE },
+    };
+  }
+
+  public recordGeoCheck(
+    userId: string,
+    sample: ArcadeGeoSampleInput,
+    options: { allowAdminOverride?: boolean } = {}
+  ): ArcadeGeoVerification {
+    const result = evaluateArcadeGeoStatus(
+      this.state.config.geoFence,
+      sample,
+      options
+    );
+    if (!this.state.geoStatuses) this.state.geoStatuses = {};
+    this.state.geoStatuses[userId] = result;
+    this.save();
+    return result;
+  }
+
+  public getGeoStatus(userId: string): ArcadeGeoVerification | null {
+    return this.state.geoStatuses?.[userId] ?? null;
   }
 
   public ensureMonthlyRollover(): boolean {
@@ -236,7 +292,9 @@ export class ArcadeStore {
       config: {
         mealWindows: this.state.config.mealWindows,
         hotelIpConfigured: this.state.config.hotelIpAllowlist.length > 0,
+        geoFence: this.state.config.geoFence ?? { ...DEFAULT_ARCADE_GEOFENCE },
       },
+      myGeoStatus: this.getGeoStatus(userId),
     };
   }
 
@@ -257,6 +315,24 @@ export class ArcadeStore {
 
   public hasActivePlayingRooms(): boolean {
     return Object.values(this.state.rooms).some((r) => r.status === 'playing');
+  }
+
+  public getUserRoomStatus(userId: string): {
+    arcadeState: 'available' | 'in_lobby' | 'in_game';
+    currentRoomCode?: string;
+    currentGame?: ArcadeGameType;
+  } {
+    const active = Object.values(this.state.rooms).find(
+      (r) =>
+        (r.status === 'playing' || r.status === 'lobby') &&
+        r.players.some((p) => p.userId === userId)
+    );
+    if (!active) return { arcadeState: 'available' };
+    return {
+      arcadeState: active.status === 'playing' ? 'in_game' : 'in_lobby',
+      currentRoomCode: active.code,
+      currentGame: active.game,
+    };
   }
 
   public createRoom(host: ArcadePlayerRef, game: ArcadeGameType) {

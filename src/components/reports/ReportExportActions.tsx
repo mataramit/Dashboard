@@ -17,6 +17,7 @@ import {
   type ExportedGoogleSheetResult,
   type ReportExportPayload,
 } from '../../utils/reportExporter';
+import { useAppLocale } from '../../i18n/LocaleContext';
 
 interface ReportExportActionsProps {
   buildExportPayload: () => ReportExportPayload;
@@ -30,11 +31,13 @@ interface ReportExportActionsProps {
 export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
   buildExportPayload,
   onPrint,
-  printLabel = 'Print',
+  printLabel,
   printJobTitle = 'Aston Inn Mataram Report',
   disabled = false,
   disabledReason,
 }) => {
+  const { t } = useAppLocale();
+  const resolvedPrintLabel = printLabel ?? t('Cetak', 'Print');
   const [busyAction, setBusyAction] = useState<'pdf' | 'excel' | 'gsheet' | null>(
     null
   );
@@ -53,12 +56,20 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
       const result = await downloadReportAsPdf(payload);
       setExportNotice(
         result.method === 'native'
-          ? `PDF tersimpan di Downloads/AstonInnMataram/${result.fileName}`
-          : `PDF berhasil diunduh: ${result.fileName}`
+          ? t(
+              `PDF tersimpan di Downloads/AstonInnMataram/${result.fileName}`,
+              `PDF saved to Downloads/AstonInnMataram/${result.fileName}`
+            )
+          : t(
+              `PDF berhasil diunduh: ${result.fileName}`,
+              `PDF downloaded: ${result.fileName}`
+            )
       );
     } catch (err) {
       setExportError(
-        err instanceof Error ? err.message : 'Gagal membuat file PDF.'
+        err instanceof Error
+          ? err.message
+          : t('Gagal membuat file PDF.', 'Failed to generate PDF file.')
       );
     } finally {
       setBusyAction(null);
@@ -75,12 +86,20 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
       const result = await downloadReportAsExcel(payload);
       setExportNotice(
         result.method === 'native'
-          ? `Excel tersimpan di Downloads/AstonInnMataram/${result.fileName}`
-          : `Excel berhasil diunduh: ${result.fileName}`
+          ? t(
+              `Excel tersimpan di Downloads/AstonInnMataram/${result.fileName}`,
+              `Excel saved to Downloads/AstonInnMataram/${result.fileName}`
+            )
+          : t(
+              `Excel berhasil diunduh: ${result.fileName}`,
+              `Excel downloaded: ${result.fileName}`
+            )
       );
     } catch (err) {
       setExportError(
-        err instanceof Error ? err.message : 'Gagal membuat file Excel.'
+        err instanceof Error
+          ? err.message
+          : t('Gagal membuat file Excel.', 'Failed to generate Excel file.')
       );
     } finally {
       setBusyAction(null);
@@ -100,7 +119,10 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
       setExportError(
         err instanceof Error
           ? err.message
-          : 'Gagal mengekspor ke Google Sheet.'
+          : t(
+              'Gagal mengekspor ke Google Sheet.',
+              'Failed to export to Google Sheet.'
+            )
       );
     } finally {
       setBusyAction(null);
@@ -117,7 +139,9 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
     }
     const res = printReportDocument(printJobTitle);
     if (!res.ok) {
-      setExportError(res.message || 'Gagal membuka dialog print.');
+      setExportError(
+        res.message || t('Gagal membuka dialog print.', 'Failed to open print dialog.')
+      );
     }
   };
 
@@ -138,7 +162,11 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
           ) : (
             <FileDown className="w-3.5 h-3.5 text-rose-300" />
           )}
-          <span>{busyAction === 'pdf' ? 'Menyiapkan PDF...' : 'Download PDF'}</span>
+          <span>
+            {busyAction === 'pdf'
+              ? t('Menyiapkan PDF...', 'Preparing PDF...')
+              : t('Unduh PDF', 'Download PDF')}
+          </span>
         </button>
 
         <button
@@ -153,7 +181,11 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
           ) : (
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
           )}
-          <span>{busyAction === 'excel' ? 'Menyiapkan Excel...' : 'Download Excel'}</span>
+          <span>
+            {busyAction === 'excel'
+              ? t('Menyiapkan Excel...', 'Preparing Excel...')
+              : t('Unduh Excel', 'Download Excel')}
+          </span>
         </button>
 
         <button
@@ -168,7 +200,11 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
           ) : (
             <TableProperties className="w-3.5 h-3.5 text-sky-300" />
           )}
-          <span>{busyAction === 'gsheet' ? 'Exporting...' : 'Export to GSheet'}</span>
+          <span>
+            {busyAction === 'gsheet'
+              ? t('Mengekspor...', 'Exporting...')
+              : t('Ekspor ke GSheet', 'Export to GSheet')}
+          </span>
         </button>
 
         <button
@@ -179,7 +215,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
           className="min-h-[38px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] disabled:opacity-45 disabled:cursor-not-allowed text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
           <Printer className="w-3.5 h-3.5" />
-          <span>{printLabel}</span>
+          <span>{resolvedPrintLabel}</span>
         </button>
       </div>
 
@@ -200,7 +236,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
             onClick={() => setExportNotice(null)}
             className="text-emerald-200/80 hover:text-white font-semibold shrink-0 cursor-pointer"
           >
-            Tutup
+            {t('Tutup', 'Close')}
           </button>
         </div>
       )}
@@ -208,7 +244,8 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
       {gsheetResult && (
         <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2">
           <span className="truncate">
-            Google Sheet berhasil dibuat: <strong>{gsheetResult.name}</strong>
+            {t('Google Sheet berhasil dibuat:', 'Google Sheet created:')}{' '}
+            <strong>{gsheetResult.name}</strong>
           </span>
           <div className="flex items-center gap-3 shrink-0">
             <a
@@ -217,7 +254,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
               rel="noopener noreferrer"
               className="text-[#E7C675] hover:underline font-bold inline-flex items-center gap-1"
             >
-              <span>Buka Google Sheet</span>
+              <span>{t('Buka Google Sheet', 'Open Google Sheet')}</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
             <button
@@ -225,7 +262,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
               onClick={() => setGsheetResult(null)}
               className="text-emerald-200/80 hover:text-white cursor-pointer"
             >
-              Tutup
+              {t('Tutup', 'Close')}
             </button>
           </div>
         </div>
@@ -242,7 +279,7 @@ export const ReportExportActions: React.FC<ReportExportActionsProps> = ({
             onClick={() => setExportError(null)}
             className="text-red-200 hover:text-white font-semibold shrink-0 cursor-pointer"
           >
-            Tutup
+            {t('Tutup', 'Close')}
           </button>
         </div>
       )}

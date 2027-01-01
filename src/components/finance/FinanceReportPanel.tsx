@@ -12,7 +12,9 @@ import type {
 } from '../../services/financeClient';
 import type { ReportExportPayload } from '../../utils/reportExporter';
 import { ReportExportActions } from '../reports/ReportExportActions';
-import { ReportDatePicker } from '../common/ReportDatePicker';
+import { StandardDateRangeBar } from '../common/StandardDateRangeBar';
+import { useAppLocale } from '../../i18n/LocaleContext';
+import { validateWitaDateRange } from '../../utils/witaDateRange';
 
 interface FinanceReportPanelProps {
   articles: FbArticle[];
@@ -58,10 +60,12 @@ export const FinanceReportPanel: React.FC<FinanceReportPanelProps> = ({
   movements,
   categories,
 }) => {
+  const { locale, t } = useAppLocale();
   const [source, setSource] = useState<FinanceReportSource>('stock');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [onlyLowStock, setOnlyLowStock] = useState(false);
+  const [hideZeroNoLimit, setHideZeroNoLimit] = useState(true);
   const [stockSort, setStockSort] = useState<StockSortKey>('name_asc');
 
   const [movementType, setMovementType] = useState<'all' | FbMovementType>('all');
@@ -69,25 +73,44 @@ export const FinanceReportPanel: React.FC<FinanceReportPanelProps> = ({
   const [endDate, setEndDate] = useState('');
   const [movementSort, setMovementSort] = useState<MovementSortKey>('newest');
 
-  const filteredStock = useMemo(() => {
+  const rangeCheck = useMemo(
+    () => validateWitaDateRange(startDate, endDate, locale),
+    [startDate, endDate, locale]
+  );
+
+  const { filteredStock, hiddenZeroCount, lowOrOutCount } = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return articles
+    let hiddenZero = 0;
+    let lowOrOut = 0;
+    const rows = articles
       .filter((a) => {
         if (!a.active) return false;
         if (categoryFilter !== 'all' && a.category !== categoryFilter) return false;
-        if (onlyLowStock && !(a.minStock > 0 && a.currentStock <= a.minStock)) return false;
-        if (!q) return true;
-        return (
-          a.name.toLowerCase().includes(q) ||
-          a.sku.toLowerCase().includes(q) ||
-          a.category.toLowerCase().includes(q)
-        );
+        const hasMinLimit = a.minStock > 0;
+        if (q) {
+          const hit =
+            a.name.toLowerCase().includes(q) ||
+            a.sku.toLowerCase().includes(q) ||
+            a.category.toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        if (onlyLowStock && !(a.currentStock === 0 || (hasMinLimit && a.currentStock <= a.minStock))) {
+          return false;
+        }
+        if (hideZeroNoLimit && a.currentStock === 0 && !hasMinLimit) {
+          hiddenZero += 1;
+          return false;
+        }
+        if (a.currentStock === 0 || (hasMinLimit && a.currentStock <= a.minStock)) {
+          lowOrOut += 1;
+        }
+        return true;
       })
       .slice()
       .sort((a, b) => {
         switch (stockSort) {
           case 'name_desc':
-            return b.name.localeCompare(a.name, 'id');
+            return b.name.localeCompare(a.name, locale);
           case 'stock_asc':
             return a.currentStock - b.currentStock;
           case 'stock_desc':
@@ -95,12 +118,14 @@ export const FinanceReportPanel: React.FC<FinanceReportPanelProps> = ({
           case 'value_desc':
             return b.currentStock * b.unitCost - a.currentStock * a.unitCost;
           default:
-            return a.name.localeCompare(b.name, 'id');
+            return a.name.localeCompare(b.name, locale);
         }
       });
-  }, [articles, categoryFilter, onlyLowStock, search, stockSort]);
+    return { filteredStock: rows, hiddenZeroCount: hiddenZero, lowOrOutCount: lowOrOut };
+  }, [articles, categoryFilter, hideZeroNoLimit, locale, onlyLowStock, search, stockSort]);
 
   const filteredMovements = useMemo(() => {
+    if (!rangeCheck.valid) return [];
     const q = search.trim().toLowerCase();
     return movements
       .filter((m) => {
@@ -136,7 +161,7 @@ export const FinanceReportPanel: React.FC<FinanceReportPanelProps> = ({
             );
         }
       });
-  }, [endDate, movementSort, movementType, movements, search, startDate]);
+  }, [endDate, movementSort, movementType, movements, rangeCheck.valid, search, startDate]);
 
   const totalStockValue = useMemo(
     () =>
@@ -361,15 +386,24 @@ export const FinanceReportPanel: React.FC<FinanceReportPanelProps> = ({
                   <option value="value_desc">Nilai Persediaan Terbesar</option>
                 </select>
               </div>
-              <div className="flex items-end">
-                <label className="min-h-[38px] w-full px-3 rounded-xl bg-[#0B1B36] border border-[#254578] flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+              <div className="flex flex-col gap-1.5 justify-end">
+                <label className="min-h-[34px] w-full px-3 rounded-xl bg-[#0B1B36] border border-[#254578] flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={onlyLowStock}
                     onChange={(e) => setOnlyLowStock(e.target.checked)}
                     className="accent-[#D4A853]"
                   />
-                  <span>Hanya Stok Menipis</span>
+                  <span>{t('Hanya Menipis / Habis', 'Low / Out Only')}</span>
+                </label>
+                <label className="min-h-[34px] w-full px-3 rounded-xl bg-[#0B1B36] border border-[#254578] flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hideZeroNoLimit}
+                    onChange={(e) => setHideZeroNoLimit(e.target.checked)}
+                    className="accent-[#D4A853]"
+                  />
+                  <span>{t('Sembunyikan stok 0 tanpa min_limit', 'Hide 0-stock without min_limit')}</span>
                 </label>
               </div>
             </>
@@ -392,37 +426,16 @@ export const FinanceReportPanel: React.FC<FinanceReportPanelProps> = ({
                   <option value="adjust">Adjustment</option>
                 </select>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                    Dari
-                  </label>
-                  <ReportDatePicker
-                    ariaLabel="Dari Tanggal Transaksi FB Store"
-                    value={startDate}
-                    dataDates={movements.map((m) => m.movementDate)}
-                    compact
-                    clearable
-                    placeholder="Awal"
-                    onChange={setStartDate}
-                    className="w-full"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                    Sampai
-                  </label>
-                  <ReportDatePicker
-                    ariaLabel="Sampai Tanggal Transaksi FB Store"
-                    value={endDate}
-                    dataDates={movements.map((m) => m.movementDate)}
-                    compact
-                    clearable
-                    placeholder="Akhir"
-                    onChange={setEndDate}
-                    className="w-full"
-                  />
-                </div>
+              <div className="sm:col-span-2 lg:col-span-2">
+                <StandardDateRangeBar
+                  from={startDate}
+                  to={endDate}
+                  onChangeFrom={setStartDate}
+                  onChangeTo={setEndDate}
+                  dataDates={movements.map((m) => m.movementDate)}
+                  compact
+                  snapshotNote
+                />
               </div>
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
@@ -448,24 +461,29 @@ export const FinanceReportPanel: React.FC<FinanceReportPanelProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#1E3A63]">
           <div className="text-xs text-slate-300 tabular-nums">
-            Total ditampilkan: <strong className="text-white">{currentCount}</strong>{' '}
+            {t('Total ditampilkan:', 'Shown:')}{' '}
+            <strong className="text-white">{currentCount}</strong>{' '}
             {source === 'stock' ? (
               <>
-                artikel · Nilai:{' '}
+                {t('SKU', 'SKUs')} · {t('Menipis/Habis:', 'Low/Out:')}{' '}
+                <strong className="text-amber-300">{lowOrOutCount}</strong> ·{' '}
+                {t('Stok 0 disembunyikan:', 'Hidden 0-stock:')}{' '}
+                <strong className="text-slate-200">{hiddenZeroCount}</strong> ·{' '}
+                {t('Nilai:', 'Value:')}{' '}
                 <strong className="text-[#E7C675]">
                   {formatRupiah(totalStockValue)}
                 </strong>
               </>
             ) : (
-              'transaksi'
+              t('transaksi', 'movements')
             )}
           </div>
 
           <ReportExportActions
             buildExportPayload={buildExportPayload}
-            printJobTitle={`Laporan FB Store - ${source === 'stock' ? 'Stok Artikel' : 'Riwayat Transaksi'}`}
-            disabled={currentCount === 0}
-            disabledReason="Belum ada data yang sesuai filter untuk diekspor."
+            printJobTitle={`${t('Laporan FB Store', 'FB Store Report')} - ${source === 'stock' ? t('Stok Artikel', 'Stock Snapshot') : t('Riwayat Transaksi', 'Movement History')}`}
+            disabled={currentCount === 0 || (source === 'movements' && !rangeCheck.valid)}
+            disabledReason={t('Belum ada data yang sesuai filter untuk diekspor.', 'No matching data to export.')}
           />
         </div>
       </section>

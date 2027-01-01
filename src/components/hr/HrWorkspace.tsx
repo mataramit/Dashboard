@@ -20,6 +20,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { AuthUserSession } from '../../services/authClient';
+import { StandardDateRangeBar } from '../common/StandardDateRangeBar';
+import { useAppLocale } from '../../i18n/LocaleContext';
+import { validateWitaDateRange } from '../../utils/witaDateRange';
 import {
   createHrPermit,
   decideHrPermitStage,
@@ -328,11 +331,18 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({
     return Array.from(set);
   }, [permits, user?.department]);
 
+  const { locale, t } = useAppLocale();
+  const hrRangeCheck = useMemo(
+    () => validateWitaDateRange(filterFrom, filterTo, locale),
+    [filterFrom, filterTo, locale]
+  );
+
   const filteredPermits = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
     return permits.filter((p) => {
       if (filterStatus !== 'all' && p.status !== filterStatus) return false;
       if (filterDept !== 'all' && p.department !== filterDept) return false;
+      if (!hrRangeCheck.valid) return false;
       if (filterFrom && p.date < filterFrom) return false;
       if (filterTo && p.date > filterTo) return false;
       if (q) {
@@ -341,7 +351,7 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({
       }
       return true;
     });
-  }, [permits, filterQuery, filterStatus, filterDept, filterFrom, filterTo]);
+  }, [permits, filterQuery, filterStatus, filterDept, filterFrom, filterTo, hrRangeCheck.valid]);
 
   const selectedPermit = useMemo(
     () => permits.find((p) => p.id === selectedPermitId) || filteredPermits[0] || null,
@@ -1136,32 +1146,19 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({
         <div className="space-y-4">
           {/* Filters & Print button (hidden on print) */}
           <div className="print:hidden rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 flex-1">
+            <div className="space-y-3 flex-1">
+              <StandardDateRangeBar
+                from={filterFrom}
+                to={filterTo}
+                onChangeFrom={setFilterFrom}
+                onChangeTo={setFilterTo}
+                dataDates={permits.map((p) => p.date)}
+                compact
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[10px] font-semibold text-slate-400 mb-1">
-                  Dari Tanggal
-                </label>
-                <input
-                  type="date"
-                  value={filterFrom}
-                  onChange={(e) => setFilterFrom(e.target.value)}
-                  className="w-full rounded-xl border border-[#1E3A63] bg-[#0B1B36] px-3 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-400 mb-1">
-                  Sampai Tanggal
-                </label>
-                <input
-                  type="date"
-                  value={filterTo}
-                  onChange={(e) => setFilterTo(e.target.value)}
-                  className="w-full rounded-xl border border-[#1E3A63] bg-[#0B1B36] px-3 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-400 mb-1">
-                  Departemen
+                  {t('Departemen', 'Department')}
                 </label>
                 <select
                   value={filterDept}
@@ -1193,6 +1190,7 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({
                   <option value="rejected">Ditolak</option>
                 </select>
               </div>
+              </div>
             </div>
 
             <button
@@ -1202,7 +1200,7 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4A853] hover:bg-[#E7C675] text-[#081428] px-4 py-2 text-xs font-bold transition-colors disabled:opacity-50 shrink-0"
             >
               <Printer className="w-4 h-4" />
-              Cetak Form EOP
+              {t('Cetak Form EOP', 'Print EOP Form')}
             </button>
           </div>
 

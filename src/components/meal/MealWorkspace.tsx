@@ -29,6 +29,8 @@ import {
   X,
 } from 'lucide-react';
 import { ReportDatePicker } from '../common/ReportDatePicker';
+import { useAppLocale } from '../../i18n/LocaleContext';
+import { validateWitaDateRange } from '../../utils/witaDateRange';
 import type { AuthUserSession } from '../../services/authClient';
 import {
   closeMealFeedbackCampaign,
@@ -119,6 +121,8 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
   locale = 'id',
   requestedSubTab = null,
 }) => {
+  const { locale: appLocale } = useAppLocale();
+  const activeLocale = appLocale || locale;
   const perms = user?.permissions ?? [];
   const canHr = perms.includes('meal-hr');
   const canCanteen = perms.includes('meal-canteen');
@@ -1836,6 +1840,14 @@ export const MealWorkspace: React.FC<MealWorkspaceProps> = ({
                       className="w-full"
                     />
                   </div>
+                  {(() => {
+                    const chk = validateWitaDateRange(reportStartDate, reportEndDate, activeLocale);
+                    return !chk.valid && chk.error ? (
+                      <div className="sm:col-span-2 lg:col-span-5 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-1.5 text-[11px] text-rose-100">
+                        {chk.error}
+                      </div>
+                    ) : null;
+                  })()}
                   <div className="space-y-1">
                     <label className="block text-[11px] font-semibold text-slate-300">
                       Section Makan

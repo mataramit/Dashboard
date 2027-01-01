@@ -572,6 +572,20 @@ export const WhatsAppGatewayPanel: React.FC = () => {
             </p>
           </div>
 
+          {isLocalWebhook && health?.localOnly && (
+            <div className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2.5 text-xs text-amber-100 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+              <span>
+                Anda sedang membuka dashboard versi cloud (Cloudflare Worker).
+                Alamat lokal{' '}
+                <code className="text-[#E7C675]">127.0.0.1:3010</code> hanya
+                bisa dipanggil dari server lokal{' '}
+                <strong className="text-white">https://astonim.my.id</strong>,
+                bukan dari cloud (jika dipaksa akan gagal HTTP 403).
+              </span>
+            </div>
+          )}
+
           {testNotice && (
             <div
               className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2 ${

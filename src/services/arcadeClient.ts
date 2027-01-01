@@ -190,6 +190,26 @@ export interface ArcadeLeaderboardDto {
   };
 }
 
+export interface ArcadeGeoFenceConfigDto {
+  enabled: boolean;
+  hotelLat: number;
+  hotelLng: number;
+  radiusMeters: number;
+  maxAgeMs?: number;
+}
+
+export interface ArcadeGeoStatusDto {
+  status: 'inside_20m' | 'outside' | 'stale' | 'unavailable' | 'disabled' | 'override';
+  distanceMeters: number | null;
+  radiusMeters: number;
+  accuracyMeters: number | null;
+  checkedAt: string;
+  ageMs: number | null;
+  inChargeIndicator: boolean;
+  adminOverride: boolean;
+  message: string;
+}
+
 export interface ArcadeStateResponse {
   ok: boolean;
   access: ArcadeAccessDto;
@@ -204,7 +224,9 @@ export interface ArcadeStateResponse {
   config: {
     mealWindows: ArcadeMealWindowDto[];
     hotelIpConfigured: boolean;
+    geoFence?: ArcadeGeoFenceConfigDto;
   };
+  myGeoStatus?: ArcadeGeoStatusDto | null;
 }
 
 async function readJson<T>(res: Response, fallback: string): Promise<T> {
@@ -229,14 +251,112 @@ export async function fetchArcadeLeaderboard(): Promise<ArcadeLeaderboardDto> {
   return data.leaderboard;
 }
 
-export async function createArcadeRoomApi(game: ArcadeGameType): Promise<ArcadeRoomDto> {
+export type ArcadeInviteStatus = 'pending' | 'accepted' | 'declined' | 'expired';
+
+export interface ArcadeRoomInviteDto {
+  id: string;
+  roomCode: string;
+  game: ArcadeGameType;
+  inviterUserId: string;
+  inviterName: string;
+  inviterDepartment: string;
+  inviteeUserId: string;
+  inviteeName: string;
+  inviteeDepartment: string;
+  status: ArcadeInviteStatus;
+  createdAt: string;
+  createdAtMs: number;
+  expiresAt: string;
+  expiresAtMs: number;
+  respondedAt?: string;
+}
+
+export interface ArcadeOnlineUserDto {
+  userId: string;
+  displayName: string;
+  department: string;
+  roleLabel: string;
+  status: 'active' | 'idle';
+  lastActivityWita: string;
+  arcadeState: 'available' | 'in_lobby' | 'in_game';
+  currentRoomCode?: string;
+  currentGame?: ArcadeGameType;
+  isMe: boolean;
+  inviteStatus?: ArcadeInviteStatus;
+}
+
+export async function createArcadeRoomApi(
+  game: ArcadeGameType,
+  inviteUserIds?: string[]
+): Promise<{ room: ArcadeRoomDto; invites?: ArcadeRoomInviteDto[] }> {
   const res = await authFetch('/api/arcade/rooms', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ game }),
+    body: JSON.stringify({ game, inviteUserIds }),
   });
-  const data = await readJson<{ room: ArcadeRoomDto }>(res, 'Gagal membuat room.');
-  return data.room;
+  return readJson<{ room: ArcadeRoomDto; invites?: ArcadeRoomInviteDto[] }>(
+    res,
+    'Gagal membuat room.'
+  );
+}
+
+export async function fetchArcadeOnlineUsersApi(roomCode?: string): Promise<{
+  users: ArcadeOnlineUserDto[];
+  serverNow: number;
+}> {
+  const qs = roomCode ? `?roomCode=${encodeURIComponent(roomCode)}` : '';
+  const res = await authFetch(`/api/arcade/online-users${qs}`, { cache: 'no-store' });
+  return readJson<{ users: ArcadeOnlineUserDto[]; serverNow: number }>(
+    res,
+    'Gagal memuat daftar karyawan online.'
+  );
+}
+
+export async function sendArcadeInvitesApi(params: {
+  roomCode: string;
+  targetUserId?: string;
+  targetUserIds?: string[];
+}): Promise<{
+  invites: ArcadeRoomInviteDto[];
+  outgoing: ArcadeRoomInviteDto[];
+  errors?: string[];
+  serverNow: number;
+}> {
+  const res = await authFetch('/api/arcade/invites', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return readJson(res, 'Gagal mengirim undangan room.');
+}
+
+export async function fetchArcadeInvitesApi(roomCode?: string): Promise<{
+  incoming: ArcadeRoomInviteDto[];
+  outgoing: ArcadeRoomInviteDto[];
+  serverNow: number;
+}> {
+  const qs = roomCode ? `?roomCode=${encodeURIComponent(roomCode)}` : '';
+  const res = await authFetch(`/api/arcade/invites${qs}`, { cache: 'no-store' });
+  return readJson(res, 'Gagal memuat undangan room.');
+}
+
+export async function respondArcadeInviteApi(
+  inviteId: string,
+  decision: 'accept' | 'decline'
+): Promise<{
+  invite: ArcadeRoomInviteDto;
+  room?: ArcadeRoomDto;
+  serverNow: number;
+}> {
+  const res = await authFetch(`/api/arcade/invites/${encodeURIComponent(inviteId)}/respond`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision }),
+  });
+  return readJson(
+    res,
+    decision === 'accept' ? 'Gagal menerima undangan.' : 'Gagal menolak undangan.'
+  );
 }
 
 export async function joinArcadeRoomApi(code: string): Promise<ArcadeRoomDto> {
@@ -326,13 +446,37 @@ export async function sendGuessAttemptApi(
   return readJson(res, 'Gagal kirim tebakan.');
 }
 
+export async function submitArcadeGeoCheckApi(sample: {
+  lat?: number;
+  lng?: number;
+  accuracyMeters?: number;
+  timestampMs?: number;
+  override?: boolean;
+}): Promise<ArcadeGeoStatusDto> {
+  const res = await authFetch('/api/arcade/geo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(sample),
+  });
+  const data = await readJson<{ geoStatus: ArcadeGeoStatusDto }>(
+    res,
+    'Gagal memeriksa status lokasi.'
+  );
+  return data.geoStatus;
+}
+
 export async function fetchArcadeConfigApi(): Promise<{
   hotelIpAllowlist: string[];
   mealWindows: ArcadeMealWindowDto[];
+  geoFence?: ArcadeGeoFenceConfigDto;
 }> {
   const res = await authFetch('/api/arcade/config', { cache: 'no-store' });
   const data = await readJson<{
-    config: { hotelIpAllowlist: string[]; mealWindows: ArcadeMealWindowDto[] };
+    config: {
+      hotelIpAllowlist: string[];
+      mealWindows: ArcadeMealWindowDto[];
+      geoFence?: ArcadeGeoFenceConfigDto;
+    };
   }>(res, 'Gagal memuat pengaturan Arcade.');
   return data.config;
 }
@@ -340,6 +484,7 @@ export async function fetchArcadeConfigApi(): Promise<{
 export async function saveArcadeConfigApi(patch: {
   hotelIpAllowlist?: string[];
   mealWindows?: ArcadeMealWindowDto[];
+  geoFence?: Partial<ArcadeGeoFenceConfigDto>;
 }) {
   const res = await authFetch('/api/arcade/config', {
     method: 'PUT',

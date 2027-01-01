@@ -1,11 +1,15 @@
 import { authFetch } from './authClient';
 import type { SheetsSyncConfig } from './foClient';
 
+export type GStoreStockStatus = 'safe' | 'low' | 'out';
+
 export interface GStoreItem {
   id: string;
   name: string;
   normalizedName: string;
   qty: number;
+  minLimit: number | null;
+  stockStatus?: GStoreStockStatus;
   createdAt: string;
   updatedAt: string;
   updatedAtWita?: string;
@@ -16,7 +20,7 @@ export interface GStoreItem {
   lastOutDate?: string;
 }
 
-export type GStoreLogAction = 'in' | 'out' | 'adjust' | 'delete';
+export type GStoreLogAction = 'in' | 'out' | 'adjust' | 'delete' | 'restock_request';
 export type GStoreLogSource = 'manual' | 'doc_pr_po' | 'doc_sr' | 'qr';
 
 export interface GStoreLog {
@@ -37,17 +41,31 @@ export interface GStoreLog {
   isAfterHours?: boolean;
 }
 
+export interface GStoreLowStockAlert {
+  itemId: string;
+  itemName: string;
+  qty: number;
+  minLimit: number;
+  stockStatus: 'low' | 'out';
+  cooldownActive: boolean;
+  lastAlertAt?: string;
+}
+
 export interface GStoreSnapshot {
   todayDate: string;
   isAfterHoursNow: boolean;
   items: GStoreItem[];
   logs: GStoreLog[];
+  lowStockAlerts: GStoreLowStockAlert[];
   summary: {
     totalItems: number;
     totalQty: number;
     todayInQty: number;
     todayOutQty: number;
     afterHoursOutCount: number;
+    lowStockCount: number;
+    outWithLimitCount: number;
+    outNoLimitCount: number;
   };
 }
 
@@ -226,7 +244,7 @@ export async function submitGStoreQrCheckout(params: {
 
 export async function updateGStoreItem(
   id: string,
-  patch: { name?: string; qty?: number }
+  patch: { name?: string; qty?: number; minLimit?: number | null }
 ): Promise<GStoreSnapshot> {
   const res = await authFetch(
     `/api/finance/gstore/items/${encodeURIComponent(id)}`,
@@ -241,6 +259,25 @@ export async function updateGStoreItem(
     'Gagal memperbarui item GStore.'
   );
   return data.snapshot;
+}
+
+export async function submitGStoreRestockRequest(params: {
+  itemId: string;
+  requestedQty?: number;
+  note?: string;
+}): Promise<{
+  ok: boolean;
+  item: GStoreItem;
+  log: GStoreLog;
+  noticeStatus: GStoreNoticeStatus;
+  snapshot: GStoreSnapshot;
+}> {
+  const res = await authFetch('/api/finance/gstore/restock-request', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return handleJson(res, 'Gagal mengajukan restock item GStore.');
 }
 
 export async function deleteGStoreItem(id: string): Promise<GStoreSnapshot> {

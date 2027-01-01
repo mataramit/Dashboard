@@ -168,6 +168,9 @@ import {
 import { APP_UPDATES } from '../src/shared/appUpdates';
 import { getDailyGoldPrices } from '../server/goldPriceService';
 import { getDailyExchangeRates } from '../server/exchangeRateService';
+import { getMataramWeather } from '../server/weatherService';
+import { PresenceTracker, type OnlinePresenceStatus } from '../server/presenceCore';
+import { ArcadeInviteStore, type ArcadeRoomInvite } from '../server/arcadeInvites';
 import {
   buildApprovalEmailHtml,
   buildApprovalWaMessage,
@@ -603,6 +606,8 @@ export class AstonHubDO implements DurableObject {
   private fallbackSessionSecret = '';
   private usersDb: UsersDatabase = createUsersSeed();
   private readonly biometricChallengeStore = new BiometricChallengeStore();
+  private readonly presenceTracker = new PresenceTracker();
+  private readonly arcadeInviteStore = new ArcadeInviteStore();
   private signageDb: SignageDatabase = createSignageSeed();
   private fleetStore!: FleetStore;
   private foStore!: FoStore;
@@ -3833,6 +3838,16 @@ export class AstonHubDO implements DurableObject {
     if (pathname === '/api/auth/session' && method === 'GET') {
       const { payload } = await this.extractSessionAuth(request);
       const user = payload ? this.resolveSessionUser(payload) : null;
+      if (user?.isRegistered && user?.isActive) {
+        this.presenceTracker.touch({
+          userKey: this.getActorKeyForUser(user),
+          displayName: user.name || user.username || 'Staff',
+          department: user.department,
+          isOwner: user.isOwner,
+          isDepartmentAdmin: user.isDepartmentAdmin,
+          state: 'active',
+        });
+      }
       const needsSetup = this.needsOwnerPasswordSetup();
       const canSeeUsers = Boolean(
         user?.isRegistered && user?.isActive && user.permissions.includes('users')
@@ -3962,6 +3977,11 @@ export class AstonHubDO implements DurableObject {
     }
 
     if (pathname === '/api/auth/logout' && method === 'POST') {
+      const { payload } = await this.extractSessionAuth(request);
+      const user = payload ? this.resolveSessionUser(payload) : null;
+      if (user) {
+        this.presenceTracker.remove(this.getActorKeyForUser(user));
+      }
       return jsonResponse({ ok: true }, 200, {
         'Set-Cookie': buildSessionClearCookieHeader(isHttpsRequest(request)),
       });
@@ -4480,12 +4500,65 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({
           ok: false,
           date: '',
-          eur: null,
           usd: null,
+          myr: null,
           cny: null,
+          sar: null,
+          eur: null,
+          aud: null,
+          sgd: null,
+          gbp: null,
+          jpy: null,
+          krw: null,
           source: 'open.er-api.com',
         });
       }
+    }
+
+    if (pathname === '/api/weather' && method === 'GET') {
+      try {
+        const weather = await getMataramWeather();
+        return jsonResponse({ ok: true, ...weather }, 200, {
+          'Cache-Control': 'no-store',
+        });
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal memuat data cuaca.' }, 500);
+      }
+    }
+
+    if (pathname === '/api/presence/heartbeat' && method === 'POST') {
+      const { user: authUser, errorResponse } =
+        await this.requireRegisteredUser(request);
+      if (errorResponse || !authUser) return errorResponse!;
+      const body = (await request.json().catch(() => ({}))) as { state?: string };
+      const state: OnlinePresenceStatus =
+        String(body.state || 'active').toLowerCase() === 'idle' ? 'idle' : 'active';
+      this.presenceTracker.touch({
+        userKey: this.getActorKeyForUser(authUser),
+        displayName: authUser.name || authUser.username || 'Staff',
+        department: authUser.department,
+        isOwner: authUser.isOwner,
+        isDepartmentAdmin: authUser.isDepartmentAdmin,
+        state,
+      });
+      return jsonResponse({ ok: true, status: state });
+    }
+
+    if (pathname === '/api/presence/online' && method === 'GET') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'users');
+      if (errorResponse || !authUser) return errorResponse!;
+      this.presenceTracker.touch({
+        userKey: this.getActorKeyForUser(authUser),
+        displayName: authUser.name || authUser.username || 'Staff',
+        department: authUser.department,
+        isOwner: authUser.isOwner,
+        isDepartmentAdmin: authUser.isDepartmentAdmin,
+        state: 'active',
+      });
+      return jsonResponse(this.presenceTracker.getSnapshot({ includeDetails: true }), 200, {
+        'Cache-Control': 'no-store',
+      });
     }
 
     if (pathname === '/api/app-updates/seen' && method === 'POST') {
@@ -6202,6 +6275,20 @@ export class AstonHubDO implements DurableObject {
             ? overridePhoneId
             : stored.phoneNumberId,
       };
+      const effectiveUrl = (effectiveGateway.apiUrl || '').trim();
+      if (
+        effectiveGateway.provider === 'webhook' &&
+        (effectiveUrl.includes('127.0.0.1') ||
+          effectiveUrl.includes('localhost') ||
+          effectiveUrl.includes('[::1]'))
+      ) {
+        return jsonResponse(
+          {
+            error: `Endpoint Bot WA lokal (${effectiveUrl}) tidak dapat dijangkau dari Cloudflare Worker. Gunakan dashboard server lokal (https://astonim.my.id) untuk Bot WA 127.0.0.1:3010, atau gunakan URL publik HTTPS (tunnel/Fonnte API) jika ingin kirim WA dari versi Cloudflare.`,
+          },
+          400
+        );
+      }
       const result = await testWhatsAppGateway({
         targetPhone: toPhone,
         gateway: effectiveGateway,
@@ -11129,6 +11216,122 @@ export class AstonHubDO implements DurableObject {
         return { waSent, emailSent };
       };
 
+      const dispatchGStoreLowStockAlerts = async (
+        itemIds?: string[]
+      ): Promise<{ sentCount: number; waSent: number }> => {
+        const pending = this.gstoreStore.collectPendingLowStockAlerts(itemIds);
+        if (!pending.length) return { sentCount: 0, waSent: 0 };
+        const matcher = this.matchesWaRuleRecipient(
+          'gstore_notice',
+          isGStoreDefaultNoticeUser
+        );
+        const waGateway = this.foStore.getWaGatewayConfig();
+        const envFallback = {
+          fonnteToken: this.env.FONNTE_TOKEN,
+          webhookUrl: this.env.WA_GATEWAY_URL,
+          webhookToken: this.env.WA_GATEWAY_TOKEN,
+        };
+        const lines = pending.map(
+          (a) =>
+            `• ${a.itemName}: sisa ${a.qty} (min_limit ${a.minLimit}) [${
+              a.stockStatus === 'out' ? 'HABIS' : 'MENIPIS'
+            }]`
+        );
+        const message = [
+          '⚠️ *PERINGATAN STOK GENERAL STORE*',
+          'Item berikut menyentuh / di bawah batas minimum:',
+          ...lines,
+          '',
+          'Notifikasi menggunakan cooldown 6 jam agar tidak spam.',
+        ].join('\n');
+        const leaders = this.findApprovalLeaderPhones(matcher);
+        let waSent = 0;
+        if (leaders.length > 0) {
+          const results = await Promise.allSettled(
+            leaders.map((leader) =>
+              sendDirectWhatsAppText({
+                targetPhone: leader.phone,
+                message,
+                gateway: waGateway,
+                envFallback,
+              })
+            )
+          );
+          waSent = results.filter((r) => r.status === 'fulfilled' && r.value.ok).length;
+        }
+        this.gstoreStore.markLowStockAlertsSent(pending.map((p) => p.itemId));
+        return { sentCount: pending.length, waSent };
+      };
+
+      const dispatchGStoreRestockNotice = async (params: {
+        itemName: string;
+        qty: number;
+        minLimit: number | null;
+        requestedQty: number;
+        actor: GStoreActor;
+        timeWita: string;
+        note?: string;
+      }): Promise<{ waSent: number; emailSent: boolean }> => {
+        const matcher = this.matchesWaRuleRecipient(
+          'gstore_notice',
+          isGStoreDefaultNoticeUser
+        );
+        const waGateway = this.foStore.getWaGatewayConfig();
+        const envFallback = {
+          fonnteToken: this.env.FONNTE_TOKEN,
+          webhookUrl: this.env.WA_GATEWAY_URL,
+          webhookToken: this.env.WA_GATEWAY_TOKEN,
+        };
+        const message = [
+          '📦 *PENGAJUAN RESTOCK GENERAL STORE*',
+          `Item: ${params.itemName}`,
+          `Sisa Stok: ${params.qty}`,
+          `Min Limit: ${params.minLimit ?? '-'}`,
+          `Qty Diajukan: ${params.requestedQty}`,
+          `Pemohon: ${params.actor.displayName} (${params.actor.department})`,
+          `Waktu: ${params.timeWita} WITA`,
+          params.note ? `Catatan: ${params.note}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        const leaders = this.findApprovalLeaderPhones(matcher);
+        let waSent = 0;
+        if (leaders.length > 0) {
+          const results = await Promise.allSettled(
+            leaders.map((leader) =>
+              sendDirectWhatsAppText({
+                targetPhone: leader.phone,
+                message,
+                gateway: waGateway,
+                envFallback,
+              })
+            )
+          );
+          waSent = results.filter((r) => r.status === 'fulfilled' && r.value.ok).length;
+        }
+        let emailSent = false;
+        const cfg = this.getApprovalEmailConfig();
+        if (cfg.enabled && cfg.scriptUrl && isValidAppsScriptUrl(cfg.scriptUrl)) {
+          const emailTargets = this.findApprovalLeaderEmails(matcher).map(
+            (e) => e.email
+          );
+          if (emailTargets.length > 0) {
+            const emRes = await sendViaApprovalAppsScript({
+              config: cfg,
+              to: emailTargets,
+              subject: `[GStore Restock] ${params.itemName} — oleh ${params.actor.displayName}`,
+              htmlBody: `<pre style="font-family:sans-serif;white-space:pre-wrap">${message
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')}</pre>`,
+              textBody: message,
+            });
+            emailSent = Boolean(emRes.ok);
+          }
+        }
+        return { waSent, emailSent };
+      };
+
       if (pathname === '/api/finance/gstore/state' && method === 'GET') {
         const { user: authUser, errorResponse } =
           await this.requireAnyMenuPermission(request, GSTORE_ANY_PERMS);
@@ -11252,7 +11455,19 @@ export class AstonHubDO implements DurableObject {
               portalUrl: this.resolveRequestOrigin(request),
             });
           }
-          return jsonResponse({ ok: true, ...result, noticeStatus }, 201);
+          const lowStockRes = await dispatchGStoreLowStockAlerts(
+            result.affectedItemIds
+          );
+          if (lowStockRes.waSent > 0) noticeStatus.waSent += lowStockRes.waSent;
+          return jsonResponse(
+            {
+              ok: true,
+              ...result,
+              snapshot: this.gstoreStore.getSnapshot(),
+              noticeStatus,
+            },
+            201
+          );
         } catch (err) {
           return jsonResponse(
             {
@@ -11299,7 +11514,19 @@ export class AstonHubDO implements DurableObject {
             note,
             portalUrl: this.resolveRequestOrigin(request),
           });
-          return jsonResponse({ ok: true, ...result, noticeStatus }, 201);
+          const lowStockRes = await dispatchGStoreLowStockAlerts(
+            result.affectedItemIds
+          );
+          if (lowStockRes.waSent > 0) noticeStatus.waSent += lowStockRes.waSent;
+          return jsonResponse(
+            {
+              ok: true,
+              ...result,
+              snapshot: this.gstoreStore.getSnapshot(),
+              noticeStatus,
+            },
+            201
+          );
         } catch (err) {
           return jsonResponse(
             {
@@ -11323,16 +11550,34 @@ export class AstonHubDO implements DurableObject {
         const body = (await request.json().catch(() => ({}))) as {
           name?: string;
           qty?: number;
+          minLimit?: number | null | string;
+          min_limit?: number | null | string;
         };
         try {
-          const snapshot = this.gstoreStore.updateItem(
+          const hasMinLimit =
+            Object.prototype.hasOwnProperty.call(body, 'minLimit') ||
+            Object.prototype.hasOwnProperty.call(body, 'min_limit');
+          const rawMinLimit = Object.prototype.hasOwnProperty.call(body, 'minLimit')
+            ? body.minLimit
+            : body.min_limit;
+          this.gstoreStore.updateItem(
             id,
             {
               name: typeof body.name === 'string' ? body.name : undefined,
               qty: typeof body.qty === 'number' ? body.qty : undefined,
+              ...(hasMinLimit
+                ? {
+                    minLimit:
+                      rawMinLimit === null || rawMinLimit === ''
+                        ? null
+                        : Number(rawMinLimit),
+                  }
+                : {}),
             },
             toGStoreActor(authUser)
           );
+          await dispatchGStoreLowStockAlerts([id]);
+          const snapshot = this.gstoreStore.getSnapshot();
           this.ctx.waitUntil(this.gstoreStore.autoSyncToGoogleSheetsIfEnabled());
           return jsonResponse({ ok: true, snapshot });
         } catch (err) {
@@ -11342,6 +11587,59 @@ export class AstonHubDO implements DurableObject {
                 err instanceof Error
                   ? err.message
                   : 'Gagal memperbarui item GStore.',
+            },
+            400
+          );
+        }
+      }
+
+      if (
+        pathname === '/api/finance/gstore/restock-request' &&
+        method === 'POST'
+      ) {
+        const { user: authUser, errorResponse } =
+          await this.requireAnyMenuPermission(request, GSTORE_ANY_PERMS);
+        if (errorResponse || !authUser) return errorResponse!;
+        const body = (await request.json().catch(() => ({}))) as {
+          itemId?: string;
+          requestedQty?: number;
+          note?: string;
+        };
+        try {
+          const itemId = String(body.itemId || '').trim();
+          if (!itemId) {
+            return jsonResponse({ error: 'Item tidak valid.' }, 400);
+          }
+          const requestedQtyRaw = Number(body.requestedQty);
+          const requestedQty =
+            Number.isFinite(requestedQtyRaw) && requestedQtyRaw > 0
+              ? requestedQtyRaw
+              : undefined;
+          const actor = toGStoreActor(authUser);
+          const result = this.gstoreStore.recordRestockRequest({
+            itemId,
+            requestedQty,
+            note: typeof body.note === 'string' ? body.note : undefined,
+            actor,
+          });
+          const noticeStatus = await dispatchGStoreRestockNotice({
+            itemName: result.item.name,
+            qty: result.item.qty,
+            minLimit: result.item.minLimit,
+            requestedQty: result.log.delta,
+            actor,
+            timeWita: result.log.timeWita,
+            note: result.log.note,
+          });
+          this.ctx.waitUntil(this.gstoreStore.autoSyncToGoogleSheetsIfEnabled());
+          return jsonResponse({ ok: true, ...result, noticeStatus }, 201);
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal mengajukan restock GStore.',
             },
             400
           );
@@ -11481,6 +11779,143 @@ export class AstonHubDO implements DurableObject {
         }
       };
 
+      const sendArcadeInvitePush = (targetUserId: string, invite: ArcadeRoomInvite) => {
+        const payload = JSON.stringify({
+          type: 'arcade:invite',
+          invite,
+          serverNow: Date.now(),
+        });
+        for (const client of this.arcadeWsClients) {
+          if (client.userId === targetUserId) {
+            try {
+              client.ws.send(payload);
+            } catch {
+              this.arcadeWsClients.delete(client);
+            }
+          }
+        }
+      };
+
+      const broadcastArcadeInviteStatus = (roomCode: string) => {
+        const upperCode = roomCode.trim().toUpperCase();
+        const outgoing = this.arcadeInviteStore.listOutgoingForRoom(upperCode);
+        const memberIds = new Set(this.arcadeStore.getRoomMemberIds(upperCode));
+        const payload = JSON.stringify({
+          type: 'arcade:invite_status',
+          roomCode: upperCode,
+          outgoing,
+          serverNow: Date.now(),
+        });
+        for (const client of this.arcadeWsClients) {
+          if (client.roomCode === upperCode || memberIds.has(client.userId)) {
+            try {
+              client.ws.send(payload);
+            } catch {
+              this.arcadeWsClients.delete(client);
+            }
+          }
+        }
+      };
+
+      const getOnlineArcadeUsers = (viewerUserId: string, roomCode?: string) => {
+        const snap = this.presenceTracker.getSnapshot({ includeDetails: true });
+        const outgoing = roomCode
+          ? this.arcadeInviteStore.listOutgoingForRoom(roomCode)
+          : [];
+        const latestInviteByUser = new Map<string, ArcadeRoomInvite>();
+        for (const inv of outgoing) {
+          if (!latestInviteByUser.has(inv.inviteeUserId)) {
+            latestInviteByUser.set(inv.inviteeUserId, inv);
+          }
+        }
+        return snap.users.map((u) => {
+          const rm = this.arcadeStore.getUserRoomStatus(u.id);
+          const inv = latestInviteByUser.get(u.id);
+          return {
+            userId: u.id,
+            displayName: u.displayName,
+            department: u.department,
+            roleLabel: u.roleLabel,
+            status: u.status,
+            lastActivityWita: u.lastActivityWita,
+            arcadeState: rm.arcadeState,
+            currentRoomCode: rm.currentRoomCode,
+            currentGame: rm.currentGame,
+            isMe: u.id === viewerUserId,
+            inviteStatus: inv?.status,
+          };
+        });
+      };
+
+      const createAndPushInvites = (params: {
+        roomCode: string;
+        inviter: ResolvedSessionUser;
+        targetUserIds: string[];
+      }) => {
+        const rawRoom = this.arcadeStore.getRawRoom(params.roomCode);
+        if (!rawRoom) throw new Error('Room tidak ditemukan.');
+        if (rawRoom.status !== 'lobby') {
+          throw new Error('Undangan hanya bisa dikirim saat room masih di lobby.');
+        }
+        const inviterId = getUserId(params.inviter);
+        if (!rawRoom.players.some((p) => p.userId === inviterId)) {
+          throw new Error('Hanya anggota room yang dapat mengirim undangan.');
+        }
+        if (rawRoom.players.length >= rawRoom.maxPlayers) {
+          throw new Error(`Room sudah penuh (maks. ${rawRoom.maxPlayers} pemain).`);
+        }
+        const onlineSnap = this.presenceTracker.getSnapshot({ includeDetails: true });
+        const onlineById = new Map(onlineSnap.users.map((u) => [u.id, u]));
+        const memberIds = rawRoom.players.map((p) => p.userId);
+
+        const created: ArcadeRoomInvite[] = [];
+        const errors: string[] = [];
+        const uniqueTargets = Array.from(
+          new Set(
+            params.targetUserIds
+              .map((id) => String(id || '').trim().toLowerCase())
+              .filter(Boolean)
+          )
+        ).slice(0, 12);
+
+        for (const targetId of uniqueTargets) {
+          const targetUser = onlineById.get(targetId);
+          if (!targetUser) {
+            errors.push('Karyawan yang dipilih sedang offline.');
+            continue;
+          }
+          try {
+            const inv = this.arcadeInviteStore.createInvite({
+              roomCode: rawRoom.code,
+              game: rawRoom.game,
+              inviter: {
+                userId: inviterId,
+                name: params.inviter.name || params.inviter.username || 'Karyawan',
+                department: params.inviter.department || '-',
+              },
+              invitee: {
+                userId: targetUser.id,
+                name: targetUser.displayName,
+                department: targetUser.department || '-',
+              },
+              roomMemberIds: memberIds,
+            });
+            created.push(inv);
+            sendArcadeInvitePush(targetUser.id, inv);
+          } catch (err) {
+            errors.push(
+              err instanceof Error ? err.message : 'Gagal membuat undangan.'
+            );
+          }
+        }
+        broadcastArcadeInviteStatus(rawRoom.code);
+        return {
+          invites: created,
+          outgoing: this.arcadeInviteStore.listOutgoingForRoom(rawRoom.code),
+          errors,
+        };
+      };
+
       const ensureArcadeTicker = () => {
         if (this.arcadeTickTimer) return;
         this.arcadeTickTimer = setInterval(() => {
@@ -11571,11 +12006,15 @@ export class AstonHubDO implements DurableObject {
         sendSync();
         if (this.arcadeStore.hasActivePlayingRooms()) ensureArcadeTicker();
 
+        let lastPttSpeakingAt = 0;
         serverSocket.addEventListener('message', (evt) => {
           try {
             const msg = JSON.parse(String(evt.data || '{}')) as {
               type?: string;
               roomCode?: string;
+              speaking?: boolean;
+              targetUserId?: string;
+              signal?: unknown;
             };
             if (msg.type === 'subscribe') {
               clientEntry.roomCode = msg.roomCode
@@ -11586,6 +12025,55 @@ export class AstonHubDO implements DurableObject {
               const changed = this.arcadeStore.tick();
               for (const c of changed) broadcastArcadeRoom(c);
               serverSocket.send(JSON.stringify({ type: 'pong', now: Date.now() }));
+            } else if (msg.type === 'ptt:speaking') {
+              const now = Date.now();
+              if (now - lastPttSpeakingAt < 120) return;
+              lastPttSpeakingAt = now;
+              const targetRoom =
+                clientEntry.roomCode ||
+                (msg.roomCode ? String(msg.roomCode).trim().toUpperCase() : '');
+              if (!targetRoom) return;
+              const payload = JSON.stringify({
+                type: 'ptt:speaking',
+                roomCode: targetRoom,
+                userId: clientEntry.userId,
+                displayName: authUser.name,
+                speaking: Boolean(msg.speaking),
+                at: now,
+              });
+              for (const peer of this.arcadeWsClients) {
+                if (peer.roomCode === targetRoom) {
+                  try {
+                    peer.ws.send(payload);
+                  } catch {
+                    this.arcadeWsClients.delete(peer);
+                  }
+                }
+              }
+            } else if (msg.type === 'ptt:signal') {
+              const targetRoom =
+                clientEntry.roomCode ||
+                (msg.roomCode ? String(msg.roomCode).trim().toUpperCase() : '');
+              if (!targetRoom || !msg.targetUserId) return;
+              const payload = JSON.stringify({
+                type: 'ptt:signal',
+                roomCode: targetRoom,
+                fromUserId: clientEntry.userId,
+                fromName: authUser.name,
+                signal: msg.signal,
+              });
+              for (const peer of this.arcadeWsClients) {
+                if (
+                  peer.roomCode === targetRoom &&
+                  peer.userId === msg.targetUserId
+                ) {
+                  try {
+                    peer.ws.send(payload);
+                  } catch {
+                    this.arcadeWsClients.delete(peer);
+                  }
+                }
+              }
             }
           } catch {
             // Ignore malformed message
@@ -11648,7 +12136,10 @@ export class AstonHubDO implements DurableObject {
         if (!access.allowed) {
           return jsonResponse({ error: access.reason, access }, 403);
         }
-        const body = (await request.json().catch(() => ({}))) as { game?: string };
+        const body = (await request.json().catch(() => ({}))) as {
+          game?: string;
+          inviteUserIds?: unknown;
+        };
         const rawGame = String(body.game || '').toLowerCase();
         const game: ArcadeGameType =
           rawGame === 'trivia' || rawGame === 'guess' ? rawGame : 'uno';
@@ -11657,7 +12148,182 @@ export class AstonHubDO implements DurableObject {
           game
         );
         broadcastArcadeRoom(room.code);
-        return jsonResponse({ ok: true, room });
+        const inviteIds: string[] = Array.isArray(body.inviteUserIds)
+          ? body.inviteUserIds.filter((id): id is string => typeof id === 'string')
+          : [];
+        let invites: ArcadeRoomInvite[] = [];
+        if (inviteIds.length > 0) {
+          const resInv = createAndPushInvites({
+            roomCode: room.code,
+            inviter: authUser,
+            targetUserIds: inviteIds,
+          });
+          invites = resInv.invites;
+        }
+        return jsonResponse({ ok: true, room, invites });
+      }
+
+      if (pathname === '/api/arcade/online-users' && method === 'GET') {
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        const userId = getUserId(authUser);
+        this.presenceTracker.touch({
+          userKey: userId,
+          displayName: authUser.name || authUser.username || 'Staff',
+          department: authUser.department,
+          isOwner: authUser.isOwner,
+          isDepartmentAdmin: authUser.isDepartmentAdmin,
+          state: 'active',
+        });
+        const roomCode =
+          url.searchParams.get('roomCode')?.trim().toUpperCase() || undefined;
+        return jsonResponse({
+          ok: true,
+          users: getOnlineArcadeUsers(userId, roomCode),
+          serverNow: Date.now(),
+        });
+      }
+
+      if (pathname === '/api/arcade/invites' && method === 'GET') {
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        const userId = getUserId(authUser);
+        const expired = this.arcadeInviteStore.prune();
+        for (const roomCode of new Set(expired.map((e) => e.roomCode))) {
+          broadcastArcadeInviteStatus(roomCode);
+        }
+        const roomCode =
+          url.searchParams.get('roomCode')?.trim().toUpperCase() || undefined;
+        return jsonResponse({
+          ok: true,
+          incoming: this.arcadeInviteStore.listIncomingForUser(userId),
+          outgoing: roomCode
+            ? this.arcadeInviteStore.listOutgoingForRoom(roomCode)
+            : [],
+          serverNow: Date.now(),
+        });
+      }
+
+      if (pathname === '/api/arcade/invites' && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        const access = this.arcadeStore.checkAccess(getClientIp());
+        if (!access.allowed) {
+          return jsonResponse({ error: access.reason, access }, 403);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          roomCode?: string;
+          targetUserId?: string;
+          targetUserIds?: unknown;
+        };
+        const roomCode = String(body.roomCode || '').trim().toUpperCase();
+        const targetUserIds: string[] = Array.isArray(body.targetUserIds)
+          ? body.targetUserIds.filter((id): id is string => typeof id === 'string')
+          : typeof body.targetUserId === 'string' && body.targetUserId.trim()
+            ? [body.targetUserId.trim()]
+            : [];
+        if (!roomCode || targetUserIds.length === 0) {
+          return jsonResponse(
+            { error: 'Kode room dan target karyawan wajib dipilih.' },
+            400
+          );
+        }
+        try {
+          const result = createAndPushInvites({
+            roomCode,
+            inviter: authUser,
+            targetUserIds,
+          });
+          return jsonResponse({ ok: true, ...result, serverNow: Date.now() });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Gagal mengirim undangan.' },
+            400
+          );
+        }
+      }
+
+      if (
+        pathname.startsWith('/api/arcade/invites/') &&
+        pathname.endsWith('/respond') &&
+        method === 'POST'
+      ) {
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        const userId = getUserId(authUser);
+        const inviteId = decodeURIComponent(
+          pathname.slice('/api/arcade/invites/'.length, -'/respond'.length)
+        ).trim();
+        const body = (await request.json().catch(() => ({}))) as {
+          decision?: string;
+        };
+        const decision = String(body.decision || '').toLowerCase();
+        if (decision !== 'accept' && decision !== 'decline') {
+          return jsonResponse({ error: 'Keputusan undangan tidak valid.' }, 400);
+        }
+        try {
+          const existing = this.arcadeInviteStore.getInvite(inviteId);
+          if (!existing) {
+            return jsonResponse(
+              { error: 'Undangan tidak ditemukan atau sudah kedaluwarsa.' },
+              404
+            );
+          }
+          if (existing.inviteeUserId !== userId) {
+            return jsonResponse(
+              { error: 'Undangan ini bukan untuk akun Anda.' },
+              403
+            );
+          }
+          if (existing.status !== 'pending') {
+            return jsonResponse(
+              {
+                error:
+                  existing.status === 'expired'
+                    ? 'Undangan sudah kedaluwarsa.'
+                    : 'Undangan sudah direspons sebelumnya.',
+              },
+              400
+            );
+          }
+          if (decision === 'accept') {
+            const access = this.arcadeStore.checkAccess(getClientIp());
+            if (!access.allowed) {
+              return jsonResponse({ error: access.reason, access }, 403);
+            }
+            const room = this.arcadeStore.joinRoom(
+              existing.roomCode,
+              toPlayer(authUser, access.clientIp)
+            );
+            const invite = this.arcadeInviteStore.markResponse({
+              inviteId,
+              responderUserId: userId,
+              decision: 'accept',
+            });
+            broadcastArcadeRoom(room.code);
+            broadcastArcadeInviteStatus(room.code);
+            return jsonResponse({ ok: true, invite, room, serverNow: Date.now() });
+          }
+          const invite = this.arcadeInviteStore.markResponse({
+            inviteId,
+            responderUserId: userId,
+            decision: 'decline',
+          });
+          broadcastArcadeInviteStatus(invite.roomCode);
+          return jsonResponse({ ok: true, invite, serverNow: Date.now() });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error ? err.message : 'Gagal merespons undangan.',
+            },
+            400
+          );
+        }
       }
 
       if (pathname === '/api/arcade/rooms/join' && method === 'POST') {
@@ -11698,12 +12364,54 @@ export class AstonHubDO implements DurableObject {
         const body = (await request.json().catch(() => ({}))) as {
           hotelIpAllowlist?: string[];
           mealWindows?: Array<{ label: string; startTime: string; endTime: string }>;
+          geoFence?: {
+            enabled?: boolean;
+            hotelLat?: number;
+            hotelLng?: number;
+            radiusMeters?: number;
+          };
         };
         const config = this.arcadeStore.updateConfig({
           hotelIpAllowlist: body.hotelIpAllowlist,
           mealWindows: body.mealWindows,
+          geoFence: body.geoFence,
         });
         return jsonResponse({ ok: true, config });
+      }
+
+      if (pathname === '/api/arcade/geo' && method === 'POST') {
+        const { user: authUser, errorResponse } =
+          await this.requireRegisteredUser(request);
+        if (errorResponse || !authUser) return errorResponse!;
+        const body = (await request.json().catch(() => ({}))) as {
+          lat?: number;
+          lng?: number;
+          accuracyMeters?: number;
+          timestampMs?: number;
+          override?: boolean;
+        };
+        const isAdmin =
+          authUser.isOwner ||
+          (Array.isArray(authUser.permissions) &&
+            authUser.permissions.includes('users'));
+        const lat = Number(body.lat);
+        const lng = Number(body.lng);
+        const accuracyMeters = Number(body.accuracyMeters);
+        const timestampMs = Number(body.timestampMs);
+        const geoStatus = this.arcadeStore.recordGeoCheck(
+          getUserId(authUser),
+          {
+            lat: Number.isFinite(lat) ? lat : undefined,
+            lng: Number.isFinite(lng) ? lng : undefined,
+            accuracyMeters: Number.isFinite(accuracyMeters)
+              ? accuracyMeters
+              : undefined,
+            timestampMs: Number.isFinite(timestampMs) ? timestampMs : undefined,
+            override: Boolean(body.override),
+          },
+          { allowAdminOverride: isAdmin }
+        );
+        return jsonResponse({ ok: true, geoStatus });
       }
 
       if (pathname === '/api/arcade/packs/rotate' && method === 'POST') {
@@ -11734,8 +12442,12 @@ export class AstonHubDO implements DurableObject {
         }
 
         if (sub === 'leave' && method === 'POST') {
-          this.arcadeStore.leaveRoom(code, userId);
+          const remaining = this.arcadeStore.leaveRoom(code, userId);
+          if (!remaining) {
+            this.arcadeInviteStore.expireRoomInvites(code);
+          }
           broadcastArcadeRoom(code);
+          broadcastArcadeInviteStatus(code);
           return jsonResponse({ ok: true });
         }
 
@@ -11760,8 +12472,10 @@ export class AstonHubDO implements DurableObject {
 
           if (sub === 'start' && method === 'POST') {
             const room = this.arcadeStore.startMatch(code, userId);
+            this.arcadeInviteStore.expireRoomInvites(room.code);
             ensureArcadeTicker();
             broadcastArcadeRoom(room.code);
+            broadcastArcadeInviteStatus(room.code);
             return jsonResponse({ ok: true, room });
           }
 

@@ -200,9 +200,192 @@ export interface ArcadeMonthlyChampion {
   finalizedAt: string;
 }
 
+export interface ArcadeGeoFenceConfig {
+  enabled: boolean;
+  hotelLat: number;
+  hotelLng: number;
+  radiusMeters: number; // radius (jari-jari), default 20m
+  maxAgeMs?: number; // default 2 minutes
+}
+
+export const DEFAULT_ARCADE_GEOFENCE: ArcadeGeoFenceConfig = {
+  enabled: true,
+  hotelLat: -8.5892, // Aston Inn Mataram
+  hotelLng: 116.1225,
+  radiusMeters: 20,
+  maxAgeMs: 120_000,
+};
+
+export type ArcadeGeoCheckStatus =
+  | 'inside_20m'
+  | 'outside'
+  | 'stale'
+  | 'unavailable'
+  | 'disabled'
+  | 'override';
+
+export interface ArcadeGeoSampleInput {
+  lat?: number;
+  lng?: number;
+  accuracyMeters?: number;
+  timestampMs?: number;
+  override?: boolean;
+}
+
+export interface ArcadeGeoVerification {
+  status: ArcadeGeoCheckStatus;
+  distanceMeters: number | null;
+  radiusMeters: number;
+  accuracyMeters: number | null;
+  checkedAt: string;
+  ageMs: number | null;
+  inChargeIndicator: boolean;
+  adminOverride: boolean;
+  message: string;
+}
+
+export function haversineDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const R = 6_371_000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 10) / 10;
+}
+
+export function evaluateArcadeGeoStatus(
+  geoFence: ArcadeGeoFenceConfig | undefined,
+  sample: ArcadeGeoSampleInput,
+  options: { nowMs?: number; allowAdminOverride?: boolean } = {}
+): ArcadeGeoVerification {
+  const cfg: ArcadeGeoFenceConfig = {
+    ...DEFAULT_ARCADE_GEOFENCE,
+    ...(geoFence || {}),
+  };
+  const radius =
+    Number.isFinite(cfg.radiusMeters) && cfg.radiusMeters > 0
+      ? Math.min(500, Math.max(5, Number(cfg.radiusMeters)))
+      : 20;
+  const maxAgeMs =
+    Number.isFinite(cfg.maxAgeMs) && (cfg.maxAgeMs ?? 0) > 0
+      ? Number(cfg.maxAgeMs)
+      : 120_000;
+  const nowMs = options.nowMs ?? Date.now();
+  const checkedAt = new Date(nowMs).toISOString();
+
+  if (options.allowAdminOverride && sample.override) {
+    return {
+      status: 'override',
+      distanceMeters: null,
+      radiusMeters: radius,
+      accuracyMeters: null,
+      checkedAt,
+      ageMs: 0,
+      inChargeIndicator: true,
+      adminOverride: true,
+      message: 'Admin override aktif (indikator area hotel).',
+    };
+  }
+
+  if (!cfg.enabled) {
+    return {
+      status: 'disabled',
+      distanceMeters: null,
+      radiusMeters: radius,
+      accuracyMeters: null,
+      checkedAt,
+      ageMs: null,
+      inChargeIndicator: false,
+      adminOverride: false,
+      message: 'Geo-tagging sedang dinonaktifkan oleh admin.',
+    };
+  }
+
+  if (
+    typeof sample.lat !== 'number' ||
+    typeof sample.lng !== 'number' ||
+    !Number.isFinite(sample.lat) ||
+    !Number.isFinite(sample.lng) ||
+    sample.lat < -90 ||
+    sample.lat > 90 ||
+    sample.lng < -180 ||
+    sample.lng > 180
+  ) {
+    return {
+      status: 'unavailable',
+      distanceMeters: null,
+      radiusMeters: radius,
+      accuracyMeters: null,
+      checkedAt,
+      ageMs: null,
+      inChargeIndicator: false,
+      adminOverride: false,
+      message: 'Koordinat lokasi belum tersedia (hanya indikator pendukung).',
+    };
+  }
+
+  const ts =
+    typeof sample.timestampMs === 'number' && Number.isFinite(sample.timestampMs)
+      ? sample.timestampMs
+      : nowMs;
+  const ageMs = Math.max(0, nowMs - ts);
+  const accuracyMeters =
+    typeof sample.accuracyMeters === 'number' && Number.isFinite(sample.accuracyMeters)
+      ? Math.max(0, Math.round(sample.accuracyMeters * 10) / 10)
+      : null;
+
+  const distanceMeters = haversineDistanceMeters(
+    sample.lat,
+    sample.lng,
+    cfg.hotelLat,
+    cfg.hotelLng
+  );
+
+  if (ageMs > maxAgeMs) {
+    return {
+      status: 'stale',
+      distanceMeters,
+      radiusMeters: radius,
+      accuracyMeters,
+      checkedAt,
+      ageMs,
+      inChargeIndicator: false,
+      adminOverride: false,
+      message: `Data lokasi kedaluwarsa (${Math.round(ageMs / 1000)} dtk). Silakan segarkan GPS.`,
+    };
+  }
+
+  const inside = distanceMeters <= radius;
+  return {
+    status: inside ? 'inside_20m' : 'outside',
+    distanceMeters,
+    radiusMeters: radius,
+    accuracyMeters,
+    checkedAt,
+    ageMs,
+    inChargeIndicator: inside,
+    adminOverride: false,
+    message: inside
+      ? `Terdeteksi dalam radius ${radius}m Aston Inn Mataram (${distanceMeters}m).`
+      : `Di luar radius ${radius}m Aston Inn Mataram (${distanceMeters}m) — tidak memblokir keras.`,
+  };
+}
+
 export interface ArcadeConfig {
   hotelIpAllowlist: string[];
   mealWindows: ArcadeMealWindow[];
+  geoFence?: ArcadeGeoFenceConfig;
 }
 
 export interface ArcadeDatabaseState {
@@ -215,6 +398,8 @@ export interface ArcadeDatabaseState {
   monthly_champions: ArcadeMonthlyChampion[];
   /** Anti-farm ledger: YYYY-MM-DD (WITA) -> matchSignature -> count */
   dailySignatureCounts: Record<string, Record<string, number>>;
+  /** Supporting geo-tag indicator per userId (never hard-blocks alone) */
+  geoStatuses?: Record<string, ArcadeGeoVerification>;
 }
 
 export interface ArcadeAccessCheckResult {
@@ -531,6 +716,7 @@ export function createInitialArcadeState(
     config: {
       hotelIpAllowlist: envAllowlist,
       mealWindows: DEFAULT_MEAL_WINDOWS.map((w) => ({ ...w })),
+      geoFence: { ...DEFAULT_ARCADE_GEOFENCE },
     },
     currentPack: seedPack,
     previousPack: seedPack,
@@ -538,6 +724,7 @@ export function createInitialArcadeState(
     monthly_scores: { [monthStr]: {} },
     monthly_champions: [],
     dailySignatureCounts: {},
+    geoStatuses: {},
   };
 }
 
@@ -945,7 +1132,7 @@ export function createArcadeRoom(
   const code = makeRoomCode(state.rooms);
   const now = new Date().toISOString();
   const ip = normalizeClientIp(host.ip);
-  const minPlayers = game === 'uno' ? 2 : 4;
+  const minPlayers = 2;
   const maxPlayers = game === 'uno' ? 4 : 12;
 
   const room: ArcadeRoom = {

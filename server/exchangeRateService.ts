@@ -2,10 +2,18 @@ import { getTodayWitaDateKey } from './goldPriceService.ts';
 
 export interface DailyExchangeRates {
   date: string; // YYYY-MM-DD (WITA / Asia/Makassar)
-  eur: number | null; // 1 EUR in IDR
   usd: number | null; // 1 USD in IDR
+  myr: number | null; // 1 MYR in IDR
   cny: number | null; // 1 CNY in IDR
+  sar: number | null; // 1 SAR in IDR
+  eur: number | null; // 1 EUR in IDR
+  aud: number | null; // 1 AUD in IDR
+  sgd: number | null; // 1 SGD in IDR
+  gbp: number | null; // 1 GBP in IDR
+  jpy: number | null; // 1 JPY in IDR
+  krw: number | null; // 1 KRW in IDR
   updatedLabel?: string;
+  updatedAtWita?: string;
   source: string;
 }
 
@@ -17,11 +25,31 @@ interface CacheEntry {
 
 const PRIMARY_FX_URL = 'https://open.er-api.com/v6/latest/IDR';
 const FALLBACK_FX_URL =
-  'https://api.frankfurter.dev/v1/latest?base=IDR&symbols=EUR,USD,CNY';
+  'https://api.frankfurter.dev/v1/latest?base=IDR&symbols=USD,MYR,CNY,EUR,AUD,SGD,GBP,JPY,KRW';
 const RETRY_INTERVAL_MS = 5 * 60 * 1000;
 
 let memoryCache: CacheEntry | null = null;
 let inFlightPromise: Promise<DailyExchangeRates> | null = null;
+
+function formatCurrentWitaLabel(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Makassar',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const d = parts.find((p) => p.type === 'day')?.value ?? '';
+    const mon = parts.find((p) => p.type === 'month')?.value ?? '';
+    const h = String(Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24).padStart(2, '0');
+    const min = parts.find((p) => p.type === 'minute')?.value ?? '00';
+    return `${d} ${mon} ${h}:${min} WITA`.trim();
+  } catch {
+    return 'WITA';
+  }
+}
 
 function invertToIdr(
   rawRate: unknown,
@@ -36,6 +64,31 @@ function invertToIdr(
     return null;
   }
   return idrValue;
+}
+
+function extractRates(rates: Record<string, unknown>) {
+  return {
+    usd: invertToIdr(rates.USD, 5_000, 100_000),
+    myr: invertToIdr(rates.MYR, 500, 20_000),
+    cny: invertToIdr(rates.CNY, 500, 20_000),
+    sar: invertToIdr(rates.SAR, 500, 20_000),
+    eur: invertToIdr(rates.EUR, 5_000, 100_000),
+    aud: invertToIdr(rates.AUD, 2_000, 50_000),
+    sgd: invertToIdr(rates.SGD, 2_000, 50_000),
+    gbp: invertToIdr(rates.GBP, 5_000, 100_000),
+    jpy: invertToIdr(rates.JPY, 20, 2_000),
+    krw: invertToIdr(rates.KRW, 2, 500),
+  };
+}
+
+function hasAnyPrimaryRate(data: DailyExchangeRates): boolean {
+  return (
+    data.usd !== null ||
+    data.myr !== null ||
+    data.cny !== null ||
+    data.sar !== null ||
+    data.eur !== null
+  );
 }
 
 async function fetchFromOpenErApi(todayKey: string): Promise<DailyExchangeRates> {
@@ -60,24 +113,22 @@ async function fetchFromOpenErApi(todayKey: string): Promise<DailyExchangeRates>
     if (!rates || typeof rates !== 'object') {
       throw new Error('Invalid FX payload');
     }
-    const eur = invertToIdr(rates.EUR, 5_000, 100_000);
-    const usd = invertToIdr(rates.USD, 5_000, 100_000);
-    const cny = invertToIdr(rates.CNY, 500, 20_000);
-    if (eur === null && usd === null && cny === null) {
-      throw new Error('No valid FX rates');
-    }
+    const extracted = extractRates(rates);
     const updatedLabel =
       typeof json.time_last_update_utc === 'string' && json.time_last_update_utc.trim()
         ? json.time_last_update_utc.replace(/\s+\+0000$/i, ' UTC').trim()
         : undefined;
-    return {
+    const result: DailyExchangeRates = {
       date: todayKey,
-      eur,
-      usd,
-      cny,
+      ...extracted,
       updatedLabel,
+      updatedAtWita: formatCurrentWitaLabel(),
       source: 'open.er-api.com',
     };
+    if (!hasAnyPrimaryRate(result)) {
+      throw new Error('No valid FX rates');
+    }
+    return result;
   } finally {
     clearTimeout(timeout);
   }
@@ -104,20 +155,19 @@ async function fetchFromFrankfurter(todayKey: string): Promise<DailyExchangeRate
     if (!rates || typeof rates !== 'object') {
       throw new Error('Invalid FX payload');
     }
-    const eur = invertToIdr(rates.EUR, 5_000, 100_000);
-    const usd = invertToIdr(rates.USD, 5_000, 100_000);
-    const cny = invertToIdr(rates.CNY, 500, 20_000);
-    if (eur === null && usd === null && cny === null) {
-      throw new Error('No valid FX rates');
-    }
-    return {
+    const extracted = extractRates(rates);
+    const result: DailyExchangeRates = {
       date: todayKey,
-      eur,
-      usd,
-      cny,
+      ...extracted,
+      sar: extracted.sar ?? memoryCache?.data.sar ?? null,
       updatedLabel: typeof json.date === 'string' ? json.date.trim() : undefined,
+      updatedAtWita: formatCurrentWitaLabel(),
       source: 'frankfurter.dev',
     };
+    if (!hasAnyPrimaryRate(result)) {
+      throw new Error('No valid FX rates');
+    }
+    return result;
   } finally {
     clearTimeout(timeout);
   }
@@ -147,9 +197,7 @@ export async function getDailyExchangeRates(): Promise<DailyExchangeRates> {
   if (
     memoryCache &&
     memoryCache.dateKey === todayKey &&
-    (memoryCache.data.eur !== null ||
-      memoryCache.data.usd !== null ||
-      memoryCache.data.cny !== null)
+    hasAnyPrimaryRate(memoryCache.data)
   ) {
     return memoryCache.data;
   }
@@ -171,9 +219,17 @@ export async function getDailyExchangeRates(): Promise<DailyExchangeRates> {
     .catch(() => {
       const fallback: DailyExchangeRates = memoryCache?.data ?? {
         date: todayKey,
-        eur: null,
         usd: null,
+        myr: null,
         cny: null,
+        sar: null,
+        eur: null,
+        aud: null,
+        sgd: null,
+        gbp: null,
+        jpy: null,
+        krw: null,
+        updatedAtWita: formatCurrentWitaLabel(),
         source: 'open.er-api.com',
       };
       if (!memoryCache || memoryCache.dateKey !== todayKey) {

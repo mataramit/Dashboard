@@ -37,6 +37,8 @@ import {
 import { ReportExportActions } from '../reports/ReportExportActions';
 import { ReportDatePicker } from '../common/ReportDatePicker';
 import { HkPhotoThumb } from './HkPhotoThumb';
+import { validateWitaDateRange } from '../../utils/witaDateRange';
+import { useAppLocale } from '../../i18n/LocaleContext';
 
 interface AppliedHkReportFilter {
   mode: 'single' | 'range';
@@ -342,6 +344,7 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
   onApplyFilter,
   initialShiftFilter = 'all',
 }) => {
+  const { locale, t } = useAppLocale();
   const markedPaDates = useMemo(() => {
     if (paDatesWithData && Object.keys(paDatesWithData).length > 0) {
       return paDatesWithData;
@@ -409,7 +412,12 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
     setFilterError(null);
     if (draftMode === 'single') {
       if (!ISO_DATE_RE.test(draftSingleDate)) {
-        setFilterError('Pilih tanggal laporan yang valid terlebih dahulu.');
+        setFilterError(
+          t(
+            'Pilih tanggal laporan yang valid terlebih dahulu.',
+            'Please select a valid report date first.'
+          )
+        );
         return;
       }
     } else {
@@ -418,7 +426,27 @@ export const HkReportPrintView: React.FC<HkReportPrintViewProps> = ({
         !ISO_DATE_RE.test(draftEndDate)
       ) {
         setFilterError(
-          'Pilih tanggal mulai dan tanggal akhir rentang laporan yang valid.'
+          t(
+            'Pilih tanggal mulai dan tanggal akhir rentang laporan yang valid.',
+            'Please select valid start and end dates for the report range.'
+          )
+        );
+        return;
+      }
+      if (draftStartDate > draftEndDate) {
+        setFilterError(
+          t(
+            'Tanggal awal tidak boleh melebihi tanggal akhir (WITA).',
+            'Start date cannot be later than end date (WITA).'
+          )
+        );
+        return;
+      }
+      const rangeCheck = validateWitaDateRange(draftStartDate, draftEndDate, locale);
+      if (!rangeCheck.valid) {
+        setFilterError(
+          rangeCheck.error ||
+            t('Rentang tanggal tidak valid.', 'Invalid date range.')
         );
         return;
       }

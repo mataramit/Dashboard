@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   ClipboardList,
+  CloudSun,
   Database,
   Download,
   Edit3,
@@ -17,6 +18,7 @@ import {
   Globe,
   History,
   KeyRound,
+  Languages,
   LayoutDashboard,
   LogIn,
   MessageSquare,
@@ -37,7 +39,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import { AstonAssistantWidget } from './components/aston/AstonAssistantWidget';
-import { DashboardOverview } from './components/DashboardOverview';
+import { DashboardOverview, type DashboardToolTab } from './components/DashboardOverview';
+import { LocaleProvider } from './i18n/LocaleContext';
 import { TvKioskClient } from './components/displaygrid/TvKioskClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeatureManualButton } from './components/FeatureManualButton';
@@ -49,6 +52,8 @@ import { HkWorkspace, type HkSubTab } from './components/hk/HkWorkspace';
 import { HrWorkspace, type HrSubTab } from './components/hr/HrWorkspace';
 import { ItWorkspace, type ItSubTab } from './components/it/ItWorkspace';
 import { BreakArcadeWorkspace } from './components/arcade/BreakArcadeWorkspace';
+import { ArcadeInviteToast } from './components/arcade/ArcadeInviteToast';
+import type { ArcadeRoomDto } from './services/arcadeClient';
 import { LoginModal } from './components/LoginModal';
 import { MealWorkspace, type MealSubTab } from './components/meal/MealWorkspace';
 import { ModWorkspace, type ModTabKey } from './components/mod/ModWorkspace';
@@ -72,6 +77,7 @@ import { useSignageAdmin } from './hooks/useSignageAdmin';
 import { appTranslations } from './i18n/appTranslations';
 import { SUPPORTED_LOCALES } from './i18n/translations';
 import {
+  authFetch,
   fetchAuthSession,
   getInMemoryAuthToken,
   type MenuPermissionKey,
@@ -265,6 +271,12 @@ function AdminApp() {
     tab: SalesSubTab;
     nonce: number;
   } | null>(null);
+  const [dashboardRequestedTool, setDashboardRequestedTool] = useState<{
+    tool: DashboardToolTab;
+    nonce: number;
+  } | null>(null);
+  const [pendingArcadeInviteRoom, setPendingArcadeInviteRoom] =
+    useState<ArcadeRoomDto | null>(null);
   const [unreadByTab, setUnreadByTab] = useState<
     Partial<Record<NotificationTargetTab, number>>
   >({});
@@ -442,6 +454,50 @@ function AdminApp() {
     }
   }, [authInitialized, isRegisteredActiveUser, pendingQrGStore]);
 
+  // Authenticated presence heartbeat (Node/Express & Cloudflare Worker/DO)
+  useEffect(() => {
+    if (!isRegisteredActiveUser || !signedInUser) return;
+    let lastInteractionMs = Date.now();
+    let active = true;
+
+    const sendBeat = (state: 'active' | 'idle') => {
+      if (!active) return;
+      void authFetch('/api/presence/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state }),
+      }).catch(() => {
+        // Ignore transient network errors
+      });
+    };
+
+    const markActive = () => {
+      lastInteractionMs = Date.now();
+    };
+
+    const handleVisibility = () => {
+      sendBeat(document.hidden ? 'idle' : 'active');
+    };
+
+    sendBeat(document.hidden ? 'idle' : 'active');
+    const interval = window.setInterval(() => {
+      const idleByTime = Date.now() - lastInteractionMs > 2 * 60 * 1000;
+      sendBeat(document.hidden || idleByTime ? 'idle' : 'active');
+    }, 60_000);
+
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isRegisteredActiveUser, signedInUser]);
+
   const visibleNavTabs = useMemo(() => {
     const dashboardBadge = unreadByTab.dashboard ?? 0;
     const tabs: Array<{
@@ -452,7 +508,12 @@ function AdminApp() {
     }> = [
       {
         id: 'dashboard',
-        label: appT.nav.dashboard,
+        label:
+          locale === 'en'
+            ? 'Dashboard'
+            : locale === 'id'
+              ? 'Halaman Utama'
+              : appT.nav.dashboard,
         icon: LayoutDashboard,
         badge: dashboardBadge > 0 ? dashboardBadge : undefined,
       },
@@ -589,6 +650,7 @@ function AdminApp() {
     canUsers,
     canWorkOrder,
     isRegisteredActiveUser,
+    locale,
     pendingAccessCount,
     unreadByTab,
   ]);
@@ -1399,6 +1461,10 @@ function AdminApp() {
     try {
       localStorage.setItem(LOCALE_STORAGE_KEY, locale);
       document.documentElement.lang = locale;
+      document.title =
+        locale === 'en'
+          ? 'Aston Inn Mataram — Dashboard & Translator'
+          : 'Aston Inn Mataram — Dashboard & Penerjemah';
     } catch {
       // Ignore storage quota errors
     }
@@ -1498,6 +1564,7 @@ function AdminApp() {
     activeTab === 'dashboard' || activeTab === 'request-access';
 
   return (
+    <LocaleProvider locale={locale} setLocale={setLocale}>
       <div className="min-h-screen flex flex-col bg-[#081428] text-slate-100 overflow-x-clip pb-6 md:pb-10 print:bg-white print:text-slate-900 print:pb-0">
         {/* Top Bar: Aston Logo (Unified Menu Trigger) + Controls */}
         <header className="print:hidden sticky top-0 z-30 h-14 md:h-16 bg-[#0B1B36]/95 backdrop-blur-md border-b border-[#1E3A63] w-full">
@@ -1980,7 +2047,14 @@ function AdminApp() {
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-7 space-y-5 sm:space-y-6">
         {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'dashboard' && (
-          <DashboardOverview t={appT} locale={locale} />
+          <DashboardOverview
+            t={appT}
+            locale={locale}
+            requestedTool={dashboardRequestedTool}
+            onToolChange={(tool) =>
+              setDashboardRequestedTool({ tool, nonce: Date.now() })
+            }
+          />
         )}
 
         {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'request-access' && canRequestAccess && (
@@ -2127,7 +2201,11 @@ function AdminApp() {
         )}
 
         {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'arcade' && isRegisteredActiveUser && (
-          <BreakArcadeWorkspace isAdmin={canUsers} />
+          <BreakArcadeWorkspace
+            isAdmin={canUsers}
+            initialRoom={pendingArcadeInviteRoom}
+            onInitialRoomConsumed={() => setPendingArcadeInviteRoom(null)}
+          />
         )}
       </main>
 
@@ -2200,7 +2278,17 @@ function AdminApp() {
           }
         />
       )}
+
+      <ArcadeInviteToast
+        enabled={isRegisteredActiveUser}
+        onAcceptRoom={(room) => {
+          setPendingArcadeInviteRoom(room);
+          closeAllMenus();
+          navigateToTab('arcade');
+        }}
+      />
       </div>
+    </LocaleProvider>
   );
 }
 

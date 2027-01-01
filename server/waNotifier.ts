@@ -220,6 +220,26 @@ function resolveEffectiveGateway(
   };
 }
 
+function isLocalLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  } catch {
+    return rawUrl.includes('127.0.0.1') || rawUrl.includes('localhost');
+  }
+}
+
+function summarizeErrorBody(rawText: string): string {
+  const cleaned = rawText
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 160);
+}
+
 async function sendSingleGatewayMessage(params: {
   provider: Exclude<WaGatewayProvider, 'none'>;
   apiUrl: string;
@@ -244,15 +264,22 @@ async function sendSingleGatewayMessage(params: {
         body: form.toString(),
         signal: AbortSignal.timeout(8000),
       });
-      const json = (await res.json().catch(() => ({}))) as {
-        status?: boolean;
-        reason?: string;
-        detail?: string;
-      };
+      const rawText = await res.text().catch(() => '');
+      let json: { status?: boolean; reason?: string; detail?: string; message?: string } = {};
+      try {
+        json = JSON.parse(rawText) as typeof json;
+      } catch {
+        // Non-JSON response
+      }
       if (!res.ok || json.status === false) {
+        const snippet = summarizeErrorBody(rawText);
         return {
           ok: false,
-          error: json.reason || json.detail || `HTTP ${res.status}`,
+          error:
+            json.reason ||
+            json.detail ||
+            json.message ||
+            (snippet ? `HTTP ${res.status}: ${snippet}` : `HTTP ${res.status}`),
         };
       }
       return { ok: true };
@@ -277,13 +304,13 @@ async function sendSingleGatewayMessage(params: {
         const txt = await res.text().catch(() => '');
         return {
           ok: false,
-          error: txt.slice(0, 120) || `HTTP ${res.status}`,
+          error: summarizeErrorBody(txt) || `HTTP ${res.status}`,
         };
       }
       return { ok: true };
     }
 
-    // Custom webhook
+    // Custom webhook / local wa-bot
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -301,10 +328,38 @@ async function sendSingleGatewayMessage(params: {
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      const rawText = await res.text().catch(() => '');
+      let json: { error?: string; message?: string; reason?: string } = {};
+      try {
+        json = JSON.parse(rawText) as typeof json;
+      } catch {
+        // Non-JSON response (e.g. Cloudflare / proxy HTML 403 page)
+      }
+      const jsonErr =
+        (typeof json.error === 'string' && json.error.trim()) ||
+        (typeof json.message === 'string' && json.message.trim()) ||
+        (typeof json.reason === 'string' && json.reason.trim()) ||
+        '';
+      if (jsonErr) {
+        return { ok: false, error: jsonErr };
+      }
+      const snippet = summarizeErrorBody(rawText);
+      const isLocalTarget = isLocalLoopbackUrl(params.apiUrl);
+      if (res.status === 403) {
+        if (isLocalTarget) {
+          return {
+            ok: false,
+            error: `HTTP 403 saat menghubungi ${params.apiUrl}. Anda sedang membuka dashboard versi cloud (Cloudflare Worker / preview), bukan server lokal PC hotel. Buka https://astonim.my.id untuk memakai Bot WA lokal 127.0.0.1:3010.`,
+          };
+        }
+        return {
+          ok: false,
+          error: `HTTP 403 dari ${params.apiUrl}${snippet ? ` (${snippet})` : ''}. Request ditolak oleh Cloudflare / firewall / proxy atau token tidak sesuai.`,
+        };
+      }
       return {
         ok: false,
-        error: (typeof json.error === 'string' && json.error.trim()) || `HTTP ${res.status}`,
+        error: snippet ? `HTTP ${res.status}: ${snippet}` : `HTTP ${res.status}`,
       };
     }
     return { ok: true };
@@ -312,8 +367,7 @@ async function sendSingleGatewayMessage(params: {
     const rawMsg =
       err instanceof Error ? err.message : 'Koneksi gateway WhatsApp gagal.';
     const lower = rawMsg.toLowerCase();
-    const isLocalTarget =
-      params.apiUrl.includes('127.0.0.1') || params.apiUrl.includes('localhost');
+    const isLocalTarget = isLocalLoopbackUrl(params.apiUrl);
     if (
       lower.includes('fetch failed') ||
       lower.includes('econnrefused') ||

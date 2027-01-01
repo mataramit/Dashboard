@@ -16,6 +16,7 @@ import { FeatureManualButton } from '../FeatureManualButton';
 import { SignageManager } from '../SignageManager';
 import { SpeedtestPanel } from '../SpeedtestPanel';
 import { UsersManager } from '../UsersManager';
+import { OnlineUsersPanel } from '../dashboard/OnlineUsersPanel';
 import { DatabaseSettingsPanel } from './DatabaseSettingsPanel';
 import { WhatsAppGatewayPanel } from './WhatsAppGatewayPanel';
 import { WifiAnalyzerPanel } from './WifiAnalyzerPanel';
@@ -255,11 +256,14 @@ export const ItWorkspace: React.FC<ItWorkspaceProps> = ({
       {subTab === 'whatsapp' && canUsers && <WhatsAppGatewayPanel />}
 
       {subTab === 'users' && canUsers && (
-        <UsersManager
-          currentUserEmail={currentUserEmail}
-          onUsersChanged={onUsersChanged}
-          locale={locale}
-        />
+        <div className="space-y-4 sm:space-y-5">
+          <OnlineUsersPanel isAuthenticated />
+          <UsersManager
+            currentUserEmail={currentUserEmail}
+            onUsersChanged={onUsersChanged}
+            locale={locale}
+          />
+        </div>
       )}
 
       {subTab === 'database' && canUsers && <DatabaseSettingsPanel />}

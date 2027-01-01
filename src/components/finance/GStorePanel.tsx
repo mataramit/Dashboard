@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   ArrowDownToLine,
   ArrowUpFromLine,
   Calendar,
@@ -10,6 +11,7 @@ import {
   Copy,
   Download,
   Edit3,
+  FileBarChart2,
   FileUp,
   History,
   Loader2,
@@ -19,6 +21,7 @@ import {
   QrCode,
   RefreshCw,
   Search,
+  ShoppingCart,
   Trash2,
   UserCheck,
   X,
@@ -31,10 +34,15 @@ import {
   submitGStoreIn,
   submitGStoreOut,
   submitGStoreQrCheckout,
+  submitGStoreRestockRequest,
   updateGStoreItem,
   type GStoreBatchEntry,
+  type GStoreItem,
   type GStoreSnapshot,
+  type GStoreStockStatus,
 } from '../../services/gstoreClient';
+import { GStoreReportPanel } from './GStoreReportPanel';
+import { useAppLocale } from '../../i18n/LocaleContext';
 
 type DraftRow = {
   key: string;
@@ -42,7 +50,7 @@ type DraftRow = {
   qty: string;
 };
 
-type GStoreViewTab = 'stock' | 'in' | 'out' | 'logs';
+type GStoreViewTab = 'stock' | 'in' | 'out' | 'logs' | 'report';
 
 interface GStorePanelProps {
   canIn: boolean;
@@ -176,10 +184,12 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
   userName,
   userDept,
 }) => {
+  const { t } = useAppLocale();
   const [snapshot, setSnapshot] = useState<GStoreSnapshot | null>(null);
   const [loading, setLoading] = useState(!qrCheckoutMode);
   const [activeTab, setActiveTab] = useState<GStoreViewTab>('stock');
   const [search, setSearch] = useState('');
+  const [hideZeroNoLimit, setHideZeroNoLimit] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -213,9 +223,18 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
     id: string;
     name: string;
     qty: string;
+    minLimit: string;
   } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Quick Restock Request Modal
+  const [restockModal, setRestockModal] = useState<{
+    item: GStoreItem;
+    requestedQty: string;
+    note: string;
+  } | null>(null);
+  const [submittingRestock, setSubmittingRestock] = useState(false);
 
   // QR Modal
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -270,12 +289,31 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
       .catch(() => setQrDataUrl(''));
   }, [qrModalOpen, qrCheckoutUrl]);
 
-  const filteredItems = useMemo(() => {
+  const getItemStockStatus = (it: GStoreItem): GStoreStockStatus => {
+    if (it.stockStatus) return it.stockStatus;
+    if (it.qty <= 0) return 'out';
+    if (it.minLimit !== null && it.minLimit !== undefined && it.qty <= it.minLimit) {
+      return 'low';
+    }
+    return 'safe';
+  };
+
+  const { filteredItems, hiddenZeroStockCount } = useMemo(() => {
     const list = snapshot?.items ?? [];
     const q = search.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((it) => it.name.toLowerCase().includes(q));
-  }, [snapshot?.items, search]);
+    let hiddenCount = 0;
+    const shown: GStoreItem[] = [];
+    for (const it of list) {
+      if (q && !it.name.toLowerCase().includes(q)) continue;
+      const hasMinLimit = it.minLimit !== null && it.minLimit !== undefined;
+      if (hideZeroNoLimit && it.qty <= 0 && !hasMinLimit) {
+        hiddenCount += 1;
+        continue;
+      }
+      shown.push(it);
+    }
+    return { filteredItems: shown, hiddenZeroStockCount: hiddenCount };
+  }, [snapshot?.items, search, hideZeroNoLimit]);
 
   const handleScanFile = async (
     kind: 'in' | 'out',
@@ -433,21 +471,89 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
     if (!editingItem) return;
     const name = editingItem.name.trim();
     const qty = Number.parseFloat(editingItem.qty);
+    const minTrim = editingItem.minLimit.trim();
+    const minLimit =
+      minTrim === ''
+        ? null
+        : Number.isFinite(Number.parseFloat(minTrim)) && Number.parseFloat(minTrim) >= 0
+          ? Number.parseFloat(minTrim)
+          : undefined;
     if (!name || !Number.isFinite(qty) || qty < 0) {
-      setError('Nama item wajib diisi dan qty tidak boleh negatif.');
+      setError(
+        t(
+          'Nama item wajib diisi dan qty tidak boleh negatif.',
+          'Item name is required and qty cannot be negative.'
+        )
+      );
+      return;
+    }
+    if (minLimit === undefined) {
+      setError(
+        t(
+          'Nilai min_limit harus berupa angka >= 0 atau kosong.',
+          'min_limit must be a number >= 0 or empty.'
+        )
+      );
       return;
     }
     setSavingEdit(true);
     setError(null);
     try {
-      const snap = await updateGStoreItem(editingItem.id, { name, qty });
+      const snap = await updateGStoreItem(editingItem.id, { name, qty, minLimit });
       setSnapshot(snap);
       setEditingItem(null);
-      setNotice('Data item GStore diperbarui.');
+      setNotice(t('Data item GStore diperbarui.', 'GStore item updated.'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memperbarui item.');
+      setError(err instanceof Error ? err.message : t('Gagal memperbarui item.', 'Failed to update item.'));
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const openRestockModal = (item: GStoreItem) => {
+    const suggested =
+      item.minLimit !== null && item.minLimit !== undefined
+        ? Math.max(1, Math.round((item.minLimit - item.qty) * 100) / 100)
+        : 1;
+    setRestockModal({
+      item,
+      requestedQty: String(suggested),
+      note: '',
+    });
+  };
+
+  const handleSubmitRestock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restockModal) return;
+    const qtyNum = Number.parseFloat(restockModal.requestedQty);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setError(t('Jumlah restock harus lebih dari 0.', 'Restock qty must be greater than 0.'));
+      return;
+    }
+    setSubmittingRestock(true);
+    setError(null);
+    try {
+      const res = await submitGStoreRestockRequest({
+        itemId: restockModal.item.id,
+        requestedQty: qtyNum,
+        note: restockModal.note.trim() || undefined,
+      });
+      setSnapshot(res.snapshot);
+      setRestockModal(null);
+      setNotice(
+        t(
+          `Pengajuan restock "${res.item.name}" (${qtyNum}) berhasil dicatat oleh ${cleanUserName || '-'}. Notice WA: ${res.noticeStatus.waSent}${res.noticeStatus.emailSent ? ', Email terkirim' : ''}.`,
+          `Restock request for "${res.item.name}" (${qtyNum}) recorded by ${cleanUserName || '-'}. WA notice: ${res.noticeStatus.waSent}${res.noticeStatus.emailSent ? ', Email sent' : ''}.`
+        )
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Gagal mengajukan restock.', 'Failed to submit restock request.')
+      );
+    } finally {
+      setSubmittingRestock(false);
     }
   };
 
@@ -794,7 +900,7 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
   return (
     <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-4 pb-8">
       {/* Header */}
-      <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 sm:p-5">
+      <div className="print:hidden rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 sm:p-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-[#C9A227]/15 border border-[#C9A227]/40 flex items-center justify-center shrink-0">
@@ -802,10 +908,13 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
             </div>
             <div className="min-w-0">
               <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
-                Finance · GStore (General Store)
+                {t('Keuangan · GStore (General Store)', 'Finance · GStore (General Store)')}
               </h1>
               <p className="text-xs text-slate-300">
-                Keluar-masuk barang (nama &amp; qty saja) via scan PR/PO/SR atau manual, plus QR pengambilan luar jam kerja
+                {t(
+                  'Keluar-masuk barang, batas minimum stok (min_limit), laporan cetak/CSV, dan QR luar jam kerja',
+                  'Stock in/out tracking, minimum stock limits (min_limit), print/CSV reports, and after-hours QR'
+                )}
               </p>
             </div>
           </div>
@@ -817,7 +926,7 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-purple-400/40 bg-purple-500/15 hover:bg-purple-500/25 px-3 py-2 text-xs font-semibold text-purple-100 cursor-pointer"
             >
               <QrCode className="w-4 h-4" />
-              QR Barang Keluar
+              {t('QR Barang Keluar', 'Stock Out QR')}
             </button>
             <button
               type="button"
@@ -826,31 +935,82 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#2C4E80] bg-[#0B1D39] hover:bg-[#14305A] px-3 py-2 text-xs font-semibold text-slate-100 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Segarkan
+              {t('Segarkan', 'Refresh')}
             </button>
           </div>
         </div>
 
         {/* Summary KPIs */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 mt-4">
           <div className="rounded-xl border border-[#1E3A63] bg-[#091830] px-3 py-2.5">
-            <p className="text-[11px] text-slate-400">Jenis Artikel</p>
+            <p className="text-[11px] text-slate-400">{t('Jenis Artikel', 'Total SKUs')}</p>
             <p className="text-lg font-bold text-white">{snapshot?.summary.totalItems ?? 0}</p>
           </div>
           <div className="rounded-xl border border-[#1E3A63] bg-[#091830] px-3 py-2.5">
-            <p className="text-[11px] text-slate-400">Total Qty Stok</p>
+            <p className="text-[11px] text-slate-400">{t('Total Qty Stok', 'Total Stock Units')}</p>
             <p className="text-lg font-bold text-[#E5C158]">{snapshot?.summary.totalQty ?? 0}</p>
           </div>
           <div className="rounded-xl border border-[#1E3A63] bg-[#091830] px-3 py-2.5">
-            <p className="text-[11px] text-slate-400">Masuk Hari Ini</p>
+            <p className="text-[11px] text-slate-400">{t('Masuk Hari Ini', 'In Today')}</p>
             <p className="text-lg font-bold text-emerald-300">+{snapshot?.summary.todayInQty ?? 0}</p>
           </div>
           <div className="rounded-xl border border-[#1E3A63] bg-[#091830] px-3 py-2.5">
-            <p className="text-[11px] text-slate-400">Keluar Hari Ini</p>
+            <p className="text-[11px] text-slate-400">{t('Keluar Hari Ini', 'Out Today')}</p>
             <p className="text-lg font-bold text-amber-300">-{snapshot?.summary.todayOutQty ?? 0}</p>
+          </div>
+          <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2.5 col-span-2 sm:col-span-1">
+            <p className="text-[11px] text-amber-200">{t('Menipis / Habis', 'Low / Out')}</p>
+            <p className="text-lg font-bold text-white">
+              {(snapshot?.summary.lowStockCount ?? 0) + (snapshot?.summary.outWithLimitCount ?? 0)}
+            </p>
           </div>
         </div>
       </div>
+
+      {/* Low Stock Cooldown Alert Banner */}
+      {snapshot && snapshot.lowStockAlerts.length > 0 && (
+        <div className="print:hidden rounded-2xl border border-amber-400/45 bg-amber-500/10 p-3.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-100">
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>
+                {t(
+                  `Peringatan Stok Minimum: ${snapshot.lowStockAlerts.length} item menyentuh / di bawah min_limit`,
+                  `Minimum Stock Alert: ${snapshot.lowStockAlerts.length} item(s) at or below min_limit`
+                )}
+              </span>
+            </div>
+            <span className="text-[10px] text-amber-200/80">
+              {t('Cooldown notifikasi WA: 6 jam', 'WA alert cooldown: 6 hours')}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {snapshot.lowStockAlerts.slice(0, 6).map((alert) => {
+              const targetItem = snapshot.items.find((i) => i.id === alert.itemId);
+              return (
+                <div
+                  key={alert.itemId}
+                  className="inline-flex items-center gap-2 rounded-lg border border-amber-400/35 bg-[#091830] px-2.5 py-1 text-[11px]"
+                >
+                  <span className="font-semibold text-white">{alert.itemName}</span>
+                  <span className={alert.stockStatus === 'out' ? 'text-rose-300 font-bold' : 'text-amber-300 font-bold'}>
+                    {alert.qty} / {alert.minLimit}
+                  </span>
+                  {targetItem && (
+                    <button
+                      type="button"
+                      onClick={() => openRestockModal(targetItem)}
+                      className="rounded bg-[#C9A227] px-1.5 py-0.5 text-[10px] font-bold text-[#0B1D39] cursor-pointer"
+                    >
+                      {t('Ajukan Restock', 'Request Restock')}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Notices */}
       {error && (
@@ -871,7 +1031,7 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
       )}
 
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-2">
+      <div className="print:hidden flex flex-wrap gap-2">
         <button
           type="button"
           onClick={() => setActiveTab('stock')}
@@ -882,7 +1042,7 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
           }`}
         >
           <Package className="w-3.5 h-3.5" />
-          Stok Barang
+          {t('Stok Barang', 'Stock List')}
         </button>
         {(canIn || canAdjust) && (
           <button
@@ -895,7 +1055,7 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
             }`}
           >
             <ArrowDownToLine className="w-3.5 h-3.5" />
-            Barang Masuk (PR/PO)
+            {t('Barang Masuk (PR/PO)', 'Stock In (PR/PO)')}
           </button>
         )}
         {(canOut || canAdjust) && (
@@ -909,7 +1069,7 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
             }`}
           >
             <ArrowUpFromLine className="w-3.5 h-3.5" />
-            Barang Keluar (SR)
+            {t('Barang Keluar (SR)', 'Stock Out (SR)')}
           </button>
         )}
         <button
@@ -922,46 +1082,75 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
           }`}
         >
           <History className="w-3.5 h-3.5" />
-          Riwayat Keluar-Masuk
+          {t('Riwayat Keluar-Masuk', 'Movement History')}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('report')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border cursor-pointer ${
+            activeTab === 'report'
+              ? 'bg-[#C9A227] border-[#C9A227] text-[#0B1D39]'
+              : 'bg-[#0E2242] border-[#1E3A63] text-slate-200 hover:bg-[#132C52]'
+          }`}
+        >
+          <FileBarChart2 className="w-3.5 h-3.5" />
+          {t('Laporan & Cetak', 'Report & Print')}
         </button>
       </div>
 
       {/* Stock List */}
       {activeTab === 'stock' && (
         <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 space-y-3">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari nama barang / artikel..."
-              className="w-full rounded-xl border border-[#244372] bg-[#091830] pl-9 pr-3 py-2 text-xs text-white placeholder-slate-400 focus:border-[#C9A227] focus:outline-none"
-            />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('Cari nama barang / artikel...', 'Search item name...')}
+                className="w-full rounded-xl border border-[#244372] bg-[#091830] pl-9 pr-3 py-2 text-xs text-white placeholder-slate-400 focus:border-[#C9A227] focus:outline-none"
+              />
+            </div>
+            <label className="min-h-[36px] px-3 rounded-xl border border-[#244372] bg-[#091830] inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={hideZeroNoLimit}
+                onChange={(e) => setHideZeroNoLimit(e.target.checked)}
+                className="accent-[#C9A227]"
+              />
+              <span>
+                {t('Sembunyikan stok 0 tanpa min_limit', 'Hide 0-stock without min_limit')}
+                {hiddenZeroStockCount > 0 ? ` (${hiddenZeroStockCount})` : ''}
+              </span>
+            </label>
           </div>
 
           {loading ? (
             <div className="flex items-center justify-center py-10 text-xs text-slate-300 gap-2">
               <Loader2 className="w-4 h-4 animate-spin" />
-              Memuat stok GStore...
+              {t('Memuat stok GStore...', 'Loading GStore stock...')}
             </div>
           ) : filteredItems.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-400">
-              Belum ada data barang di GStore. Gunakan tab <strong>Barang Masuk (PR/PO)</strong> untuk menambahkan.
+              {t(
+                'Belum ada data barang yang sesuai filter.',
+                'No matching items found.'
+              )}
             </div>
           ) : (
-            <div className="rounded-xl border border-[#1E3A63] overflow-hidden">
+            <div className="rounded-xl border border-[#1E3A63] overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="bg-[#0B1D39] text-slate-300">
                   <tr>
-                    <th className="text-left px-3 py-2.5 font-semibold">Nama Item / Artikel</th>
-                    <th className="text-right px-3 py-2.5 font-semibold w-24">Qty</th>
-                    <th className="text-left px-3 py-2.5 font-semibold hidden sm:table-cell w-52">
-                      Terakhir Oleh &amp; Waktu
+                    <th className="text-left px-3 py-2.5 font-semibold">{t('Nama Item / Artikel', 'Item Name')}</th>
+                    <th className="text-right px-3 py-2.5 font-semibold w-20">Qty</th>
+                    <th className="text-right px-3 py-2.5 font-semibold w-24">min_limit</th>
+                    <th className="text-left px-3 py-2.5 font-semibold w-24">{t('Status', 'Status')}</th>
+                    <th className="text-left px-3 py-2.5 font-semibold hidden md:table-cell w-48">
+                      {t('Terakhir Oleh & Waktu', 'Last Updated By')}
                     </th>
-                    {canAdjust && (
-                      <th className="text-right px-3 py-2.5 font-semibold w-28">Aksi</th>
-                    )}
+                    <th className="text-right px-3 py-2.5 font-semibold w-40">{t('Aksi', 'Actions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1E3A63]/70">
@@ -971,6 +1160,9 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
                       item.updatedAt,
                       item.updatedAtWita
                     );
+                    const status = getItemStockStatus(item);
+                    const showRestockBtn =
+                      status === 'low' || status === 'out' || item.minLimit !== null;
                     return (
                       <tr key={item.id} className="hover:bg-[#132C52]/50">
                         <td className="px-3 py-2.5 text-white font-medium">
@@ -990,23 +1182,23 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
                                 <p className="text-[10px] text-slate-300 mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
                                   {item.lastInDate && (
                                     <span className="text-emerald-300">
-                                      Tgl Masuk: {formatDateIdShort(item.lastInDate)}
+                                      {t('Tgl Masuk', 'In')}: {formatDateIdShort(item.lastInDate)}
                                     </span>
                                   )}
                                   {item.lastOutDate && (
                                     <span className="text-amber-300">
-                                      Tgl Keluar: {formatDateIdShort(item.lastOutDate)}
+                                      {t('Tgl Keluar', 'Out')}: {formatDateIdShort(item.lastOutDate)}
                                     </span>
                                   )}
                                 </p>
                               )}
-                              <p className="sm:hidden text-[10px] text-slate-400 mt-0.5">
-                                {item.updatedByName || 'Tidak tercatat'} · {updatedWita}
+                              <p className="md:hidden text-[10px] text-slate-400 mt-0.5">
+                                {item.updatedByName || '-'} · {updatedWita}
                               </p>
                             </div>
                           )}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-bold text-[#E5C158]">
+                        <td className="px-3 py-2.5 text-right font-bold text-[#E5C158] tabular-nums">
                           {isEditing ? (
                             <input
                               type="number"
@@ -1022,80 +1214,133 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
                             item.qty
                           )}
                         </td>
-                        <td className="px-3 py-2.5 hidden sm:table-cell">
+                        <td className="px-3 py-2.5 text-right text-slate-300 tabular-nums">
+                          {isEditing ? (
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              placeholder="-"
+                              value={editingItem.minLimit}
+                              onChange={(e) =>
+                                setEditingItem({ ...editingItem, minLimit: e.target.value })
+                              }
+                              className="w-20 rounded-lg border border-[#C9A227] bg-[#091830] px-2 py-1 text-right text-xs text-white"
+                            />
+                          ) : item.minLimit !== null && item.minLimit !== undefined ? (
+                            item.minLimit
+                          ) : (
+                            <span className="text-slate-500">-</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                              status === 'out'
+                                ? 'border-rose-400/40 bg-rose-500/20 text-rose-200'
+                                : status === 'low'
+                                  ? 'border-amber-400/40 bg-amber-500/20 text-amber-200'
+                                  : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                            }`}
+                          >
+                            {status === 'out'
+                              ? t('Habis', 'Out')
+                              : status === 'low'
+                                ? t('Menipis', 'Low')
+                                : t('Aman', 'Safe')}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 hidden md:table-cell">
                           <p className="text-[11px] font-semibold text-slate-100 truncate">
-                            {item.updatedByName || 'Tidak tercatat'}
+                            {item.updatedByName || '-'}
                             {item.updatedByDepartment && item.updatedByDepartment !== '-'
                               ? ` (${item.updatedByDepartment})`
                               : ''}
                           </p>
-                          <p className="text-[10px] text-slate-400">Input: {updatedWita}</p>
+                          <p className="text-[10px] text-slate-400">{updatedWita}</p>
                         </td>
-                        {canAdjust && (
-                          <td className="px-3 py-2.5 text-right">
-                            {isEditing ? (
-                              <div className="inline-flex items-center gap-1">
+                        <td className="px-3 py-2.5 text-right">
+                          {isEditing ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={savingEdit}
+                                onClick={() => void handleSaveEdit()}
+                                className="rounded-lg bg-emerald-500 px-2 py-1 text-[11px] font-semibold text-[#071915] cursor-pointer"
+                              >
+                                {t('Simpan', 'Save')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingItem(null)}
+                                className="rounded-lg border border-slate-500/40 px-2 py-1 text-[11px] text-slate-300 cursor-pointer"
+                              >
+                                {t('Batal', 'Cancel')}
+                              </button>
+                            </div>
+                          ) : confirmDeleteId === item.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteItem(item.id)}
+                                className="rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                              >
+                                {t('Hapus', 'Delete')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="rounded-lg border border-slate-500/40 px-2 py-1 text-[11px] text-slate-300 cursor-pointer"
+                              >
+                                {t('Batal', 'Cancel')}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1">
+                              {showRestockBtn && (
                                 <button
                                   type="button"
-                                  disabled={savingEdit}
-                                  onClick={() => void handleSaveEdit()}
-                                  className="rounded-lg bg-emerald-500 px-2 py-1 text-[11px] font-semibold text-[#071915] cursor-pointer"
+                                  onClick={() => openRestockModal(item)}
+                                  title={t('Ajukan Restock', 'Request Restock')}
+                                  className="rounded-lg border border-[#C9A227]/50 bg-[#C9A227]/15 px-2 py-1 text-[10px] font-bold text-[#E5C158] hover:bg-[#C9A227]/25 inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  Simpan
+                                  <ShoppingCart className="w-3 h-3" />
+                                  <span className="hidden lg:inline">{t('Restock', 'Restock')}</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingItem(null)}
-                                  className="rounded-lg border border-slate-500/40 px-2 py-1 text-[11px] text-slate-300 cursor-pointer"
-                                >
-                                  Batal
-                                </button>
-                              </div>
-                            ) : confirmDeleteId === item.id ? (
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeleteItem(item.id)}
-                                  className="rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
-                                >
-                                  Hapus
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="rounded-lg border border-slate-500/40 px-2 py-1 text-[11px] text-slate-300 cursor-pointer"
-                                >
-                                  Batal
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  aria-label="Edit item"
-                                  onClick={() =>
-                                    setEditingItem({
-                                      id: item.id,
-                                      name: item.name,
-                                      qty: String(item.qty),
-                                    })
-                                  }
-                                  className="rounded-lg border border-[#2C4E80] p-1.5 text-slate-200 hover:bg-[#1A3866] cursor-pointer"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Hapus item"
-                                  onClick={() => setConfirmDeleteId(item.id)}
-                                  className="rounded-lg border border-rose-500/35 p-1.5 text-rose-300 hover:bg-rose-500/15 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            )}
-                          </td>
-                        )}
+                              )}
+                              {canAdjust && (
+                                <>
+                                  <button
+                                    type="button"
+                                    aria-label={t('Edit item', 'Edit item')}
+                                    onClick={() =>
+                                      setEditingItem({
+                                        id: item.id,
+                                        name: item.name,
+                                        qty: String(item.qty),
+                                        minLimit:
+                                          item.minLimit !== null && item.minLimit !== undefined
+                                            ? String(item.minLimit)
+                                            : '',
+                                      })
+                                    }
+                                    className="rounded-lg border border-[#2C4E80] p-1.5 text-slate-200 hover:bg-[#1A3866] cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={t('Hapus item', 'Delete item')}
+                                    onClick={() => setConfirmDeleteId(item.id)}
+                                    className="rounded-lg border border-rose-500/35 p-1.5 text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     );
                   })}
@@ -1310,6 +1555,104 @@ export const GStorePanel: React.FC<GStorePanelProps> = ({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Report & Print Tab */}
+      {activeTab === 'report' && <GStoreReportPanel snapshot={snapshot} />}
+
+      {/* Quick Restock Request Modal */}
+      {restockModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 print:hidden">
+          <form
+            onSubmit={(e) => void handleSubmitRestock(e)}
+            className="w-full max-w-md rounded-2xl border border-[#2C4E80] bg-[#0E2242] p-5 space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <ShoppingCart className="w-4 h-4 text-[#E5C158]" />
+                {t('Ajukan Restock General Store', 'Request General Store Restock')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRestockModal(null)}
+                className="rounded-lg p-1 text-slate-300 hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[#1E3A63] bg-[#091830] p-3 text-xs space-y-1">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">{t('Nama Item', 'Item Name')}:</span>
+                <span className="font-bold text-white text-right">{restockModal.item.name}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">{t('Sisa Stok', 'Remaining Stock')}:</span>
+                <span className="font-bold text-amber-300 tabular-nums">{restockModal.item.qty}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">min_limit:</span>
+                <span className="font-semibold text-slate-200 tabular-nums">
+                  {restockModal.item.minLimit ?? '-'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">{t('Pemohon', 'Requester')}:</span>
+                <span className="font-semibold text-emerald-300">
+                  {cleanUserName || '-'} ({cleanUserDept})
+                </span>
+              </div>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold text-slate-300">
+                {t('Jumlah Restock Diajukan', 'Requested Restock Qty')}
+              </span>
+              <input
+                type="number"
+                step="any"
+                min="0.01"
+                required
+                value={restockModal.requestedQty}
+                onChange={(e) =>
+                  setRestockModal({ ...restockModal, requestedQty: e.target.value })
+                }
+                className="w-full rounded-xl border border-[#244372] bg-[#091830] px-3 py-2 text-xs text-white focus:border-[#C9A227] focus:outline-none"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold text-slate-300">
+                {t('Catatan (Opsional)', 'Notes (Optional)')}
+              </span>
+              <input
+                type="text"
+                value={restockModal.note}
+                onChange={(e) => setRestockModal({ ...restockModal, note: e.target.value })}
+                placeholder={t('Contoh: Kebutuhan weekend / event', 'Example: Weekend / event need')}
+                className="w-full rounded-xl border border-[#244372] bg-[#091830] px-3 py-2 text-xs text-white placeholder-slate-400 focus:border-[#C9A227] focus:outline-none"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRestockModal(null)}
+                className="rounded-xl border border-[#2C4E80] bg-[#0B1D39] px-3.5 py-2 text-xs font-semibold text-slate-200 cursor-pointer"
+              >
+                {t('Batal', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={submittingRestock}
+                className="rounded-xl bg-[#C9A227] hover:bg-[#d8b33b] disabled:opacity-60 px-4 py-2 text-xs font-bold text-[#0B1D39] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {submittingRestock && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {t('Kirim Pengajuan Restock', 'Submit Restock Request')}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -144,6 +144,9 @@ import {
 import { buildUserNotifications } from './server/notificationsBuilder.ts';
 import { getDailyGoldPrices } from './server/goldPriceService.ts';
 import { getDailyExchangeRates } from './server/exchangeRateService.ts';
+import { getMataramWeather } from './server/weatherService.ts';
+import { PresenceTracker, type OnlinePresenceStatus } from './server/presenceCore.ts';
+import { ArcadeInviteStore, type ArcadeRoomInvite } from './server/arcadeInvites.ts';
 import { APP_UPDATES } from './src/shared/appUpdates.ts';
 import {
   buildApprovalEmailHtml,
@@ -1297,10 +1300,22 @@ async function startServer() {
   // ============================================================================
   // Username & Password Authentication & Users Access Control API
   // ============================================================================
+  const presenceTracker = new PresenceTracker();
+
   app.get('/api/auth/session', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const { payload } = extractSessionAuth(req);
     const user = payload ? resolveSessionUser(payload) : null;
+    if (user?.isRegistered && user?.isActive) {
+      presenceTracker.touch({
+        userKey: getActorKeyForUser(user),
+        displayName: user.name || user.username || 'Staff',
+        department: user.department,
+        isOwner: user.isOwner,
+        isDepartmentAdmin: user.isDepartmentAdmin,
+        state: 'active',
+      });
+    }
     const needsSetup = usersStore.needsOwnerPasswordSetup();
     const canSeeUsers = Boolean(
       user?.isRegistered && user?.isActive && user.permissions.includes('users')
@@ -1405,6 +1420,11 @@ async function startServer() {
   });
 
   app.post('/api/auth/logout', (req, res) => {
+    const { payload } = extractSessionAuth(req);
+    const user = payload ? resolveSessionUser(payload) : null;
+    if (user) {
+      presenceTracker.remove(getActorKeyForUser(user));
+    }
     clearSessionCookie(res, req);
     res.json({ ok: true });
   });
@@ -1929,12 +1949,58 @@ async function startServer() {
       res.json({
         ok: false,
         date: '',
-        eur: null,
         usd: null,
+        myr: null,
         cny: null,
+        sar: null,
+        eur: null,
+        aud: null,
+        sgd: null,
+        gbp: null,
+        jpy: null,
+        krw: null,
         source: 'open.er-api.com',
       });
     }
+  });
+
+  app.get('/api/weather', async (_req, res) => {
+    try {
+      const weather = await getMataramWeather();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...weather });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Gagal memuat data cuaca.' });
+    }
+  });
+
+  app.post('/api/presence/heartbeat', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const rawState = String(req.body?.state || 'active').toLowerCase();
+    const state: OnlinePresenceStatus = rawState === 'idle' ? 'idle' : 'active';
+    presenceTracker.touch({
+      userKey: getActorKeyForUser(authUser),
+      displayName: authUser.name || authUser.username || 'Staff',
+      department: authUser.department,
+      isOwner: authUser.isOwner,
+      isDepartmentAdmin: authUser.isDepartmentAdmin,
+      state,
+    });
+    res.json({ ok: true, status: state });
+  });
+
+  app.get('/api/presence/online', requireMenuPermission('users'), (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    presenceTracker.touch({
+      userKey: getActorKeyForUser(authUser),
+      displayName: authUser.name || authUser.username || 'Staff',
+      department: authUser.department,
+      isOwner: authUser.isOwner,
+      isDepartmentAdmin: authUser.isDepartmentAdmin,
+      state: 'active',
+    });
+    res.json(presenceTracker.getSnapshot({ includeDetails: true }));
   });
 
   app.post('/api/app-updates/seen', requireRegisteredUser, (req, res) => {
@@ -7796,6 +7862,122 @@ async function startServer() {
     return { waSent, emailSent };
   };
 
+  const dispatchGStoreLowStockAlerts = async (
+    itemIds?: string[]
+  ): Promise<{ sentCount: number; waSent: number }> => {
+    const pending = gstoreStore.collectPendingLowStockAlerts(itemIds);
+    if (!pending.length) return { sentCount: 0, waSent: 0 };
+    const matcher = matchesWaRuleRecipient(
+      'gstore_notice',
+      isGStoreDefaultNoticeUser
+    );
+    const waGateway = foStore.getWaGatewayConfig();
+    const envFallback = {
+      fonnteToken: process.env.FONNTE_TOKEN,
+      webhookUrl: process.env.WA_GATEWAY_URL,
+      webhookToken: process.env.WA_GATEWAY_TOKEN,
+    };
+    const lines = pending.map(
+      (a) =>
+        `• ${a.itemName}: sisa ${a.qty} (min_limit ${a.minLimit}) [${
+          a.stockStatus === 'out' ? 'HABIS' : 'MENIPIS'
+        }]`
+    );
+    const message = [
+      '⚠️ *PERINGATAN STOK GENERAL STORE*',
+      'Item berikut menyentuh / di bawah batas minimum:',
+      ...lines,
+      '',
+      'Notifikasi menggunakan cooldown 6 jam agar tidak spam.',
+    ].join('\n');
+    const leaders = usersStore.findApprovalLeaderPhones(matcher);
+    let waSent = 0;
+    if (leaders.length > 0) {
+      const results = await Promise.allSettled(
+        leaders.map((leader) =>
+          sendDirectWhatsAppText({
+            targetPhone: leader.phone,
+            message,
+            gateway: waGateway,
+            envFallback,
+          })
+        )
+      );
+      waSent = results.filter((r) => r.status === 'fulfilled' && r.value.ok).length;
+    }
+    gstoreStore.markLowStockAlertsSent(pending.map((p) => p.itemId));
+    return { sentCount: pending.length, waSent };
+  };
+
+  const dispatchGStoreRestockNotice = async (params: {
+    itemName: string;
+    qty: number;
+    minLimit: number | null;
+    requestedQty: number;
+    actor: GStoreActor;
+    timeWita: string;
+    note?: string;
+  }): Promise<{ waSent: number; emailSent: boolean }> => {
+    const matcher = matchesWaRuleRecipient(
+      'gstore_notice',
+      isGStoreDefaultNoticeUser
+    );
+    const waGateway = foStore.getWaGatewayConfig();
+    const envFallback = {
+      fonnteToken: process.env.FONNTE_TOKEN,
+      webhookUrl: process.env.WA_GATEWAY_URL,
+      webhookToken: process.env.WA_GATEWAY_TOKEN,
+    };
+    const message = [
+      '📦 *PENGAJUAN RESTOCK GENERAL STORE*',
+      `Item: ${params.itemName}`,
+      `Sisa Stok: ${params.qty}`,
+      `Min Limit: ${params.minLimit ?? '-'}`,
+      `Qty Diajukan: ${params.requestedQty}`,
+      `Pemohon: ${params.actor.displayName} (${params.actor.department})`,
+      `Waktu: ${params.timeWita} WITA`,
+      params.note ? `Catatan: ${params.note}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const leaders = usersStore.findApprovalLeaderPhones(matcher);
+    let waSent = 0;
+    if (leaders.length > 0) {
+      const results = await Promise.allSettled(
+        leaders.map((leader) =>
+          sendDirectWhatsAppText({
+            targetPhone: leader.phone,
+            message,
+            gateway: waGateway,
+            envFallback,
+          })
+        )
+      );
+      waSent = results.filter((r) => r.status === 'fulfilled' && r.value.ok).length;
+    }
+    let emailSent = false;
+    const cfg = usersStore.getApprovalEmailConfig();
+    if (cfg.enabled && cfg.scriptUrl && isValidAppsScriptUrl(cfg.scriptUrl)) {
+      const emailTargets = usersStore
+        .findApprovalLeaderEmails(matcher)
+        .map((e) => e.email);
+      if (emailTargets.length > 0) {
+        const emRes = await sendViaApprovalAppsScript({
+          config: cfg,
+          to: emailTargets,
+          subject: `[GStore Restock] ${params.itemName} — oleh ${params.actor.displayName}`,
+          htmlBody: `<pre style="font-family:sans-serif;white-space:pre-wrap">${message
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')}</pre>`,
+          textBody: message,
+        });
+        emailSent = Boolean(emRes.ok);
+      }
+    }
+    return { waSent, emailSent };
+  };
+
   app.get('/api/finance/gstore/state', gstoreAnyGuard, (_req, res) => {
     res.json({ ok: true, snapshot: gstoreStore.getSnapshot() });
   });
@@ -7901,7 +8083,9 @@ async function startServer() {
           portalUrl: resolveRequestOrigin(req),
         });
       }
-      res.status(201).json({ ok: true, ...result, noticeStatus });
+      const lowStockRes = await dispatchGStoreLowStockAlerts(result.affectedItemIds);
+      if (lowStockRes.waSent > 0) noticeStatus.waSent += lowStockRes.waSent;
+      res.status(201).json({ ok: true, ...result, snapshot: gstoreStore.getSnapshot(), noticeStatus });
     } catch (err) {
       res.status(400).json({
         error:
@@ -7941,7 +8125,9 @@ async function startServer() {
         note,
         portalUrl: resolveRequestOrigin(req),
       });
-      res.status(201).json({ ok: true, ...result, noticeStatus });
+      const lowStockRes = await dispatchGStoreLowStockAlerts(result.affectedItemIds);
+      if (lowStockRes.waSent > 0) noticeStatus.waSent += lowStockRes.waSent;
+      res.status(201).json({ ok: true, ...result, snapshot: gstoreStore.getSnapshot(), noticeStatus });
     } catch (err) {
       res.status(400).json({
         error:
@@ -7950,25 +8136,85 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/finance/gstore/items/:id', gstoreAdjustGuard, (req, res) => {
+  app.patch('/api/finance/gstore/items/:id', gstoreAdjustGuard, async (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;
     try {
       const id = decodeURIComponent(String(req.params.id || '').trim());
-      const snapshot = gstoreStore.updateItem(
+      const hasMinLimit =
+        req.body &&
+        (Object.prototype.hasOwnProperty.call(req.body, 'minLimit') ||
+          Object.prototype.hasOwnProperty.call(req.body, 'min_limit'));
+      const rawMinLimit = hasMinLimit
+        ? Object.prototype.hasOwnProperty.call(req.body, 'minLimit')
+          ? req.body.minLimit
+          : req.body.min_limit
+        : undefined;
+      gstoreStore.updateItem(
         id,
         {
           name: typeof req.body?.name === 'string' ? req.body.name : undefined,
           qty: typeof req.body?.qty === 'number' ? req.body.qty : undefined,
+          ...(hasMinLimit
+            ? {
+                minLimit:
+                  rawMinLimit === null || rawMinLimit === ''
+                    ? null
+                    : Number(rawMinLimit),
+              }
+            : {}),
         },
         toGStoreActor(authUser)
       );
+      await dispatchGStoreLowStockAlerts([id]);
+      const snapshot = gstoreStore.getSnapshot();
       void gstoreStore.autoSyncToGoogleSheetsIfEnabled();
       res.json({ ok: true, snapshot });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Gagal memperbarui item GStore.',
+      });
+    }
+  });
+
+  app.post('/api/finance/gstore/restock-request', gstoreAnyGuard, async (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    try {
+      const itemId = String(req.body?.itemId || '').trim();
+      if (!itemId) {
+        res.status(400).json({ error: 'Item tidak valid.' });
+        return;
+      }
+      const requestedQtyRaw = Number(req.body?.requestedQty);
+      const requestedQty =
+        Number.isFinite(requestedQtyRaw) && requestedQtyRaw > 0
+          ? requestedQtyRaw
+          : undefined;
+      const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+      const actor = toGStoreActor(authUser);
+      const result = gstoreStore.recordRestockRequest({
+        itemId,
+        requestedQty,
+        note,
+        actor,
+      });
+      const noticeStatus = await dispatchGStoreRestockNotice({
+        itemName: result.item.name,
+        qty: result.item.qty,
+        minLimit: result.item.minLimit,
+        requestedQty: result.log.delta,
+        actor,
+        timeWita: result.log.timeWita,
+        note: result.log.note,
+      });
+      void gstoreStore.autoSyncToGoogleSheetsIfEnabled();
+      res.status(201).json({ ok: true, ...result, noticeStatus });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengajukan restock GStore.',
       });
     }
   });
@@ -8116,6 +8362,140 @@ async function startServer() {
     }
   };
 
+  const arcadeInviteStore = new ArcadeInviteStore();
+
+  const sendArcadeInvitePush = (targetUserId: string, invite: ArcadeRoomInvite) => {
+    const payload = JSON.stringify({
+      type: 'arcade:invite',
+      invite,
+      serverNow: Date.now(),
+    });
+    for (const client of arcadeWsClients) {
+      if (client.userId === targetUserId && client.ws.readyState === WebSocket.OPEN) {
+        try {
+          client.ws.send(payload);
+        } catch {
+          // Ignore closed socket
+        }
+      }
+    }
+  };
+
+  const broadcastArcadeInviteStatus = (roomCode: string) => {
+    const upperCode = roomCode.trim().toUpperCase();
+    const outgoing = arcadeInviteStore.listOutgoingForRoom(upperCode);
+    const memberIds = new Set(arcadeStore.getRoomMemberIds(upperCode));
+    const payload = JSON.stringify({
+      type: 'arcade:invite_status',
+      roomCode: upperCode,
+      outgoing,
+      serverNow: Date.now(),
+    });
+    for (const client of arcadeWsClients) {
+      if (
+        (client.roomCode === upperCode || memberIds.has(client.userId)) &&
+        client.ws.readyState === WebSocket.OPEN
+      ) {
+        try {
+          client.ws.send(payload);
+        } catch {
+          // Ignore closed socket
+        }
+      }
+    }
+  };
+
+  const getOnlineArcadeUsers = (viewerUserId: string, roomCode?: string) => {
+    const snap = presenceTracker.getSnapshot({ includeDetails: true });
+    const outgoing = roomCode ? arcadeInviteStore.listOutgoingForRoom(roomCode) : [];
+    const latestInviteByUser = new Map<string, ArcadeRoomInvite>();
+    for (const inv of outgoing) {
+      if (!latestInviteByUser.has(inv.inviteeUserId)) {
+        latestInviteByUser.set(inv.inviteeUserId, inv);
+      }
+    }
+    return snap.users.map((u) => {
+      const rm = arcadeStore.getUserRoomStatus(u.id);
+      const inv = latestInviteByUser.get(u.id);
+      return {
+        userId: u.id,
+        displayName: u.displayName,
+        department: u.department,
+        roleLabel: u.roleLabel,
+        status: u.status,
+        lastActivityWita: u.lastActivityWita,
+        arcadeState: rm.arcadeState,
+        currentRoomCode: rm.currentRoomCode,
+        currentGame: rm.currentGame,
+        isMe: u.id === viewerUserId,
+        inviteStatus: inv?.status,
+      };
+    });
+  };
+
+  const createAndPushInvites = (params: {
+    roomCode: string;
+    inviter: ResolvedSessionUser;
+    targetUserIds: string[];
+  }) => {
+    const rawRoom = arcadeStore.getRawRoom(params.roomCode);
+    if (!rawRoom) throw new Error('Room tidak ditemukan.');
+    if (rawRoom.status !== 'lobby') {
+      throw new Error('Undangan hanya bisa dikirim saat room masih di lobby.');
+    }
+    const inviterId = getActorKeyForUser(params.inviter);
+    if (!rawRoom.players.some((p) => p.userId === inviterId)) {
+      throw new Error('Hanya anggota room yang dapat mengirim undangan.');
+    }
+    if (rawRoom.players.length >= rawRoom.maxPlayers) {
+      throw new Error(`Room sudah penuh (maks. ${rawRoom.maxPlayers} pemain).`);
+    }
+    const onlineSnap = presenceTracker.getSnapshot({ includeDetails: true });
+    const onlineById = new Map(onlineSnap.users.map((u) => [u.id, u]));
+    const memberIds = rawRoom.players.map((p) => p.userId);
+
+    const created: ArcadeRoomInvite[] = [];
+    const errors: string[] = [];
+    const uniqueTargets = Array.from(
+      new Set(params.targetUserIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean))
+    ).slice(0, 12);
+
+    for (const targetId of uniqueTargets) {
+      const targetUser = onlineById.get(targetId);
+      if (!targetUser) {
+        errors.push('Karyawan yang dipilih sedang offline.');
+        continue;
+      }
+      try {
+        const inv = arcadeInviteStore.createInvite({
+          roomCode: rawRoom.code,
+          game: rawRoom.game,
+          inviter: {
+            userId: inviterId,
+            name: params.inviter.name || params.inviter.username || 'Karyawan',
+            department: params.inviter.department || '-',
+          },
+          invitee: {
+            userId: targetUser.id,
+            name: targetUser.displayName,
+            department: targetUser.department || '-',
+          },
+          roomMemberIds: memberIds,
+        });
+        created.push(inv);
+        sendArcadeInvitePush(targetUser.id, inv);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : 'Gagal membuat undangan.');
+      }
+    }
+    broadcastArcadeInviteStatus(rawRoom.code);
+    return {
+      invites: created,
+      outgoing: arcadeInviteStore.listOutgoingForRoom(rawRoom.code),
+      errors,
+    };
+  };
+
   // Serve self-hosted Tebak Gambar SVG illustrations (zero hotlink/broken link)
   app.get('/api/arcade/assets/:packKey/:itemId', (req, res) => {
     const packKey = decodeURIComponent(String(req.params.packKey || '')).slice(0, 80);
@@ -8170,9 +8550,147 @@ async function startServer() {
     try {
       const room = arcadeStore.createRoom(toArcadePlayer(authUser, access.clientIp), game);
       broadcastArcadeRoom(room.code);
-      res.json({ ok: true, room });
+      const inviteIds: string[] = Array.isArray(req.body?.inviteUserIds)
+        ? req.body.inviteUserIds.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+      let invites: ArcadeRoomInvite[] = [];
+      if (inviteIds.length > 0) {
+        const resInv = createAndPushInvites({
+          roomCode: room.code,
+          inviter: authUser,
+          targetUserIds: inviteIds,
+        });
+        invites = resInv.invites;
+      }
+      res.json({ ok: true, room, invites });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat room.' });
+    }
+  });
+
+  app.get('/api/arcade/online-users', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const userId = getActorKeyForUser(authUser);
+    presenceTracker.touch({
+      userKey: userId,
+      displayName: authUser.name || authUser.username || 'Staff',
+      department: authUser.department,
+      isOwner: authUser.isOwner,
+      isDepartmentAdmin: authUser.isDepartmentAdmin,
+      state: 'active',
+    });
+    const roomCode = typeof req.query.roomCode === 'string' ? req.query.roomCode.trim().toUpperCase() : undefined;
+    res.json({
+      ok: true,
+      users: getOnlineArcadeUsers(userId, roomCode),
+      serverNow: Date.now(),
+    });
+  });
+
+  app.get('/api/arcade/invites', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const userId = getActorKeyForUser(authUser);
+    const expired = arcadeInviteStore.prune();
+    for (const roomCode of new Set(expired.map((e) => e.roomCode))) {
+      broadcastArcadeInviteStatus(roomCode);
+    }
+    const roomCode = typeof req.query.roomCode === 'string' ? req.query.roomCode.trim().toUpperCase() : undefined;
+    res.json({
+      ok: true,
+      incoming: arcadeInviteStore.listIncomingForUser(userId),
+      outgoing: roomCode ? arcadeInviteStore.listOutgoingForRoom(roomCode) : [],
+      serverNow: Date.now(),
+    });
+  });
+
+  app.post('/api/arcade/invites', requireRegisteredUser, (req, res) => {
+    const access = getArcadeAccessForReq(req);
+    if (!access.allowed) {
+      res.status(403).json({ error: access.reason, access });
+      return;
+    }
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const roomCode = String(req.body?.roomCode || '').trim().toUpperCase();
+    const targetUserIds: string[] = Array.isArray(req.body?.targetUserIds)
+      ? req.body.targetUserIds.filter((id: unknown): id is string => typeof id === 'string')
+      : typeof req.body?.targetUserId === 'string' && req.body.targetUserId.trim()
+        ? [req.body.targetUserId.trim()]
+        : [];
+    if (!roomCode || targetUserIds.length === 0) {
+      res.status(400).json({ error: 'Kode room dan target karyawan wajib dipilih.' });
+      return;
+    }
+    try {
+      const result = createAndPushInvites({
+        roomCode,
+        inviter: authUser,
+        targetUserIds,
+      });
+      res.json({ ok: true, ...result, serverNow: Date.now() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengirim undangan.' });
+    }
+  });
+
+  app.post('/api/arcade/invites/:inviteId/respond', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const userId = getActorKeyForUser(authUser);
+    const inviteId = String(req.params.inviteId || '').trim();
+    const decision = String(req.body?.decision || '').toLowerCase();
+    if (decision !== 'accept' && decision !== 'decline') {
+      res.status(400).json({ error: 'Keputusan undangan tidak valid.' });
+      return;
+    }
+    try {
+      const existing = arcadeInviteStore.getInvite(inviteId);
+      if (!existing) {
+        res.status(404).json({ error: 'Undangan tidak ditemukan atau sudah kedaluwarsa.' });
+        return;
+      }
+      if (existing.inviteeUserId !== userId) {
+        res.status(403).json({ error: 'Undangan ini bukan untuk akun Anda.' });
+        return;
+      }
+      if (existing.status !== 'pending') {
+        res.status(400).json({
+          error:
+            existing.status === 'expired'
+              ? 'Undangan sudah kedaluwarsa.'
+              : 'Undangan sudah direspons sebelumnya.',
+        });
+        return;
+      }
+
+      if (decision === 'accept') {
+        const access = getArcadeAccessForReq(req);
+        if (!access.allowed) {
+          res.status(403).json({ error: access.reason, access });
+          return;
+        }
+        const room = arcadeStore.joinRoom(
+          existing.roomCode,
+          toArcadePlayer(authUser, access.clientIp)
+        );
+        const invite = arcadeInviteStore.markResponse({
+          inviteId,
+          responderUserId: userId,
+          decision: 'accept',
+        });
+        broadcastArcadeRoom(room.code);
+        broadcastArcadeInviteStatus(room.code);
+        res.json({ ok: true, invite, room, serverNow: Date.now() });
+        return;
+      }
+
+      const invite = arcadeInviteStore.markResponse({
+        inviteId,
+        responderUserId: userId,
+        decision: 'decline',
+      });
+      broadcastArcadeInviteStatus(invite.roomCode);
+      res.json({ ok: true, invite, serverNow: Date.now() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal merespons undangan.' });
     }
   });
 
@@ -8234,8 +8752,12 @@ async function startServer() {
     const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
     const userId = getActorKeyForUser(authUser);
     const code = String(req.params.code || '').toUpperCase();
-    arcadeStore.leaveRoom(code, userId);
+    const remaining = arcadeStore.leaveRoom(code, userId);
+    if (!remaining) {
+      arcadeInviteStore.expireRoomInvites(code);
+    }
     broadcastArcadeRoom(code);
+    broadcastArcadeInviteStatus(code);
     res.json({ ok: true });
   });
 
@@ -8250,7 +8772,9 @@ async function startServer() {
     const code = String(req.params.code || '').toUpperCase();
     try {
       const room = arcadeStore.startMatch(code, userId);
+      arcadeInviteStore.expireRoomInvites(room.code);
       broadcastArcadeRoom(room.code);
+      broadcastArcadeInviteStatus(room.code);
       res.json({ ok: true, room });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memulai game.' });
@@ -8350,8 +8874,36 @@ async function startServer() {
       mealWindows: Array.isArray(req.body?.mealWindows)
         ? req.body.mealWindows
         : undefined,
+      geoFence:
+        req.body?.geoFence && typeof req.body.geoFence === 'object'
+          ? req.body.geoFence
+          : undefined,
     });
     res.json({ ok: true, config: cfg });
+  });
+
+  app.post('/api/arcade/geo', requireRegisteredUser, (req, res) => {
+    const authUser = (req as express.Request & { authUser: ResolvedSessionUser }).authUser;
+    const isAdmin =
+      authUser.isOwner ||
+      (Array.isArray(authUser.permissions) && authUser.permissions.includes('users'));
+    const lat = Number(req.body?.lat);
+    const lng = Number(req.body?.lng);
+    const accuracyMeters = Number(req.body?.accuracyMeters);
+    const timestampMs = Number(req.body?.timestampMs);
+    const override = Boolean(req.body?.override);
+    const geoStatus = arcadeStore.recordGeoCheck(
+      getActorKeyForUser(authUser),
+      {
+        lat: Number.isFinite(lat) ? lat : undefined,
+        lng: Number.isFinite(lng) ? lng : undefined,
+        accuracyMeters: Number.isFinite(accuracyMeters) ? accuracyMeters : undefined,
+        timestampMs: Number.isFinite(timestampMs) ? timestampMs : undefined,
+        override,
+      },
+      { allowAdminOverride: isAdmin }
+    );
+    res.json({ ok: true, geoStatus });
   });
 
   app.post('/api/arcade/packs/rotate', requireMenuPermission('users'), async (_req, res) => {
@@ -11186,11 +11738,16 @@ async function startServer() {
         };
         sendSync();
 
+        let lastPttSpeakingAt = 0;
         ws.on('message', (raw) => {
           try {
             const msg = JSON.parse(String(raw || '{}')) as {
               type?: string;
               roomCode?: string;
+              speaking?: boolean;
+              targetUserId?: string;
+              signal?: unknown;
+              displayName?: string;
             };
             if (msg.type === 'subscribe') {
               client.roomCode = msg.roomCode
@@ -11199,6 +11756,44 @@ async function startServer() {
               sendSync();
             } else if (msg.type === 'ping') {
               ws.send(JSON.stringify({ type: 'pong', now: Date.now() }));
+            } else if (msg.type === 'ptt:speaking') {
+              const now = Date.now();
+              if (now - lastPttSpeakingAt < 120) return;
+              lastPttSpeakingAt = now;
+              const targetRoom = client.roomCode || (msg.roomCode ? String(msg.roomCode).trim().toUpperCase() : '');
+              if (!targetRoom) return;
+              const payload = JSON.stringify({
+                type: 'ptt:speaking',
+                roomCode: targetRoom,
+                userId: client.userId,
+                displayName: user.name,
+                speaking: Boolean(msg.speaking),
+                at: now,
+              });
+              for (const peer of arcadeWsClients) {
+                if (peer.roomCode === targetRoom && peer.ws.readyState === WebSocket.OPEN) {
+                  peer.ws.send(payload);
+                }
+              }
+            } else if (msg.type === 'ptt:signal') {
+              const targetRoom = client.roomCode || (msg.roomCode ? String(msg.roomCode).trim().toUpperCase() : '');
+              if (!targetRoom || !msg.targetUserId) return;
+              const payload = JSON.stringify({
+                type: 'ptt:signal',
+                roomCode: targetRoom,
+                fromUserId: client.userId,
+                fromName: user.name,
+                signal: msg.signal,
+              });
+              for (const peer of arcadeWsClients) {
+                if (
+                  peer.roomCode === targetRoom &&
+                  peer.userId === msg.targetUserId &&
+                  peer.ws.readyState === WebSocket.OPEN
+                ) {
+                  peer.ws.send(payload);
+                }
+              }
             }
           } catch {
             // Ignore malformed client message

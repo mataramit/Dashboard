@@ -15,11 +15,17 @@ export interface GStoreActor {
   department: string;
 }
 
+export type GStoreStockStatus = 'safe' | 'low' | 'out';
+
 export interface GStoreItem {
   id: string;
   name: string;
   normalizedName: string;
   qty: number;
+  /** Optional minimum stock limit (`null` means no limit configured). */
+  minLimit: number | null;
+  /** Computed server-side: `out` (qty===0), `low` (qty>0 && qty<=minLimit), else `safe`. */
+  stockStatus?: GStoreStockStatus;
   lastInDate?: string;
   lastOutDate?: string;
   createdAt: string;
@@ -30,7 +36,7 @@ export interface GStoreItem {
   updatedByKey?: string;
 }
 
-export type GStoreLogAction = 'in' | 'out' | 'adjust' | 'delete';
+export type GStoreLogAction = 'in' | 'out' | 'adjust' | 'delete' | 'restock_request';
 export type GStoreLogSource = 'manual' | 'doc_pr_po' | 'doc_sr' | 'qr';
 
 export interface GStoreLog {
@@ -51,10 +57,21 @@ export interface GStoreLog {
   isAfterHours?: boolean;
 }
 
+export interface GStoreLowStockAlert {
+  itemId: string;
+  itemName: string;
+  qty: number;
+  minLimit: number;
+  stockStatus: 'low' | 'out';
+  cooldownActive: boolean;
+  lastAlertAt?: string;
+}
+
 export interface GStoreDatabaseState {
   version: number;
   items: GStoreItem[];
   logs: GStoreLog[];
+  lowStockAlertSentAt?: Record<string, string>;
   sheetsSync?: SheetsSyncStoredConfig;
 }
 
@@ -63,12 +80,16 @@ export interface GStoreSnapshot {
   isAfterHoursNow: boolean;
   items: GStoreItem[];
   logs: GStoreLog[];
+  lowStockAlerts: GStoreLowStockAlert[];
   summary: {
     totalItems: number;
     totalQty: number;
     todayInQty: number;
     todayOutQty: number;
     afterHoursOutCount: number;
+    lowStockCount: number;
+    outWithLimitCount: number;
+    outNoLimitCount: number;
   };
   sheetsSync?: SheetsSyncPublicConfig;
 }
@@ -84,6 +105,26 @@ const DEFAULT_GSTORE_SHEETS_URL =
   'https://script.google.com/macros/s/AKfycbyRq0C1rOQxgA261IQM_aQp0fL2k6cQpPfwuoygOG--Xhbiaf99ECOjrQAlhFRxems__w/exec';
 const MAX_ITEMS = 1200;
 const MAX_LOGS = 1500;
+export const GSTORE_LOW_STOCK_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours anti-spam cooldown
+
+export function computeGStoreStockStatus(
+  qty: number,
+  minLimit: number | null | undefined
+): GStoreStockStatus {
+  const safeQty = Number.isFinite(qty) ? qty : 0;
+  if (safeQty <= 0) return 'out';
+  if (typeof minLimit === 'number' && Number.isFinite(minLimit) && minLimit >= 0 && safeQty <= minLimit) {
+    return 'low';
+  }
+  return 'safe';
+}
+
+export function sanitizeMinLimit(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.min(999_999, Math.round(num * 100) / 100);
+}
 
 function formatDateIdFromIso(isoDate?: string): string {
   if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return '-';
@@ -270,6 +311,7 @@ function createEmptyState(): GStoreDatabaseState {
     version: 1,
     items: [],
     logs: [],
+    lowStockAlertSentAt: {},
     sheetsSync: resolveDefaultGStoreSheetsSync(undefined),
   };
 }
@@ -294,6 +336,7 @@ function normalizeGStoreItem(raw: unknown): GStoreItem | null {
   if (!id || !name) return null;
   const qtyNum = Number(obj.qty);
   const qty = Number.isFinite(qtyNum) && qtyNum >= 0 ? Math.round(qtyNum * 100) / 100 : 0;
+  const minLimit = sanitizeMinLimit(obj.minLimit ?? obj.min_limit);
   const updatedAt = sanitizeText(obj.updatedAt, 60) || new Date().toISOString();
   const createdAt = sanitizeText(obj.createdAt, 60) || updatedAt;
   return {
@@ -301,6 +344,8 @@ function normalizeGStoreItem(raw: unknown): GStoreItem | null {
     name,
     normalizedName: sanitizeText(obj.normalizedName, 160) || normalizeGStoreItemName(name),
     qty,
+    minLimit,
+    stockStatus: computeGStoreStockStatus(qty, minLimit),
     lastInDate: /^\d{4}-\d{2}-\d{2}$/.test(String(obj.lastInDate || ''))
       ? String(obj.lastInDate)
       : undefined,
@@ -324,7 +369,10 @@ function normalizeGStoreLog(raw: unknown): GStoreLog | null {
   if (!id || !itemName) return null;
   const rawAction = String(obj.action || 'in');
   const action: GStoreLogAction =
-    rawAction === 'out' || rawAction === 'adjust' || rawAction === 'delete'
+    rawAction === 'out' ||
+    rawAction === 'adjust' ||
+    rawAction === 'delete' ||
+    rawAction === 'restock_request'
       ? rawAction
       : 'in';
   const rawSource = String(obj.source || 'manual');
@@ -385,8 +433,19 @@ export class GStoreStore {
     if (options?.initialState && Array.isArray(options.initialState.items)) {
       this.state = {
         version: 1,
-        items: options.initialState.items,
-        logs: Array.isArray(options.initialState.logs) ? options.initialState.logs : [],
+        items: options.initialState.items
+          .map(normalizeGStoreItem)
+          .filter((x): x is GStoreItem => x !== null),
+        logs: Array.isArray(options.initialState.logs)
+          ? options.initialState.logs
+              .map(normalizeGStoreLog)
+              .filter((x): x is GStoreLog => x !== null)
+          : [],
+        lowStockAlertSentAt:
+          options.initialState.lowStockAlertSentAt &&
+          typeof options.initialState.lowStockAlertSentAt === 'object'
+            ? options.initialState.lowStockAlertSentAt
+            : {},
         sheetsSync: resolveDefaultGStoreSheetsSync(options.initialState.sheetsSync),
       };
     } else if (!this.skipDisk) {
@@ -404,8 +463,20 @@ export class GStoreStore {
       ) as Partial<GStoreDatabaseState>;
       return {
         version: 1,
-        items: Array.isArray(raw.items) ? raw.items : [],
-        logs: Array.isArray(raw.logs) ? raw.logs : [],
+        items: Array.isArray(raw.items)
+          ? raw.items
+              .map(normalizeGStoreItem)
+              .filter((x): x is GStoreItem => x !== null)
+          : [],
+        logs: Array.isArray(raw.logs)
+          ? raw.logs
+              .map(normalizeGStoreLog)
+              .filter((x): x is GStoreLog => x !== null)
+          : [],
+        lowStockAlertSentAt:
+          raw.lowStockAlertSentAt && typeof raw.lowStockAlertSentAt === 'object'
+            ? raw.lowStockAlertSentAt
+            : {},
         sheetsSync: resolveDefaultGStoreSheetsSync(raw.sheetsSync),
       };
     } catch {
@@ -435,9 +506,19 @@ export class GStoreStore {
 
   getSnapshot(includeSheetsConfig = false): GStoreSnapshot {
     const now = getGStoreWitaNow();
-    const sortedItems = [...this.state.items].sort((a, b) =>
-      a.name.localeCompare(b.name, 'id', { sensitivity: 'base' })
-    );
+    const nowMs = Date.now();
+    const alertMap = this.state.lowStockAlertSentAt || {};
+    const sortedItems = [...this.state.items]
+      .map((it) => {
+        const minLimit = sanitizeMinLimit(it.minLimit);
+        return {
+          ...it,
+          minLimit,
+          stockStatus: computeGStoreStockStatus(it.qty, minLimit),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+
     const todayPrefix = now.iso.slice(0, 10);
     let todayInQty = 0;
     let todayOutQty = 0;
@@ -451,11 +532,56 @@ export class GStoreStore {
         }
       }
     }
+
+    let lowStockCount = 0;
+    let outWithLimitCount = 0;
+    let outNoLimitCount = 0;
+    const lowStockAlerts: GStoreLowStockAlert[] = [];
+
+    for (const it of sortedItems) {
+      if (it.stockStatus === 'low' && it.minLimit !== null) {
+        lowStockCount += 1;
+        const lastAlertAt = alertMap[it.id];
+        const lastMs = lastAlertAt ? Date.parse(lastAlertAt) : NaN;
+        const cooldownActive =
+          Number.isFinite(lastMs) && nowMs - lastMs < GSTORE_LOW_STOCK_COOLDOWN_MS;
+        lowStockAlerts.push({
+          itemId: it.id,
+          itemName: it.name,
+          qty: it.qty,
+          minLimit: it.minLimit,
+          stockStatus: 'low',
+          cooldownActive,
+          lastAlertAt,
+        });
+      } else if (it.stockStatus === 'out') {
+        if (it.minLimit !== null) {
+          outWithLimitCount += 1;
+          const lastAlertAt = alertMap[it.id];
+          const lastMs = lastAlertAt ? Date.parse(lastAlertAt) : NaN;
+          const cooldownActive =
+            Number.isFinite(lastMs) && nowMs - lastMs < GSTORE_LOW_STOCK_COOLDOWN_MS;
+          lowStockAlerts.push({
+            itemId: it.id,
+            itemName: it.name,
+            qty: it.qty,
+            minLimit: it.minLimit,
+            stockStatus: 'out',
+            cooldownActive,
+            lastAlertAt,
+          });
+        } else {
+          outNoLimitCount += 1;
+        }
+      }
+    }
+
     return {
       todayDate: now.dateStr,
       isAfterHoursNow: isGStoreAfterHoursWita(),
       items: sortedItems,
-      logs: this.state.logs.slice(0, 200),
+      logs: this.state.logs.slice(0, 500),
+      lowStockAlerts,
       summary: {
         totalItems: sortedItems.length,
         totalQty:
@@ -465,11 +591,34 @@ export class GStoreStore {
         todayInQty: Math.round(todayInQty * 100) / 100,
         todayOutQty: Math.round(todayOutQty * 100) / 100,
         afterHoursOutCount,
+        lowStockCount,
+        outWithLimitCount,
+        outNoLimitCount,
       },
       ...(includeSheetsConfig
         ? { sheetsSync: toPublicSheetsSync(this.state.sheetsSync) }
         : {}),
     };
+  }
+
+  collectPendingLowStockAlerts(itemIds?: string[]): GStoreLowStockAlert[] {
+    const snap = this.getSnapshot();
+    const idSet = itemIds && itemIds.length > 0 ? new Set(itemIds) : null;
+    return snap.lowStockAlerts.filter((a) => {
+      if (idSet && !idSet.has(a.itemId)) return false;
+      return !a.cooldownActive;
+    });
+  }
+
+  markLowStockAlertsSent(itemIds: string[]): void {
+    if (!itemIds.length) return;
+    const nowIso = new Date().toISOString();
+    const map = { ...(this.state.lowStockAlertSentAt || {}) };
+    for (const id of itemIds) {
+      map[id] = nowIso;
+    }
+    this.state.lowStockAlertSentAt = map;
+    this.persist();
   }
 
   recordBatchIn(params: {
@@ -516,6 +665,8 @@ export class GStoreStore {
           name: entry.name,
           normalizedName: normalized,
           qty: entry.qty,
+          minLimit: null,
+          stockStatus: computeGStoreStockStatus(entry.qty, null),
           lastInDate: transactionDate,
           createdAt: now.iso,
           updatedAt: now.iso,
@@ -526,6 +677,15 @@ export class GStoreStore {
         };
         this.state.items.unshift(existing);
       }
+      // Clear cooldown when stock is replenished safely above minLimit
+      if (
+        existing.minLimit !== null &&
+        existing.qty > existing.minLimit &&
+        this.state.lowStockAlertSentAt?.[existing.id]
+      ) {
+        delete this.state.lowStockAlertSentAt[existing.id];
+      }
+      existing.stockStatus = computeGStoreStockStatus(existing.qty, existing.minLimit);
 
       this.state.logs.unshift({
         id: randomId('glog'),
@@ -573,6 +733,7 @@ export class GStoreStore {
     transactionDate: string;
     isAfterHours: boolean;
     timeWita: string;
+    affectedItemIds: string[];
     snapshot: GStoreSnapshot;
   } {
     const actor = assertValidActor(params.actor);
@@ -589,6 +750,7 @@ export class GStoreStore {
     const isAfterHours = isGStoreAfterHoursWita(nowDate);
     const cleanNote = sanitizeText(params.note, 200);
 
+    const affectedItemIds: string[] = [];
     for (const entry of cleaned) {
       const normalized = normalizeGStoreItemName(entry.name);
       if (!normalized) continue;
@@ -600,6 +762,8 @@ export class GStoreStore {
           name: entry.name,
           normalizedName: normalized,
           qty: 0,
+          minLimit: null,
+          stockStatus: 'out',
           lastOutDate: transactionDate,
           createdAt: now.iso,
           updatedAt: now.iso,
@@ -614,6 +778,8 @@ export class GStoreStore {
           0,
           Math.round((existing.qty - entry.qty) * 100) / 100
         );
+        existing.minLimit = sanitizeMinLimit(existing.minLimit);
+        existing.stockStatus = computeGStoreStockStatus(existing.qty, existing.minLimit);
         existing.lastOutDate = transactionDate;
         existing.updatedAt = now.iso;
         existing.updatedAtWita = now.timeStr;
@@ -621,6 +787,7 @@ export class GStoreStore {
         existing.updatedByDepartment = actor.department;
         existing.updatedByKey = actor.userKey;
       }
+      affectedItemIds.push(existing.id);
 
       this.state.logs.unshift({
         id: randomId('glog'),
@@ -655,13 +822,14 @@ export class GStoreStore {
       transactionDate,
       isAfterHours,
       timeWita: now.timeStr,
+      affectedItemIds,
       snapshot: this.getSnapshot(),
     };
   }
 
   updateItem(
     id: string,
-    patch: { name?: string; qty?: number },
+    patch: { name?: string; qty?: number; minLimit?: number | null },
     rawActor: GStoreActor
   ): GStoreSnapshot {
     const actor = assertValidActor(rawActor);
@@ -669,6 +837,7 @@ export class GStoreStore {
     if (!item) throw new Error('Item GStore tidak ditemukan.');
     const now = getGStoreWitaNow();
     const prevQty = item.qty;
+    const prevMin = item.minLimit;
     if (typeof patch.name === 'string' && patch.name.trim()) {
       item.name = sanitizeText(patch.name, 160);
       item.normalizedName = normalizeGStoreItemName(item.name);
@@ -676,11 +845,24 @@ export class GStoreStore {
     if (typeof patch.qty === 'number' && Number.isFinite(patch.qty)) {
       item.qty = Math.max(0, Math.min(999_999, Math.round(patch.qty * 100) / 100));
     }
+    if (patch.minLimit !== undefined) {
+      item.minLimit = sanitizeMinLimit(patch.minLimit);
+      if (item.minLimit === null || item.qty > item.minLimit) {
+        if (this.state.lowStockAlertSentAt?.[item.id]) {
+          delete this.state.lowStockAlertSentAt[item.id];
+        }
+      }
+    }
+    item.stockStatus = computeGStoreStockStatus(item.qty, item.minLimit);
     item.updatedAt = now.iso;
     item.updatedAtWita = now.timeStr;
     item.updatedByName = actor.displayName;
     item.updatedByDepartment = actor.department;
     item.updatedByKey = actor.userKey;
+    const minNote =
+      patch.minLimit !== undefined && item.minLimit !== prevMin
+        ? ` (min_limit: ${item.minLimit === null ? 'none' : item.minLimit})`
+        : '';
     this.state.logs.unshift({
       id: randomId('glog'),
       action: 'adjust',
@@ -692,12 +874,61 @@ export class GStoreStore {
       actorKey: actor.userKey,
       actorName: actor.displayName,
       actorDepartment: actor.department,
-      note: 'Koreksi manual GStore',
+      note: `Koreksi manual GStore${minNote}`,
       timestamp: now.iso,
       timeWita: now.timeStr,
     });
     this.persist();
     return this.getSnapshot();
+  }
+
+  recordRestockRequest(params: {
+    itemId: string;
+    requestedQty?: number;
+    note?: string;
+    actor: GStoreActor;
+  }): {
+    item: GStoreItem;
+    log: GStoreLog;
+    snapshot: GStoreSnapshot;
+  } {
+    const actor = assertValidActor(params.actor);
+    const item = this.state.items.find((i) => i.id === params.itemId);
+    if (!item) throw new Error('Item GStore tidak ditemukan.');
+    const now = getGStoreWitaNow();
+    const minLimit = sanitizeMinLimit(item.minLimit);
+    const suggestedQty =
+      typeof params.requestedQty === 'number' && Number.isFinite(params.requestedQty) && params.requestedQty > 0
+        ? Math.round(params.requestedQty * 100) / 100
+        : minLimit !== null
+          ? Math.max(1, Math.round((minLimit - item.qty) * 100) / 100)
+          : 1;
+    const noteClean = sanitizeText(params.note, 240);
+    const log: GStoreLog = {
+      id: randomId('glog'),
+      action: 'restock_request',
+      source: 'manual',
+      transactionDate: now.dateStr,
+      itemId: item.id,
+      itemName: item.name,
+      delta: suggestedQty,
+      qtyAfter: item.qty,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department,
+      note:
+        noteClean ||
+        `Ajukan Restock: Qty ${suggestedQty} (Sisa: ${item.qty}, Min Limit: ${minLimit ?? '-'})`,
+      timestamp: now.iso,
+      timeWita: now.timeStr,
+    };
+    this.state.logs.unshift(log);
+    this.persist();
+    return {
+      item: { ...item, minLimit, stockStatus: computeGStoreStockStatus(item.qty, minLimit) },
+      log,
+      snapshot: this.getSnapshot(),
+    };
   }
 
   deleteItem(id: string, rawActor: GStoreActor): GStoreSnapshot {

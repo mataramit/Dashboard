@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  CloudSun,
   FileText,
   Languages,
   QrCode,
@@ -10,11 +11,12 @@ import {
 import { getDailyInspiration } from '../data/dailyInspiration';
 import { appTranslations, type AppTranslation } from '../i18n/appTranslations';
 import type { SupportedLocale } from '../types/fleet';
+import { WeatherPanel } from './dashboard/WeatherPanel';
 import { FileToPdfConverter } from './FileToPdfConverter';
 import { PublicQrScannerView } from './qr/PublicQrScannerView';
 import { TranslatorPanel } from './TranslatorPanel';
 
-export type DashboardToolTab = 'translator' | 'pdf' | 'qr';
+export type DashboardToolTab = 'weather' | 'translator' | 'pdf' | 'qr';
 
 interface DailyGoldPricesResponse {
   date: string;
@@ -24,19 +26,94 @@ interface DailyGoldPricesResponse {
   updatedLabel?: string;
 }
 
+type CurrencyCode =
+  | 'usd'
+  | 'myr'
+  | 'cny'
+  | 'sar'
+  | 'eur'
+  | 'aud'
+  | 'sgd'
+  | 'gbp'
+  | 'jpy'
+  | 'krw';
+
 interface DailyExchangeRatesResponse {
   date: string;
-  eur: number | null;
   usd: number | null;
+  myr: number | null;
   cny: number | null;
+  sar: number | null;
+  eur: number | null;
+  aud: number | null;
+  sgd: number | null;
+  gbp: number | null;
+  jpy: number | null;
+  krw: number | null;
   updatedLabel?: string;
+  updatedAtWita?: string;
+  source?: string;
 }
 
-function formatGoldPriceCompact(value: number | null): string {
+const FX_CACHE_KEY = 'aston_fx_rates_cache_v2';
+
+const PRIMARY_CURRENCIES: Array<{
+  code: CurrencyCode;
+  iso: string;
+  symbol: string;
+  badgeClass: string;
+}> = [
+  {
+    code: 'usd',
+    iso: 'USD',
+    symbol: '$',
+    badgeClass: 'bg-amber-500/15 border-amber-400/40 text-amber-200',
+  },
+  {
+    code: 'myr',
+    iso: 'MYR',
+    symbol: 'RM',
+    badgeClass: 'bg-sky-500/15 border-sky-400/40 text-sky-200',
+  },
+  {
+    code: 'cny',
+    iso: 'CNY',
+    symbol: '¥',
+    badgeClass: 'bg-rose-500/15 border-rose-400/40 text-rose-200',
+  },
+  {
+    code: 'sar',
+    iso: 'SAR',
+    symbol: '﷼',
+    badgeClass: 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200',
+  },
+];
+
+const PRIMARY_CURRENCY_CODES: CurrencyCode[] = PRIMARY_CURRENCIES.map((c) => c.code);
+
+function formatNumberByLocale(value: number | null, locale: SupportedLocale): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
-  return new Intl.NumberFormat('id-ID', {
+  return new Intl.NumberFormat(locale === 'en' ? 'en-US' : 'id-ID', {
     maximumFractionDigits: 0,
   }).format(value);
+}
+
+function readJsonStorage<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonStorage(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 function msUntilNextWitaMidnight(): number {
@@ -64,14 +141,16 @@ interface DashboardOverviewProps {
   t?: AppTranslation;
   locale?: SupportedLocale;
   requestedTool?: { tool: DashboardToolTab; nonce: number } | null;
+  onToolChange?: (tool: DashboardToolTab) => void;
 }
 
 export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   t = appTranslations.id,
   locale = 'id',
   requestedTool = null,
+  onToolChange,
 }) => {
-  const isId = locale === 'id';
+  const isEn = locale === 'en';
   const [activeTool, setActiveTool] = useState<DashboardToolTab>(() => {
     if (requestedTool?.tool) return requestedTool.tool;
     try {
@@ -82,14 +161,21 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     } catch {
       // Ignore URL access errors
     }
-    return 'translator';
+    return 'weather';
   });
   const daily = useMemo(() => getDailyInspiration(), []);
   const [goldPrices, setGoldPrices] = useState<DailyGoldPricesResponse | null>(
     null
   );
-  const [exchangeRates, setExchangeRates] =
-    useState<DailyExchangeRatesResponse | null>(null);
+  const [exchangeRates, setExchangeRates] = useState<DailyExchangeRatesResponse | null>(
+    () => readJsonStorage<DailyExchangeRatesResponse>(FX_CACHE_KEY)
+  );
+  const [usingFxCache, setUsingFxCache] = useState(false);
+
+  const selectTool = (next: DashboardToolTab) => {
+    setActiveTool(next);
+    onToolChange?.(next);
+  };
 
   useEffect(() => {
     if (requestedTool?.tool) {
@@ -125,7 +211,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           }
         })
         .catch(() => {
-          // Silent fail: quote stays clean even if upstream gold source is down
+          // Silent fail: summary stays clean if upstream gold source is down
         });
     };
 
@@ -133,22 +219,40 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       fetch('/api/exchange-rates', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
-          if (!active || !data) return;
-          if (data.eur !== null || data.usd !== null || data.cny !== null) {
-            setExchangeRates({
-              date: String(data.date || ''),
-              eur: typeof data.eur === 'number' ? data.eur : null,
-              usd: typeof data.usd === 'number' ? data.usd : null,
-              cny: typeof data.cny === 'number' ? data.cny : null,
-              updatedLabel:
-                typeof data.updatedLabel === 'string'
-                  ? data.updatedLabel
-                  : undefined,
-            });
+          if (!active) return;
+          if (!data) {
+            setUsingFxCache(true);
+            return;
+          }
+          const parsed: DailyExchangeRatesResponse = {
+            date: String(data.date || ''),
+            usd: typeof data.usd === 'number' ? data.usd : null,
+            myr: typeof data.myr === 'number' ? data.myr : null,
+            cny: typeof data.cny === 'number' ? data.cny : null,
+            sar: typeof data.sar === 'number' ? data.sar : null,
+            eur: typeof data.eur === 'number' ? data.eur : null,
+            aud: typeof data.aud === 'number' ? data.aud : null,
+            sgd: typeof data.sgd === 'number' ? data.sgd : null,
+            gbp: typeof data.gbp === 'number' ? data.gbp : null,
+            jpy: typeof data.jpy === 'number' ? data.jpy : null,
+            krw: typeof data.krw === 'number' ? data.krw : null,
+            updatedLabel:
+              typeof data.updatedLabel === 'string' ? data.updatedLabel : undefined,
+            updatedAtWita:
+              typeof data.updatedAtWita === 'string' ? data.updatedAtWita : undefined,
+            source: typeof data.source === 'string' ? data.source : undefined,
+          };
+          const hasAny = PRIMARY_CURRENCY_CODES.some((k) => parsed[k] !== null);
+          if (hasAny) {
+            setExchangeRates(parsed);
+            writeJsonStorage(FX_CACHE_KEY, parsed);
+            setUsingFxCache(false);
+          } else {
+            setUsingFxCache(true);
           }
         })
         .catch(() => {
-          // Silent fail: quote & gold stay clean even if FX source is down
+          if (active) setUsingFxCache(true);
         });
     };
 
@@ -184,18 +288,23 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     {
+      key: 'weather',
+      label: isEn ? 'Weather' : 'Cuaca',
+      icon: CloudSun,
+    },
+    {
       key: 'translator',
-      label: isId ? 'Terjemahan' : 'Translator',
+      label: isEn ? 'Translator' : 'Terjemahan',
       icon: Languages,
     },
     {
       key: 'pdf',
-      label: isId ? 'File ke PDF' : 'File to PDF',
+      label: isEn ? 'File to PDF' : 'File ke PDF',
       icon: FileText,
     },
     {
       key: 'qr',
-      label: isId ? 'Scan QR' : 'QR Scan',
+      label: isEn ? 'QR Scan' : 'Scan QR',
       icon: QrCode,
     },
   ];
@@ -204,7 +313,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     <div className="space-y-4 sm:space-y-5 min-w-0 max-w-full">
       <section
         aria-label={daily.typeLabel}
-        className="relative overflow-hidden bg-gradient-to-br from-[#0E2242] via-[#112A52] to-[#0B1B36] border border-[#254578] rounded-2xl px-4 py-4 sm:px-6 sm:py-5"
+        className="relative overflow-visible bg-gradient-to-br from-[#0E2242] via-[#112A52] to-[#0B1B36] border border-[#254578] rounded-2xl px-4 py-4 sm:px-6 sm:py-5"
       >
         <div
           aria-hidden="true"
@@ -229,92 +338,102 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
         </div>
 
+        {/* Gold Prices Bar (flat inline, original layout) */}
         {goldPrices && (
           <div
-            title={`Harga emas 1g hari ini${goldPrices.updatedLabel ? ` (${goldPrices.updatedLabel})` : ''} · Update otomatis jam 00:00 WITA — Antam: Rp${formatGoldPriceCompact(goldPrices.antam)} | UBS: Rp${formatGoldPriceCompact(goldPrices.ubs)} | Galeri24: Rp${formatGoldPriceCompact(goldPrices.galeri24)}`}
-            className="relative mt-3 pt-2.5 border-t border-[#254578]/70 flex items-center justify-between gap-1.5 sm:gap-4 whitespace-nowrap overflow-hidden text-[10px] min-[375px]:text-[10.5px] sm:text-xs tabular-nums"
+            title={
+              isEn
+                ? `Gold price per 1g${goldPrices.updatedLabel ? ` (${goldPrices.updatedLabel})` : ''} · Auto-updates 00:00 WITA — ANTAM: Rp${formatNumberByLocale(goldPrices.antam, locale)} | UBS: Rp${formatNumberByLocale(goldPrices.ubs, locale)} | G24: Rp${formatNumberByLocale(goldPrices.galeri24, locale)}`
+                : `Harga emas 1g hari ini${goldPrices.updatedLabel ? ` (${goldPrices.updatedLabel})` : ''} · Update otomatis 00:00 WITA — ANTAM: Rp${formatNumberByLocale(goldPrices.antam, locale)} | UBS: Rp${formatNumberByLocale(goldPrices.ubs, locale)} | G24: Rp${formatNumberByLocale(goldPrices.galeri24, locale)}`
+            }
+            className="relative mt-3 pt-2.5 border-t border-[#254578]/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10.5px] sm:text-xs tabular-nums"
           >
-            <span className="inline-flex items-center gap-1 min-w-0">
-              <span className="w-4 h-4 rounded bg-[#D4A853]/20 border border-[#D4A853]/45 text-[#E7C675] font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
-                A
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <span className="px-1.5 py-0.5 rounded bg-[#D4A853]/20 border border-[#D4A853]/45 text-[#E7C675] font-bold text-[9px] sm:text-[10px] leading-none shrink-0">
+                ANTAM
               </span>
               <span className="text-slate-100 font-semibold">
-                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
-                {formatGoldPriceCompact(goldPrices.antam)}
+                <span className="text-slate-400 font-normal mr-0.5">Rp</span>
+                {formatNumberByLocale(goldPrices.antam, locale)}
               </span>
             </span>
 
-            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
+            <span className="hidden sm:block w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
 
-            <span className="inline-flex items-center gap-1 min-w-0">
-              <span className="w-4 h-4 rounded bg-sky-500/15 border border-sky-400/40 text-sky-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
-                U
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-300 font-bold text-[9px] sm:text-[10px] leading-none shrink-0">
+                UBS
               </span>
               <span className="text-slate-100 font-semibold">
-                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
-                {formatGoldPriceCompact(goldPrices.ubs)}
+                <span className="text-slate-400 font-normal mr-0.5">Rp</span>
+                {formatNumberByLocale(goldPrices.ubs, locale)}
               </span>
             </span>
 
-            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
+            <span className="hidden sm:block w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
 
-            <span className="inline-flex items-center gap-1 min-w-0">
-              <span className="w-4 h-4 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
-                G
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 font-bold text-[9px] sm:text-[10px] leading-none shrink-0">
+                G24
               </span>
               <span className="text-slate-100 font-semibold">
-                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
-                {formatGoldPriceCompact(goldPrices.galeri24)}
+                <span className="text-slate-400 font-normal mr-0.5">Rp</span>
+                {formatNumberByLocale(goldPrices.galeri24, locale)}
               </span>
             </span>
           </div>
         )}
 
-        {exchangeRates && (
-          <div
-            title={`Kurs Rupiah hari ini${exchangeRates.updatedLabel ? ` (${exchangeRates.updatedLabel})` : ''} · Update otomatis jam 00:00 WITA — EUR: Rp${formatGoldPriceCompact(exchangeRates.eur)} | USD: Rp${formatGoldPriceCompact(exchangeRates.usd)} | CNY: Rp${formatGoldPriceCompact(exchangeRates.cny)}`}
-            className={`relative ${goldPrices ? 'mt-2 pt-2' : 'mt-3 pt-2.5'} border-t border-[#254578]/70 flex items-center justify-between gap-1.5 sm:gap-4 whitespace-nowrap overflow-hidden text-[10px] min-[375px]:text-[10.5px] sm:text-xs tabular-nums`}
-          >
-            <span className="inline-flex items-center gap-1 min-w-0">
-              <span className="w-4 h-4 rounded bg-indigo-500/15 border border-indigo-400/40 text-indigo-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
-                €
-              </span>
-              <span className="text-slate-100 font-semibold">
-                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
-                {formatGoldPriceCompact(exchangeRates.eur)}
-              </span>
-            </span>
-
-            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
-
-            <span className="inline-flex items-center gap-1 min-w-0">
-              <span className="w-4 h-4 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
-                $
-              </span>
-              <span className="text-slate-100 font-semibold">
-                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
-                {formatGoldPriceCompact(exchangeRates.usd)}
-              </span>
-            </span>
-
-            <span className="w-px h-3 bg-[#254578] shrink-0" aria-hidden="true" />
-
-            <span className="inline-flex items-center gap-1 min-w-0">
-              <span className="w-4 h-4 rounded bg-rose-500/15 border border-rose-400/40 text-rose-300 font-bold text-[9px] sm:text-[10px] inline-flex items-center justify-center shrink-0">
-                ¥
-              </span>
-              <span className="text-slate-100 font-semibold">
-                <span className="hidden sm:inline text-slate-400 font-normal mr-0.5">Rp</span>
-                {formatGoldPriceCompact(exchangeRates.cny)}
-              </span>
-            </span>
-          </div>
-        )}
+        {/* Priority Exchange Rates Bar (flat inline, no label, no boxes, no Lainnya) */}
+        <div
+          title={
+            usingFxCache
+              ? isEn
+                ? 'Exchange rates in IDR (cached)'
+                : 'Kurs ke IDR (data cache)'
+              : isEn
+                ? 'Exchange rates in IDR'
+                : 'Kurs ke IDR'
+          }
+          className={`relative ${goldPrices ? 'mt-2 pt-2' : 'mt-3 pt-2.5'} border-t border-[#254578]/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[10.5px] sm:text-xs tabular-nums`}
+        >
+          {PRIMARY_CURRENCIES.map((cur, idx) => {
+            const value = exchangeRates?.[cur.code] ?? null;
+            return (
+              <React.Fragment key={cur.code}>
+                {idx > 0 && (
+                  <span
+                    className="hidden sm:block w-px h-3 bg-[#254578] shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                <span
+                  title={
+                    isEn
+                      ? `1 ${cur.iso} (${cur.symbol}) in IDR`
+                      : `1 ${cur.iso} (${cur.symbol}) ke IDR`
+                  }
+                  className="inline-flex items-center gap-1.5 min-w-0"
+                >
+                  <span
+                    className={`px-1.5 py-0.5 rounded border font-bold text-[9px] sm:text-[10px] leading-none shrink-0 ${cur.badgeClass}`}
+                  >
+                    {cur.iso}
+                  </span>
+                  <span className="text-slate-100 font-semibold whitespace-nowrap">
+                    <span className="text-slate-400 font-normal mr-0.5">Rp</span>
+                    {formatNumberByLocale(value, locale)}
+                  </span>
+                </span>
+              </React.Fragment>
+            );
+          })}
+        </div>
       </section>
 
       <nav
-        aria-label={isId ? 'Menu Alat Dashboard' : 'Dashboard Tool Menu'}
-        className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-1.5 grid grid-cols-3 sm:inline-flex gap-1.5 w-full sm:w-auto"
+        aria-label={isEn ? 'Dashboard Tool Menu' : 'Menu Alat Dashboard'}
+        className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-1.5 flex overflow-x-auto gap-1.5 w-full sm:w-auto sm:inline-flex"
       >
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -323,20 +442,22 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             <button
               key={tab.key}
               type="button"
-              onClick={() => setActiveTool(tab.key)}
+              onClick={() => selectTool(tab.key)}
               aria-current={isActive ? 'page' : undefined}
-              className={`min-h-[40px] px-2 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
+              className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 isActive
                   ? 'bg-[#132B52] text-[#E7C675] border border-[#254578]'
                   : 'text-slate-300 hover:text-white hover:bg-[#132B52]/50 border border-transparent'
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              <span className="truncate">{tab.label}</span>
+              <span>{tab.label}</span>
             </button>
           );
         })}
       </nav>
+
+      {activeTool === 'weather' && <WeatherPanel />}
 
       {activeTool === 'translator' && (
         <TranslatorPanel t={t.translator} locale={locale} />

@@ -10,11 +10,14 @@ import {
   Layers,
   Loader2,
   LogOut,
+  MapPin,
   Play,
   RefreshCw,
+  Send,
   Settings,
   ShieldAlert,
   Trophy,
+  UserPlus,
   Users,
   Volume2,
   VolumeX,
@@ -26,28 +29,40 @@ import {
   createArcadeRoomApi,
   fetchArcadeConfigApi,
   fetchArcadeLeaderboard,
+  fetchArcadeOnlineUsersApi,
   fetchArcadeRoomApi,
   fetchArcadeState,
   joinArcadeRoomApi,
   leaveArcadeRoomApi,
   rotateArcadePackApi,
   saveArcadeConfigApi,
+  sendArcadeInvitesApi,
   startArcadeRoomApi,
+  submitArcadeGeoCheckApi,
   toggleArcadeOptInApi,
   type ArcadeAccessDto,
   type ArcadeGameType,
+  type ArcadeGeoFenceConfigDto,
+  type ArcadeGeoStatusDto,
+  type ArcadeInviteStatus,
   type ArcadeLeaderboardDto,
   type ArcadeLobbyRoomDto,
   type ArcadeMealWindowDto,
+  type ArcadeOnlineUserDto,
   type ArcadeRoomDto,
+  type ArcadeRoomInviteDto,
 } from '../../services/arcadeClient';
 import { GuessPictureGameView } from './GuessPictureGameView';
 import { TriviaGameView } from './TriviaGameView';
 import { UnoGameView } from './UnoGameView';
+import { ArcadePttBar, type ArcadePttSignalEvent } from './ArcadePttBar';
 import { playArcadeSound } from './arcadeSound';
+import { useAppLocale } from '../../i18n/LocaleContext';
 
 interface BreakArcadeWorkspaceProps {
   isAdmin?: boolean;
+  initialRoom?: ArcadeRoomDto | null;
+  onInitialRoomConsumed?: () => void;
 }
 
 const MONTH_NAMES = [
@@ -85,7 +100,7 @@ function gameMeta(game: ArcadeGameType): {
       return {
         label: 'Trivia',
         desc: '10 soal, timer server, bonus kecepatan',
-        minLabel: 'Min. 4 pemain',
+        minLabel: 'Min. 2 pemain',
         icon: HelpCircle,
         accent: 'border-sky-400/40 bg-sky-500/10 text-sky-200',
       };
@@ -93,7 +108,7 @@ function gameMeta(game: ArcadeGameType): {
       return {
         label: 'Tebak Gambar',
         desc: 'Gambar internal anti-broken, tebak tercepat menang',
-        minLabel: 'Min. 4 pemain',
+        minLabel: 'Min. 2 pemain',
         icon: ImageIcon,
         accent: 'border-amber-400/40 bg-amber-500/10 text-amber-200',
       };
@@ -102,7 +117,10 @@ function gameMeta(game: ArcadeGameType): {
 
 export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
   isAdmin = false,
+  initialRoom = null,
+  onInitialRoomConsumed,
 }) => {
+  const { t } = useAppLocale();
   const [loading, setLoading] = useState(true);
   const [muted, setMuted] = useState(true); // Default muted per spec
   const [access, setAccess] = useState<ArcadeAccessDto | null>(null);
@@ -119,16 +137,40 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Online employees & room invites
+  const [onlineUsers, setOnlineUsers] = useState<ArcadeOnlineUserDto[]>([]);
+  const [outgoingInvites, setOutgoingInvites] = useState<ArcadeRoomInviteDto[]>([]);
+  const [selectedInviteIds, setSelectedInviteIds] = useState<string[]>([]);
+  const [invitingUserId, setInvitingUserId] = useState<string | null>(null);
+
+  // Supporting geo-tagging (radius 20m — never hard-blocks alone)
+  const [geoStatus, setGeoStatus] = useState<ArcadeGeoStatusDto | null>(null);
+  const [geoChecking, setGeoChecking] = useState(false);
+  const [pttIncoming, setPttIncoming] = useState<ArcadePttSignalEvent | null>(null);
+
   // Admin settings modal
   const [configOpen, setConfigOpen] = useState(false);
   const [allowlistText, setAllowlistText] = useState('');
   const [windowsDraft, setWindowsDraft] = useState<ArcadeMealWindowDto[]>([]);
+  const [geoFenceDraft, setGeoFenceDraft] = useState<ArcadeGeoFenceConfigDto>({
+    enabled: true,
+    hotelLat: -8.5892,
+    hotelLng: 116.1225,
+    radiusMeters: 20,
+  });
   const [savingConfig, setSavingConfig] = useState(false);
   const [rotatingPack, setRotatingPack] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeRoomCodeRef = useRef<string | undefined>(undefined);
   activeRoomCodeRef.current = activeRoom?.code;
+
+  const sendWsMessage = useCallback((payload: Record<string, unknown>) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }, []);
 
   const refreshState = useCallback(async () => {
     try {
@@ -138,13 +180,15 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
       setLobbyRooms(data.lobbyRooms);
       setActiveRoom(data.activeRoom);
       setLeaderboard(data.leaderboard);
+      if (data.myGeoStatus !== undefined) setGeoStatus(data.myGeoStatus ?? null);
+      if (data.config?.geoFence) setGeoFenceDraft(data.config.geoFence);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat Break Arcade.');
+      setError(err instanceof Error ? err.message : t('Gagal memuat Break Arcade.', 'Failed to load Break Arcade.'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const refreshLeaderboardOnly = useCallback(async () => {
     try {
@@ -155,9 +199,34 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
     }
   }, []);
 
+  const refreshOnlineUsers = useCallback(async () => {
+    try {
+      const data = await fetchArcadeOnlineUsersApi(activeRoomCodeRef.current);
+      setOnlineUsers(data.users);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
   useEffect(() => {
     void refreshState();
   }, [refreshState]);
+
+  useEffect(() => {
+    if (initialRoom) {
+      setActiveRoom(initialRoom);
+      onInitialRoomConsumed?.();
+    }
+  }, [initialRoom, onInitialRoomConsumed]);
+
+  useEffect(() => {
+    if (!access?.allowed) return;
+    void refreshOnlineUsers();
+    const timer = window.setInterval(() => {
+      void refreshOnlineUsers();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [access?.allowed, activeRoom?.code, refreshOnlineUsers]);
 
   // Real-time WebSocket connection with automatic reconnection + ping
   useEffect(() => {
@@ -206,6 +275,22 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
                   return msg.room ?? null;
                 });
               }
+            } else if (msg.type === 'arcade:invite') {
+              window.dispatchEvent(new CustomEvent('aston:arcade-invite', { detail: msg }));
+            } else if (msg.type === 'arcade:invite_status') {
+              const evtData = msg as unknown as {
+                roomCode?: string;
+                outgoing?: ArcadeRoomInviteDto[];
+              };
+              if (
+                Array.isArray(evtData.outgoing) &&
+                (!evtData.roomCode || evtData.roomCode === activeRoomCodeRef.current)
+              ) {
+                setOutgoingInvites(evtData.outgoing);
+                void refreshOnlineUsers();
+              }
+            } else if (msg.type === 'ptt:speaking' || msg.type === 'ptt:signal') {
+              setPttIncoming(msg as unknown as ArcadePttSignalEvent);
             }
           } catch {
             // Ignore malformed WS message
@@ -274,15 +359,93 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
     setError(null);
     setNotice(null);
     try {
-      const room = await createArcadeRoomApi(game);
+      const { room, invites } = await createArcadeRoomApi(
+        game,
+        selectedInviteIds.length > 0 ? selectedInviteIds : undefined
+      );
       setActiveRoom(room);
+      setSelectedInviteIds([]);
+      if (invites && invites.length > 0) {
+        setOutgoingInvites(invites);
+        setNotice(
+          t(
+            `Room ${room.code} dibuat & ${invites.length} undangan terkirim.`,
+            `Room ${room.code} created & ${invites.length} invite(s) sent.`
+          )
+        );
+      }
       playArcadeSound('success', muted);
     } catch (err) {
       playArcadeSound('error', muted);
-      setError(err instanceof Error ? err.message : 'Gagal membuat room.');
+      setError(err instanceof Error ? err.message : t('Gagal membuat room.', 'Failed to create room.'));
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleInviteSingleUser = async (targetUser: ArcadeOnlineUserDto) => {
+    if (!activeRoom || invitingUserId) return;
+    setInvitingUserId(targetUser.userId);
+    setError(null);
+    try {
+      const res = await sendArcadeInvitesApi({
+        roomCode: activeRoom.code,
+        targetUserId: targetUser.userId,
+      });
+      setOutgoingInvites(res.outgoing);
+      if (res.invites.length > 0) {
+        setNotice(
+          t(
+            `Undangan dikirim ke ${targetUser.displayName} (berlaku 60 detik).`,
+            `Invite sent to ${targetUser.displayName} (valid 60s).`
+          )
+        );
+        playArcadeSound('click', muted);
+      } else if (res.errors && res.errors.length > 0) {
+        setError(res.errors[0]);
+      }
+      void refreshOnlineUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('Gagal mengirim undangan.', 'Failed to send invite.'));
+    } finally {
+      setInvitingUserId(null);
+    }
+  };
+
+  const togglePreselectInvite = (userId: string) => {
+    setSelectedInviteIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  };
+
+  const inviteStatusBadge = (status?: ArcadeInviteStatus) => {
+    if (!status) return null;
+    if (status === 'pending') {
+      return (
+        <span className="rounded-md border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+          {t('Menunggu', 'Pending')}
+        </span>
+      );
+    }
+    if (status === 'accepted') {
+      return (
+        <span className="rounded-md border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
+          {t('Diterima', 'Accepted')}
+        </span>
+      );
+    }
+    if (status === 'declined') {
+      return (
+        <span className="rounded-md border border-rose-400/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
+          {t('Ditolak', 'Declined')}
+        </span>
+      );
+    }
+    return (
+      <span className="rounded-md border border-slate-500/40 bg-slate-700/40 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+        {t('Kedaluwarsa', 'Expired')}
+      </span>
+    );
   };
 
   const handleJoinRoom = async (code: string) => {
@@ -361,10 +524,67 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
       const cfg = await fetchArcadeConfigApi();
       setAllowlistText(cfg.hotelIpAllowlist.join('\n'));
       setWindowsDraft(cfg.mealWindows.map((w) => ({ ...w })));
+      if (cfg.geoFence) setGeoFenceDraft(cfg.geoFence);
       setConfigOpen(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat pengaturan.');
+      setError(err instanceof Error ? err.message : t('Gagal memuat pengaturan.', 'Failed to load settings.'));
     }
+  };
+
+  const handleCheckGeoOptIn = (adminOverride = false) => {
+    setError(null);
+    if (adminOverride) {
+      setGeoChecking(true);
+      void submitArcadeGeoCheckApi({ override: true })
+        .then((res) => {
+          setGeoStatus(res);
+          setNotice(res.message);
+        })
+        .catch((err) => {
+          setError(err instanceof Error ? err.message : t('Gagal override geo-tag.', 'Geo-tag override failed.'));
+        })
+        .finally(() => setGeoChecking(false));
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      void submitArcadeGeoCheckApi({}).then((res) => setGeoStatus(res));
+      return;
+    }
+
+    setGeoChecking(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        void submitArcadeGeoCheckApi({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracyMeters: pos.coords.accuracy,
+          timestampMs: pos.timestamp,
+        })
+          .then((res) => {
+            setGeoStatus(res);
+            setNotice(res.message);
+          })
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : t('Gagal verifikasi lokasi.', 'Location check failed.'));
+          })
+          .finally(() => setGeoChecking(false));
+      },
+      () => {
+        void submitArcadeGeoCheckApi({})
+          .then((res) => {
+            setGeoStatus(res);
+            setNotice(
+              t(
+                'Izin lokasi tidak diberikan. Geo-tagging hanya indikator pendukung (tidak memblokir akses).',
+                'Location permission not granted. Geo-tagging is a supporting indicator only (does not block access).'
+              )
+            );
+          })
+          .finally(() => setGeoChecking(false));
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+    );
   };
 
   const handleSaveConfig = async () => {
@@ -377,12 +597,18 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
       await saveArcadeConfigApi({
         hotelIpAllowlist: list,
         mealWindows: windowsDraft,
+        geoFence: geoFenceDraft,
       });
       setConfigOpen(false);
-      setNotice('Pengaturan IP hotel & meal time Break Arcade disimpan.');
+      setNotice(
+        t(
+          'Pengaturan IP hotel, meal time, & geo-fence radius 20m disimpan.',
+          'Hotel IP, meal windows, and 20m geo-fence settings saved.'
+        )
+      );
       await refreshState();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.');
+      setError(err instanceof Error ? err.message : t('Gagal menyimpan pengaturan.', 'Failed to save settings.'));
     } finally {
       setSavingConfig(false);
     }
@@ -501,6 +727,73 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
             </span>
           </div>
         )}
+
+        {/* Supporting Geo-Tagging Layer (Radius 20m, never hard-blocks alone) */}
+        <div className="rounded-xl border border-[#1E3A63] bg-[#091830] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <MapPin
+              className={`w-4 h-4 shrink-0 ${
+                geoStatus?.inChargeIndicator ? 'text-emerald-300' : 'text-[#E5C158]'
+              }`}
+            />
+            <span className="text-slate-200 min-w-0">
+              {geoStatus ? (
+                <>
+                  <strong
+                    className={
+                      geoStatus.inChargeIndicator ? 'text-emerald-300' : 'text-amber-200'
+                    }
+                  >
+                    {geoStatus.status === 'inside_20m'
+                      ? t(`In-Charge / Area Hotel (≤ ${geoStatus.radiusMeters}m)`, `In-Charge / Hotel Area (≤ ${geoStatus.radiusMeters}m)`)
+                      : geoStatus.status === 'override'
+                        ? t('Admin Override Aktif', 'Admin Override Active')
+                        : geoStatus.status === 'outside'
+                          ? t(`Di Luar Radius ${geoStatus.radiusMeters}m`, `Outside ${geoStatus.radiusMeters}m Radius`)
+                          : geoStatus.status === 'stale'
+                            ? t('GPS Kedaluwarsa', 'GPS Stale')
+                            : t('Indikator Lokasi Opsional', 'Optional Location Indicator')}
+                  </strong>
+                  {geoStatus.distanceMeters !== null ? ` · ${geoStatus.distanceMeters}m` : ''}
+                  {geoStatus.accuracyMeters !== null ? ` (±${Math.round(geoStatus.accuracyMeters)}m)` : ''}
+                  {' · '}
+                  <span className="text-slate-400">
+                    {t('Pendukung IP (tidak memblokir keras)', 'Supports IP gate (no hard block)')}
+                  </span>
+                </>
+              ) : (
+                <span className="text-slate-300">
+                  {t(
+                    'Geo-tagging radius 20m (opsional, pendukung IP hotel — tidak memblokir akses sendiri).',
+                    '20m radius geo-tagging (optional, supports hotel IP gate — never blocks alone).'
+                  )}
+                </span>
+              )}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={geoChecking}
+              onClick={() => handleCheckGeoOptIn(false)}
+              className="rounded-lg border border-[#2C4E80] bg-[#132C52] hover:bg-[#193A6C] disabled:opacity-60 px-2.5 py-1 text-[11px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer"
+            >
+              {geoChecking ? <Loader2 className="w-3 h-3 animate-spin" /> : <MapPin className="w-3 h-3 text-[#E5C158]" />}
+              {t('Cek Lokasi (20m)', 'Check Location (20m)')}
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={geoChecking}
+                onClick={() => handleCheckGeoOptIn(true)}
+                className="rounded-lg border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer"
+              >
+                {t('Override Admin', 'Admin Override')}
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Notices */}
@@ -573,10 +866,23 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
             <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0 text-amber-300" />
               <span>
-                Match ini ditandai <strong>invalid untuk leaderboard</strong>:{' '}
+                {t('Match ini ditandai', 'This match is marked')}{' '}
+                <strong>{t('invalid untuk leaderboard', 'invalid for leaderboard')}</strong>:{' '}
                 {activeRoom.invalidReason}
               </span>
             </div>
+          )}
+
+          {/* Push-to-Talk Voice Chat (Mute Default, especially UNO & Tebak Gambar) */}
+          {me && (
+            <ArcadePttBar
+              roomCode={activeRoom.code}
+              meUserId={me.userId}
+              peerUserIds={activeRoom.players.map((p) => p.userId)}
+              sendWsMessage={sendWsMessage}
+              incomingEvent={pttIncoming}
+              highlightMode={activeRoom.game === 'uno' || activeRoom.game === 'guess'}
+            />
           )}
 
           {/* Room Lobby (Waiting for players) */}
@@ -637,6 +943,108 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
                   <span className="text-xs text-slate-300">
                     Menunggu host memulai game ({readyCount}/{minNeeded} pemain siap)...
                   </span>
+                )}
+              </div>
+
+              {/* Invite Online Employees inside Room Lobby */}
+              <div className="rounded-xl border border-[#1E3A63] bg-[#091830] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <UserPlus className="w-4 h-4 text-[#E5C158]" />
+                    <h3 className="text-xs font-bold text-white">
+                      {t('Undang Karyawan Online', 'Invite Online Staff')}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshOnlineUsers()}
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    {t('Segarkan', 'Refresh')}
+                  </button>
+                </div>
+
+                {onlineUsers.filter((u) => !u.isMe).length === 0 ? (
+                  <p className="text-[11px] text-slate-400">
+                    {t(
+                      'Belum ada karyawan lain yang online. Bagikan kode room di atas sebagai alternatif.',
+                      'No other staff online right now. Share the room code above as a fallback.'
+                    )}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {onlineUsers
+                      .filter((u) => !u.isMe)
+                      .map((u) => {
+                        const alreadyInThisRoom = activeRoom.players.some(
+                          (p) => p.userId === u.userId
+                        );
+                        const latestOut = outgoingInvites.find(
+                          (inv) => inv.inviteeUserId === u.userId
+                        );
+                        const effectiveInvStatus = latestOut?.status ?? u.inviteStatus;
+                        const isPending = effectiveInvStatus === 'pending';
+                        const isFull = activeRoom.players.length >= activeRoom.maxPlayers;
+                        return (
+                          <div
+                            key={u.userId}
+                            className="rounded-xl border border-[#1E3A63] bg-[#0B1B36] px-3 py-2 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  aria-hidden="true"
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    u.status === 'active' ? 'bg-emerald-400' : 'bg-amber-400'
+                                  }`}
+                                />
+                                <p className="text-xs font-semibold text-white truncate">
+                                  {u.displayName}
+                                </p>
+                              </div>
+                              <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                                {u.roleLabel} ·{' '}
+                                {u.arcadeState === 'in_game'
+                                  ? t('Sedang Main', 'In Game')
+                                  : u.arcadeState === 'in_lobby'
+                                    ? t(`Di Room ${u.currentRoomCode || ''}`, `In Room ${u.currentRoomCode || ''}`)
+                                    : t('Tersedia', 'Available')}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              {alreadyInThisRoom ? (
+                                <span className="text-[10px] font-bold text-emerald-300">
+                                  {t('Di Room', 'Joined')}
+                                </span>
+                              ) : (
+                                <>
+                                  {inviteStatusBadge(effectiveInvStatus)}
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      isFull || isPending || invitingUserId === u.userId
+                                    }
+                                    onClick={() => void handleInviteSingleUser(u)}
+                                    className="rounded-lg bg-[#C9A227] hover:bg-[#d8b33b] disabled:opacity-45 px-2.5 py-1 text-[10px] font-bold text-[#0B1D39] inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    {invitingUserId === u.userId ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Send className="w-3 h-3" />
+                                    )}
+                                    {isPending
+                                      ? t('Terkirim', 'Sent')
+                                      : t('Undang', 'Invite')}
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
                 )}
               </div>
             </div>
@@ -726,6 +1134,69 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
                 Gabung Room
               </button>
             </form>
+
+            {/* Optional Multi-Select Online Staff before creating room */}
+            <div className="rounded-xl border border-[#1E3A63] bg-[#091830] p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <UserPlus className="w-3.5 h-3.5 text-[#E5C158]" />
+                  <span className="text-[11px] font-bold text-white">
+                    {t('Karyawan Online (pilih untuk langsung undang saat buat room)', 'Online Staff (select to auto-invite on room create)')}
+                  </span>
+                </div>
+                {selectedInviteIds.length > 0 && (
+                  <span className="rounded-md bg-[#C9A227]/20 border border-[#C9A227]/45 px-2 py-0.5 text-[10px] font-bold text-[#E5C158]">
+                    {selectedInviteIds.length} {t('dipilih', 'selected')}
+                  </span>
+                )}
+              </div>
+
+              {onlineUsers.filter((u) => !u.isMe).length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  {t(
+                    'Belum ada rekan kerja lain yang online saat ini. Anda tetap dapat membuat room dan membagikan kode room.',
+                    'No other colleagues online right now. You can still create a room and share the code.'
+                  )}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {onlineUsers
+                    .filter((u) => !u.isMe)
+                    .map((u) => {
+                      const checked = selectedInviteIds.includes(u.userId);
+                      return (
+                        <button
+                          key={u.userId}
+                          type="button"
+                          onClick={() => togglePreselectInvite(u.userId)}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            checked
+                              ? 'border-[#C9A227] bg-[#C9A227]/20 text-white font-semibold'
+                              : 'border-[#254578] bg-[#0B1B36] text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`w-2 h-2 rounded-full ${
+                              u.status === 'active' ? 'bg-emerald-400' : 'bg-amber-400'
+                            }`}
+                          />
+                          <span>{u.displayName}</span>
+                          <span className="text-[10px] text-slate-400">
+                            (
+                            {u.arcadeState === 'in_game'
+                              ? t('In-game', 'In-game')
+                              : u.arcadeState === 'in_lobby'
+                                ? u.currentRoomCode || 'Lobby'
+                                : t('Tersedia', 'Available')}
+                            )
+                          </span>
+                        </button>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Active Lobby Rooms */}
@@ -981,6 +1452,76 @@ export const BreakArcadeWorkspace: React.FC<BreakArcadeWorkspaceProps> = ({
                   />
                 </div>
               ))}
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-[#1E3A63]">
+              <label className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-200 cursor-pointer">
+                <span>
+                  {t('Geo-Tagging Pendukung (Radius / Jari-jari)', 'Supporting Geo-Tagging (Radius)')}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={geoFenceDraft.enabled}
+                  onChange={(e) =>
+                    setGeoFenceDraft((prev) => ({ ...prev, enabled: e.target.checked }))
+                  }
+                  className="accent-[#C9A227]"
+                />
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-slate-400">Latitude</span>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    value={geoFenceDraft.hotelLat}
+                    onChange={(e) =>
+                      setGeoFenceDraft((prev) => ({
+                        ...prev,
+                        hotelLat: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full rounded-lg border border-[#2C4E80] bg-[#091830] px-2 py-1 text-xs text-white"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-slate-400">Longitude</span>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    value={geoFenceDraft.hotelLng}
+                    onChange={(e) =>
+                      setGeoFenceDraft((prev) => ({
+                        ...prev,
+                        hotelLng: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full rounded-lg border border-[#2C4E80] bg-[#091830] px-2 py-1 text-xs text-white"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-slate-400">{t('Radius (m)', 'Radius (m)')}</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={500}
+                    value={geoFenceDraft.radiusMeters}
+                    onChange={(e) =>
+                      setGeoFenceDraft((prev) => ({
+                        ...prev,
+                        radiusMeters: Number(e.target.value) || 20,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-[#2C4E80] bg-[#091830] px-2 py-1 text-xs text-white"
+                  />
+                </label>
+              </div>
+              <p className="text-[10px] text-slate-400">
+                {t(
+                  'Default: Aston Inn Mataram (-8.5892, 116.1225), jari-jari 20m. Hanya sebagai indikator pendukung (tidak memblokir keras sendiri).',
+                  'Default: Aston Inn Mataram (-8.5892, 116.1225), 20m radius. Supporting indicator only (never hard-blocks alone).'
+                )}
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1E3A63]">

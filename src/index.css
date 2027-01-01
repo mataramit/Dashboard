@@ -124,12 +124,19 @@
     margin: 10mm;
   }
 
+  @page hr-eop-a5 {
+    size: A5 landscape;
+    margin: 6mm;
+  }
+
   html,
   body {
     background: #ffffff !important;
     color: #0f172a !important;
     color-scheme: light !important;
     overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
   table {
@@ -146,6 +153,31 @@
     page-break-inside: avoid;
     break-inside: avoid;
   }
+
+  .hr-eop-print-sheet {
+    page: hr-eop-a5;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 5mm 6mm !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 3mm !important;
+    box-shadow: none !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  html.printing-hr-eop-a5 main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+  }
+
+  html.printing-hr-eop-a5 .hr-eop-print-wrapper {
+    margin: 0 !important;
+    padding: 0 !important;
+  }
 }
-
-

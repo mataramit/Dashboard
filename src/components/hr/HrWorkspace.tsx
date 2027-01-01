@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
+  Download,
   FileCheck2,
   FileSpreadsheet,
   Loader2,
@@ -23,6 +24,10 @@ import type { AuthUserSession } from '../../services/authClient';
 import { StandardDateRangeBar } from '../common/StandardDateRangeBar';
 import { useAppLocale } from '../../i18n/LocaleContext';
 import { validateWitaDateRange } from '../../utils/witaDateRange';
+import {
+  downloadHrPermitExcel,
+  downloadHrPermitPdf,
+} from '../../utils/hrPermitExport';
 import {
   createHrPermit,
   decideHrPermitStage,
@@ -1193,219 +1198,292 @@ export const HrWorkspace: React.FC<HrWorkspaceProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={!selectedPermit}
-              onClick={() => window.print()}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4A853] hover:bg-[#E7C675] text-[#081428] px-4 py-2 text-xs font-bold transition-colors disabled:opacity-50 shrink-0"
-            >
-              <Printer className="w-4 h-4" />
-              {t('Cetak Form EOP', 'Print EOP Form')}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!selectedPermit}
+                onClick={() => {
+                  const root = document.documentElement;
+                  root.classList.add('printing-hr-eop-a5');
+                  const styleId = 'hr-eop-a5-page-override';
+                  document.getElementById(styleId)?.remove();
+                  const styleEl = document.createElement('style');
+                  styleEl.id = styleId;
+                  styleEl.textContent =
+                    '@media print { @page { size: A5 landscape; margin: 6mm; } }';
+                  document.head.appendChild(styleEl);
+                  const cleanup = () => {
+                    root.classList.remove('printing-hr-eop-a5');
+                    document.getElementById(styleId)?.remove();
+                    window.removeEventListener('afterprint', cleanup);
+                  };
+                  window.addEventListener('afterprint', cleanup);
+                  window.print();
+                  window.setTimeout(cleanup, 1500);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#D4A853] hover:bg-[#E7C675] text-[#081428] px-3.5 py-2 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                {t('Cetak (A5)', 'Print (A5)')}
+              </button>
+              <button
+                type="button"
+                disabled={!selectedPermit}
+                onClick={() => {
+                  if (selectedPermit) void downloadHrPermitPdf(selectedPermit);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-400/50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-100 px-3.5 py-2 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                PDF
+              </button>
+              <button
+                type="button"
+                disabled={!selectedPermit && filteredPermits.length === 0}
+                onClick={() => {
+                  void downloadHrPermitExcel(
+                    selectedPermit,
+                    filteredPermits,
+                    selectedPermit?.permitNumber || filterFrom
+                  );
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100 px-3.5 py-2 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Excel
+              </button>
+            </div>
           </div>
 
-          {/* Printable EOP Form matching attached photo verbatim */}
+          {/* Printable EOP Form styled for A5 Landscape (210mm x 148mm) */}
           {selectedPermit ? (
-            <div className="bg-white text-slate-900 rounded-2xl border border-slate-300 shadow-lg p-6 sm:p-10 print:shadow-none print:border-0 print:rounded-none print:p-6">
-              <div className="text-center border-b-2 border-slate-800 pb-2">
-                <h2 className="text-lg sm:text-xl font-bold tracking-wide text-slate-900">
-                  EMPLOYEE OFFICIAL PERMIT (EOP) FORM
-                </h2>
-              </div>
-
-              <div className="text-center mt-2 mb-5">
-                <div className="text-2xl sm:text-3xl font-semibold tracking-wider text-[#2C4A8A] leading-none">
-                  ASTON<span className="text-base font-normal tracking-widest align-baseline ml-0.5">INN</span>
-                </div>
-                <div className="text-[10px] tracking-[0.28em] text-[#2C4A8A] font-medium mt-0.5">
-                  MATARAM
-                </div>
-                <div className="text-[11px] text-slate-500 mt-1 font-mono">
-                  {selectedPermit.permitNumber}
-                </div>
-              </div>
-
-              <div className="space-y-2 text-sm text-slate-900 mb-2">
-                <div className="flex items-baseline gap-2">
-                  <span className="w-16 font-semibold">To</span>
-                  <span className="font-bold">: Security Post</span>
-                </div>
-                <div className="flex items-baseline gap-2">
-                  <span className="w-16 font-medium">Date</span>
-                  <span>: {formatReadableDate(selectedPermit.date)}</span>
-                </div>
-              </div>
-
-              <p className="text-xs sm:text-sm text-slate-800 mb-1.5 mt-3">
-                The employee mentioned below is authorized by the Management to go out the hotel during office hours
-              </p>
-
-              {/* 5-row bordered table matching photo */}
-              <table className="w-full border-collapse border border-slate-700 text-xs sm:text-sm">
-                <tbody>
-                  <tr>
-                    <td className="border border-slate-700 px-3 py-2 w-[34%] font-medium bg-slate-50/70">
-                      Name
-                    </td>
-                    <td className="border border-slate-700 px-3 py-2 font-semibold">
-                      {selectedPermit.employeeName}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-slate-700 px-3 py-2 font-medium bg-slate-50/70">
-                      Position / Department
-                    </td>
-                    <td className="border border-slate-700 px-3 py-2">
-                      {selectedPermit.position} / {selectedPermit.department}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-slate-700 px-3 py-2 font-medium bg-slate-50/70">
-                      Time Out
-                    </td>
-                    <td className="border border-slate-700 px-3 py-2">
-                      {selectedPermit.timeOut} WITA
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-slate-700 px-3 py-2 font-medium bg-slate-50/70">
-                      Reason
-                    </td>
-                    <td className="border border-slate-700 px-3 py-2">
-                      {selectedPermit.reason}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-slate-700 px-3 py-2 font-medium bg-slate-50/70">
-                      Duration Allowed
-                    </td>
-                    <td className="border border-slate-700 px-3 py-2">
-                      {selectedPermit.durationAllowed}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-
-              {/* 4-column signature boxes matching photo */}
-              <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 border border-slate-700 divide-y sm:divide-y-0 sm:divide-x divide-slate-700">
-                {/* Requested by -> Employee */}
-                <div className="p-3 flex flex-col justify-between min-h-[120px]">
-                  <div className="text-xs font-semibold text-slate-900">Requested by</div>
-                  <div className="my-3 text-center">
-                    <div className="text-[11px] font-semibold text-slate-800 break-words">
-                      {selectedPermit.employeeName}
+            <div className="hr-eop-print-wrapper">
+              <div className="hr-eop-print-sheet mx-auto w-full max-w-[210mm] bg-white text-slate-900 rounded-2xl border border-slate-300 shadow-lg p-5 sm:p-7 print:shadow-none">
+                {/* Top Header */}
+                <div className="flex items-center justify-between gap-3 border-b-2 border-[#2C4A8A] pb-2.5">
+                  <div className="text-left shrink-0">
+                    <div className="text-xl sm:text-2xl font-semibold tracking-wider text-[#2C4A8A] leading-none">
+                      ASTON
+                      <span className="text-xs sm:text-sm font-normal tracking-widest align-baseline ml-0.5">
+                        INN
+                      </span>
                     </div>
-                    <div className="text-[10px] text-slate-500">{selectedPermit.date}</div>
+                    <div className="text-[9px] tracking-[0.28em] text-[#2C4A8A] font-medium mt-0.5">
+                      MATARAM
+                    </div>
                   </div>
-                  <div>
-                    <div className="border-t border-slate-600 pt-1 text-xs font-semibold text-slate-900">
+                  <div className="text-right">
+                    <h2 className="text-sm sm:text-base font-bold tracking-wide text-slate-900 leading-tight">
+                      EMPLOYEE OFFICIAL PERMIT (EOP) FORM
+                    </h2>
+                    <div className="text-[10px] sm:text-[11px] text-slate-600 font-mono mt-0.5">
+                      No: <span className="font-semibold text-slate-900">{selectedPermit.permitNumber}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Meta row */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-900">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="font-semibold text-slate-600">To:</span>
+                    <span className="font-bold text-slate-900">Security Post</span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="font-semibold text-slate-600">Date:</span>
+                    <span className="font-medium text-slate-900">
+                      {formatReadableDate(selectedPermit.date)}
+                    </span>
+                  </div>
+                </div>
+
+                <p className="text-[11px] sm:text-xs text-slate-700 mt-2 mb-2 leading-snug">
+                  The employee mentioned below is authorized by the Management to go out the hotel during office hours.
+                </p>
+
+                {/* 5-row bordered table proportioned for A5 landscape */}
+                <table className="w-full border-collapse border border-slate-700 text-[11px] sm:text-xs">
+                  <tbody>
+                    <tr>
+                      <td className="border border-slate-700 px-2.5 py-1.5 w-[32%] font-medium bg-slate-50 text-slate-700">
+                        Name
+                      </td>
+                      <td className="border border-slate-700 px-2.5 py-1.5 font-semibold text-slate-900">
+                        {selectedPermit.employeeName}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-700 px-2.5 py-1.5 font-medium bg-slate-50 text-slate-700">
+                        Position / Department
+                      </td>
+                      <td className="border border-slate-700 px-2.5 py-1.5 text-slate-900">
+                        {selectedPermit.position} / {selectedPermit.department}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-700 px-2.5 py-1.5 font-medium bg-slate-50 text-slate-700">
+                        Time Out
+                      </td>
+                      <td className="border border-slate-700 px-2.5 py-1.5 text-slate-900 tabular-nums">
+                        {selectedPermit.timeOut} WITA
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-700 px-2.5 py-1.5 font-medium bg-slate-50 text-slate-700">
+                        Reason
+                      </td>
+                      <td className="border border-slate-700 px-2.5 py-1.5 text-slate-900">
+                        {selectedPermit.reason}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-700 px-2.5 py-1.5 font-medium bg-slate-50 text-slate-700">
+                        Duration Allowed
+                      </td>
+                      <td className="border border-slate-700 px-2.5 py-1.5 font-medium text-slate-900">
+                        {selectedPermit.durationAllowed}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                {/* 4-column signature strip (always 4 columns in print) */}
+                <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 border border-slate-700 divide-y sm:divide-y-0 sm:divide-x print:divide-y-0 print:divide-x divide-slate-700">
+                  {/* Requested by -> Employee */}
+                  <div className="p-2.5 flex flex-col justify-between min-h-[96px] print:min-h-[25mm]">
+                    <div className="text-[11px] font-semibold text-slate-900">Requested by</div>
+                    <div className="my-2 text-center">
+                      <div className="text-[10px] font-semibold text-slate-800 break-words leading-tight">
+                        {selectedPermit.employeeName}
+                      </div>
+                      <div className="text-[9px] text-slate-500 mt-0.5 tabular-nums">
+                        {selectedPermit.date}
+                      </div>
+                    </div>
+                    <div className="border-t border-slate-600 pt-1 text-[10px] font-semibold text-slate-900 text-center">
                       Employee
                     </div>
                   </div>
-                </div>
 
-                {/* Approved by -> Department Head */}
-                <div className="p-3 flex flex-col justify-between min-h-[120px]">
-                  <div className="text-xs font-semibold text-slate-900">Approved by</div>
-                  <div className="my-3 text-center">
-                    {selectedPermit.deptApproval.status === 'approved' ? (
-                      <>
-                        <div className="text-[10px] font-bold uppercase text-emerald-700">✓ APPROVED</div>
-                        <div className="text-[11px] font-semibold text-slate-800 break-words">
-                          {selectedPermit.deptApproval.decidedByName || '-'}
+                  {/* Approved by -> Department Head */}
+                  <div className="p-2.5 flex flex-col justify-between min-h-[96px] print:min-h-[25mm]">
+                    <div className="text-[11px] font-semibold text-slate-900">Approved by</div>
+                    <div className="my-2 text-center">
+                      {selectedPermit.deptApproval.status === 'approved' ? (
+                        <>
+                          <div className="text-[9px] font-bold uppercase text-emerald-700">
+                            ✓ APPROVED
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-800 break-words leading-tight">
+                            {selectedPermit.deptApproval.decidedByName || '-'}
+                          </div>
+                          <div className="text-[8px] text-slate-500 tabular-nums">
+                            {selectedPermit.deptApproval.decidedTimeWita || ''}
+                          </div>
+                        </>
+                      ) : selectedPermit.deptApproval.status === 'rejected' ? (
+                        <>
+                          <div className="text-[9px] font-bold uppercase text-rose-700">
+                            ✕ REJECTED
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-800 break-words leading-tight">
+                            {selectedPermit.deptApproval.decidedByName || '-'}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[9px] text-slate-400 italic">
+                          Menunggu approval
                         </div>
-                        <div className="text-[9px] text-slate-500">
-                          {selectedPermit.deptApproval.decidedTimeWita || ''}
-                        </div>
-                      </>
-                    ) : selectedPermit.deptApproval.status === 'rejected' ? (
-                      <>
-                        <div className="text-[10px] font-bold uppercase text-rose-700">✕ REJECTED</div>
-                        <div className="text-[11px] font-semibold text-slate-800 break-words">
-                          {selectedPermit.deptApproval.decidedByName || '-'}
-                        </div>
-                      </>
-                    ) : (
-                      <div className="text-[10px] text-slate-400 italic">Menunggu approval</div>
-                    )}
-                  </div>
-                  <div>
-                    <div className="border-t border-slate-600 pt-1 text-xs font-semibold text-slate-900">
+                      )}
+                    </div>
+                    <div className="border-t border-slate-600 pt-1 text-[10px] font-semibold text-slate-900 text-center">
                       Department Head
                     </div>
                   </div>
-                </div>
 
-                {/* Acknowledge 1 -> HR Department */}
-                <div className="p-3 flex flex-col justify-between min-h-[120px]">
-                  <div className="text-xs font-semibold text-slate-900">Acknowledge 1</div>
-                  <div className="my-3 text-center">
-                    {selectedPermit.hrApproval.status === 'approved' ? (
-                      <>
-                        <div className="text-[10px] font-bold uppercase text-emerald-700">✓ APPROVED</div>
-                        <div className="text-[11px] font-semibold text-slate-800 break-words">
-                          {selectedPermit.hrApproval.decidedByName || '-'}
+                  {/* Acknowledge 1 -> HR Department */}
+                  <div className="p-2.5 flex flex-col justify-between min-h-[96px] print:min-h-[25mm]">
+                    <div className="text-[11px] font-semibold text-slate-900">Acknowledge 1</div>
+                    <div className="my-2 text-center">
+                      {selectedPermit.hrApproval.status === 'approved' ? (
+                        <>
+                          <div className="text-[9px] font-bold uppercase text-emerald-700">
+                            ✓ APPROVED
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-800 break-words leading-tight">
+                            {selectedPermit.hrApproval.decidedByName || '-'}
+                          </div>
+                          <div className="text-[8px] text-slate-500 tabular-nums">
+                            {selectedPermit.hrApproval.decidedTimeWita || ''}
+                          </div>
+                        </>
+                      ) : selectedPermit.hrApproval.status === 'rejected' ? (
+                        <>
+                          <div className="text-[9px] font-bold uppercase text-rose-700">
+                            ✕ REJECTED
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-800 break-words leading-tight">
+                            {selectedPermit.hrApproval.decidedByName || '-'}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[9px] text-slate-400 italic">
+                          Menunggu approval
                         </div>
-                        <div className="text-[9px] text-slate-500">
-                          {selectedPermit.hrApproval.decidedTimeWita || ''}
-                        </div>
-                      </>
-                    ) : selectedPermit.hrApproval.status === 'rejected' ? (
-                      <>
-                        <div className="text-[10px] font-bold uppercase text-rose-700">✕ REJECTED</div>
-                        <div className="text-[11px] font-semibold text-slate-800 break-words">
-                          {selectedPermit.hrApproval.decidedByName || '-'}
-                        </div>
-                      </>
-                    ) : (
-                      <div className="text-[10px] text-slate-400 italic">Menunggu approval</div>
-                    )}
-                  </div>
-                  <div>
-                    <div className="border-t border-slate-600 pt-1 text-xs font-semibold text-slate-900">
+                      )}
+                    </div>
+                    <div className="border-t border-slate-600 pt-1 text-[10px] font-semibold text-slate-900 text-center">
                       HR Department
                     </div>
                   </div>
-                </div>
 
-                {/* Acknowledge 2 -> Security */}
-                <div className="p-3 flex flex-col justify-between min-h-[120px]">
-                  <div className="text-xs font-semibold text-slate-900">Acknowledge 2</div>
-                  <div className="my-3 text-center">
-                    {selectedPermit.securityApproval.status === 'approved' ? (
-                      <>
-                        <div className="text-[10px] font-bold uppercase text-emerald-700">✓ APPROVED</div>
-                        <div className="text-[11px] font-semibold text-slate-800 break-words">
-                          {selectedPermit.securityApproval.decidedByName || '-'}
+                  {/* Acknowledge 2 -> Security */}
+                  <div className="p-2.5 flex flex-col justify-between min-h-[96px] print:min-h-[25mm]">
+                    <div className="text-[11px] font-semibold text-slate-900">Acknowledge 2</div>
+                    <div className="my-2 text-center">
+                      {selectedPermit.securityApproval.status === 'approved' ? (
+                        <>
+                          <div className="text-[9px] font-bold uppercase text-emerald-700">
+                            ✓ APPROVED
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-800 break-words leading-tight">
+                            {selectedPermit.securityApproval.decidedByName || '-'}
+                          </div>
+                          <div className="text-[8px] text-slate-500 tabular-nums">
+                            {selectedPermit.securityApproval.decidedTimeWita || ''}
+                          </div>
+                        </>
+                      ) : selectedPermit.securityApproval.status === 'rejected' ? (
+                        <>
+                          <div className="text-[9px] font-bold uppercase text-rose-700">
+                            ✕ REJECTED
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-800 break-words leading-tight">
+                            {selectedPermit.securityApproval.decidedByName || '-'}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[9px] text-slate-400 italic">
+                          Menunggu approval
                         </div>
-                        <div className="text-[9px] text-slate-500">
-                          {selectedPermit.securityApproval.decidedTimeWita || ''}
-                        </div>
-                      </>
-                    ) : selectedPermit.securityApproval.status === 'rejected' ? (
-                      <>
-                        <div className="text-[10px] font-bold uppercase text-rose-700">✕ REJECTED</div>
-                        <div className="text-[11px] font-semibold text-slate-800 break-words">
-                          {selectedPermit.securityApproval.decidedByName || '-'}
-                        </div>
-                      </>
-                    ) : (
-                      <div className="text-[10px] text-slate-400 italic">Menunggu approval</div>
-                    )}
-                  </div>
-                  <div>
-                    <div className="border-t border-slate-600 pt-1 text-xs font-semibold text-slate-900">
+                      )}
+                    </div>
+                    <div className="border-t border-slate-600 pt-1 text-[10px] font-semibold text-slate-900 text-center">
                       Security
                     </div>
                   </div>
                 </div>
-              </div>
 
-              {selectedPermit.status === 'rejected' && selectedPermit.rejectNote && (
-                <div className="mt-4 border border-rose-400 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                  <strong>Catatan Penolakan:</strong> {selectedPermit.rejectNote}
+                {selectedPermit.status === 'rejected' && selectedPermit.rejectNote && (
+                  <div className="mt-2.5 border border-rose-400 bg-rose-50 px-2.5 py-1.5 text-[10px] text-rose-800">
+                    <strong>Catatan Penolakan:</strong> {selectedPermit.rejectNote}
+                  </div>
+                )}
+
+                <div className="mt-2.5 flex items-center justify-between text-[9px] text-slate-400 border-t border-slate-200 pt-1.5">
+                  <span>Aston Inn Mataram · Human Resources Department</span>
+                  <span>Format Cetak: A5 Landscape (210 × 148 mm)</span>
                 </div>
-              )}
+              </div>
             </div>
           ) : (
             <div className="print:hidden rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-10 text-center text-slate-400 text-sm">

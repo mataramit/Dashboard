@@ -359,12 +359,16 @@ export class KitchenStore {
     photoDataUrl: string;
     scan: KitchenLabelScanResult;
     actor: KitchenStoreActor;
+    qty?: number;
+    notePrefix?: string;
   }): { item: KitchenStoreItemView; mode: 'created' | 'incremented'; snapshot: KitchenStoreSnapshot } {
     const now = getKitchenWitaNow();
     const normalized = normalizeKitchenItemName(params.scan.itemName);
     if (!normalized) {
-      throw new Error('Nama bahan dari label tidak valid.');
+      throw new Error('Nama bahan tidak valid.');
     }
+    const delta = Math.max(1, Math.min(9999, Math.round(Number(params.qty) || 1)));
+    const sourceLabel = params.notePrefix || 'Scan label masuk';
 
     const existing = this.state.items.find(
       (it) =>
@@ -377,7 +381,7 @@ export class KitchenStore {
     let mode: 'created' | 'incremented';
 
     if (existing) {
-      existing.qty += 1;
+      existing.qty += delta;
       existing.updatedAt = now.iso;
       existing.updatedTimeWita = now.timeStr;
       existing.updatedByName = params.actor.displayName;
@@ -401,7 +405,7 @@ export class KitchenStore {
         expiryDate: params.scan.expiryDate,
         rawExpiryText: params.scan.rawExpiryText || undefined,
         notes: params.scan.notes || undefined,
-        qty: 1,
+        qty: delta,
         photoDataUrl: safeThumbnail(params.photoDataUrl),
         confidence: params.scan.confidence,
         status: 'active',
@@ -423,14 +427,14 @@ export class KitchenStore {
       itemId: target.id,
       itemName: target.itemName,
       expiryDate: target.expiryDate,
-      delta: 1,
+      delta,
       qtyAfter: target.qty,
       actorKey: params.actor.userKey,
       actorName: params.actor.displayName,
       note:
         mode === 'incremented'
-          ? 'Scan label masuk (+1 ke stok sama)'
-          : 'Scan label masuk (item baru)',
+          ? `${sourceLabel} (+${delta} ke stok sama)`
+          : `${sourceLabel} (item baru, qty ${delta})`,
       timestamp: now.iso,
       timeWita: now.timeStr,
     });
@@ -444,12 +448,16 @@ export class KitchenStore {
   processPhotoOut(params: {
     scan: KitchenLabelScanResult;
     actor: KitchenStoreActor;
+    qty?: number;
+    notePrefix?: string;
   }): { item: KitchenStoreItemView; snapshot: KitchenStoreSnapshot } {
     const now = getKitchenWitaNow();
     const normalized = normalizeKitchenItemName(params.scan.itemName);
     if (!normalized) {
-      throw new Error('Nama bahan dari label tidak valid.');
+      throw new Error('Nama bahan tidak valid.');
     }
+    const delta = Math.max(1, Math.min(9999, Math.round(Number(params.qty) || 1)));
+    const sourceLabel = params.notePrefix || 'Scan label keluar';
 
     const activeItems = this.state.items.filter(
       (it) => it.status === 'active' && it.qty > 0
@@ -492,7 +500,8 @@ export class KitchenStore {
       );
     }
 
-    matched.qty = Math.max(0, matched.qty - 1);
+    const removedQty = Math.min(matched.qty, delta);
+    matched.qty = Math.max(0, matched.qty - delta);
     matched.status = matched.qty === 0 ? 'used' : 'active';
     matched.updatedAt = now.iso;
     matched.updatedTimeWita = now.timeStr;
@@ -504,14 +513,14 @@ export class KitchenStore {
       itemId: matched.id,
       itemName: matched.itemName,
       expiryDate: matched.expiryDate,
-      delta: -1,
+      delta: -removedQty,
       qtyAfter: matched.qty,
       actorKey: params.actor.userKey,
       actorName: params.actor.displayName,
       note:
         matched.qty === 0
-          ? 'Scan label keluar (habis terpakai)'
-          : 'Scan label keluar (-1)',
+          ? `${sourceLabel} (habis terpakai)`
+          : `${sourceLabel} (-${removedQty})`,
       timestamp: now.iso,
       timeWita: now.timeStr,
     });

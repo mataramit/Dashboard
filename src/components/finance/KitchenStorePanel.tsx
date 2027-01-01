@@ -20,8 +20,10 @@ import {
   compressKitchenLabelImage,
   deleteKitchenItem,
   fetchKitchenStoreState,
-  scanKitchenLabelIn,
-  scanKitchenLabelOut,
+  scanKitchenLabelInPreview,
+  scanKitchenLabelOutPreview,
+  submitKitchenManualIn,
+  submitKitchenManualOut,
   updateKitchenItem,
   type KitchenStoreItemView,
   type KitchenStoreSnapshot,
@@ -86,6 +88,23 @@ export const KitchenStorePanel: React.FC = () => {
   } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
+  // Pending review/manual entry modal (used for both OCR verification before submit and direct manual input)
+  const [entryModal, setEntryModal] = useState<{
+    mode: 'in' | 'out';
+    source: 'manual' | 'scan';
+    itemName: string;
+    expiryDate: string;
+    prepDate: string;
+    prepTime: string;
+    rawPrepText: string;
+    rawExpiryText: string;
+    qty: string;
+    notes: string;
+    photoDataUrl: string;
+    confidence?: 'high' | 'medium' | 'low';
+  } | null>(null);
+  const [savingEntry, setSavingEntry] = useState(false);
+
   const inInputRef = useRef<HTMLInputElement | null>(null);
   const outInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -118,28 +137,105 @@ export const KitchenStorePanel: React.FC = () => {
     setNotice(null);
     try {
       const dataUrl = await compressKitchenLabelImage(file);
-      if (mode === 'in') {
-        const res = await scanKitchenLabelIn(dataUrl);
-        setSnapshot(res.snapshot);
-        const prepTxt = res.item.prepDate
-          ? ` · Prep: ${formatDateId(res.item.prepDate)}${res.item.prepTime ? ` ${res.item.prepTime}` : ''}`
-          : '';
-        setNotice(
-          `✅ Masuk (+1): ${res.item.itemName}${prepTxt} · Use By: ${formatDateId(res.item.expiryDate)} · Stok: ${res.item.qty}`
-        );
-      } else {
-        const res = await scanKitchenLabelOut(dataUrl);
-        setSnapshot(res.snapshot);
-        setNotice(
-          `📤 Keluar (-1): ${res.item.itemName} · Use By: ${formatDateId(res.item.expiryDate)} · Sisa stok: ${res.item.qty}`
-        );
-      }
+      const res =
+        mode === 'in'
+          ? await scanKitchenLabelInPreview(dataUrl)
+          : await scanKitchenLabelOutPreview(dataUrl);
+      setEntryModal({
+        mode,
+        source: 'scan',
+        itemName: res.scan.itemName || '',
+        expiryDate: res.scan.expiryDate || '',
+        prepDate: res.scan.prepDate || '',
+        prepTime: res.scan.prepTime || '',
+        rawPrepText: res.scan.rawPrepText || '',
+        rawExpiryText: res.scan.rawExpiryText || '',
+        qty: '1',
+        notes: res.scan.notes || '',
+        photoDataUrl: dataUrl,
+        confidence: res.scan.confidence,
+      });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Gagal memproses foto label. Coba ulangi lebih jelas.'
       );
     } finally {
       setScanningMode(null);
+    }
+  };
+
+  const openManualInputModal = (mode: 'in' | 'out' = 'in') => {
+    setError(null);
+    setNotice(null);
+    setEntryModal({
+      mode,
+      source: 'manual',
+      itemName: '',
+      expiryDate: '',
+      prepDate: '',
+      prepTime: '',
+      rawPrepText: '',
+      rawExpiryText: '',
+      qty: '1',
+      notes: '',
+      photoDataUrl: '',
+      confidence: 'high',
+    });
+  };
+
+  const handleConfirmEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!entryModal) return;
+    const cleanName = entryModal.itemName.trim();
+    if (!cleanName) {
+      setError('Nama barang wajib diisi.');
+      return;
+    }
+    const qtyNum = Math.max(1, Math.min(9999, Math.round(Number(entryModal.qty) || 1)));
+    setSavingEntry(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (entryModal.mode === 'in') {
+        const res = await submitKitchenManualIn({
+          itemName: cleanName,
+          expiryDate: entryModal.expiryDate.trim() || null,
+          prepDate: entryModal.prepDate.trim() || null,
+          prepTime: entryModal.prepTime || undefined,
+          rawPrepText: entryModal.rawPrepText || undefined,
+          rawExpiryText: entryModal.rawExpiryText || undefined,
+          qty: qtyNum,
+          notes: entryModal.notes.trim() || undefined,
+          photoDataUrl: entryModal.photoDataUrl || undefined,
+          confidence: entryModal.confidence,
+          source: entryModal.source,
+        });
+        setSnapshot(res.snapshot);
+        const prepTxt = res.item.prepDate
+          ? ` · Prep: ${formatDateId(res.item.prepDate)}${res.item.prepTime ? ` ${res.item.prepTime}` : ''}`
+          : '';
+        setNotice(
+          `✅ Masuk (+${qtyNum}): ${res.item.itemName}${prepTxt} · Exp: ${formatDateId(res.item.expiryDate)} · Stok: ${res.item.qty}`
+        );
+      } else {
+        const res = await submitKitchenManualOut({
+          itemName: cleanName,
+          expiryDate: entryModal.expiryDate.trim() || null,
+          qty: qtyNum,
+          source: entryModal.source,
+        });
+        setSnapshot(res.snapshot);
+        setNotice(
+          `📤 Keluar (-${qtyNum}): ${res.item.itemName} · Exp: ${formatDateId(res.item.expiryDate)} · Sisa stok: ${res.item.qty}`
+        );
+      }
+      setEntryModal(null);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Gagal menyimpan data Kitchen Store.'
+      );
+    } finally {
+      setSavingEntry(false);
     }
   };
 
@@ -236,10 +332,10 @@ export const KitchenStorePanel: React.FC = () => {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="font-display text-base sm:text-lg font-bold text-white">
-              Kitchen Store — Scan Label Tanpa Ketik
+              Kitchen Store — Scan Label &amp; Input Manual
             </h2>
             <p className="text-xs text-slate-300 mt-0.5">
-              Cukup foto label (seperti PREPsafe). Sistem otomatis membaca <strong>Nama</strong>, <strong>PREP</strong>, dan <strong>Use By (Expired Date)</strong>, lalu mengirim pengingat WA sesuai jadwal di IT → WhatsApp.
+              Foto label otomatis membaca <strong>Nama</strong>, <strong>Exp Date</strong>, dan <strong>Qty</strong> untuk Anda <strong>cek &amp; edit dulu sebelum submit</strong>. Tersedia juga input manual langsung.
             </p>
           </div>
           <button
@@ -253,7 +349,7 @@ export const KitchenStorePanel: React.FC = () => {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <button
             type="button"
             disabled={Boolean(scanningMode)}
@@ -269,10 +365,10 @@ export const KitchenStorePanel: React.FC = () => {
             )}
             <div>
               <p className="text-sm font-bold text-white">
-                {scanningMode === 'in' ? 'Membaca Label Masuk...' : 'Foto Barang Masuk (+1)'}
+                {scanningMode === 'in' ? 'Membaca Label Masuk...' : 'Foto Barang Masuk'}
               </p>
               <p className="text-[11px] text-emerald-200">
-                Scan label baru / stok masuk ke kitchen
+                Scan lalu cek &amp; edit sebelum simpan
               </p>
             </div>
           </button>
@@ -292,10 +388,27 @@ export const KitchenStorePanel: React.FC = () => {
             )}
             <div>
               <p className="text-sm font-bold text-white">
-                {scanningMode === 'out' ? 'Membaca Label Keluar...' : 'Foto Barang Keluar (-1)'}
+                {scanningMode === 'out' ? 'Membaca Label Keluar...' : 'Foto Barang Keluar'}
               </p>
               <p className="text-[11px] text-amber-200">
-                Foto label yang sama untuk memotong stok otomatis
+                Scan lalu cek &amp; edit sebelum kurangi stok
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={Boolean(scanningMode)}
+            onClick={() => openManualInputModal('in')}
+            className="min-h-[76px] rounded-2xl border border-[#D4A853]/50 bg-[#D4A853]/15 hover:bg-[#D4A853]/25 disabled:opacity-60 px-4 py-3 flex items-center justify-center gap-3 text-left transition-colors cursor-pointer"
+          >
+            <span className="w-11 h-11 rounded-xl bg-[#D4A853] text-[#081428] flex items-center justify-center shrink-0">
+              <Plus className="w-5 h-5" />
+            </span>
+            <div>
+              <p className="text-sm font-bold text-white">Input Manual</p>
+              <p className="text-[11px] text-[#E7C675]">
+                Isi nama, exp date &amp; qty langsung
               </p>
             </div>
           </button>
@@ -603,6 +716,203 @@ export const KitchenStorePanel: React.FC = () => {
             </div>
           )}
         </section>
+      )}
+
+      {/* Pre-Submit Review (OCR) & Manual Input Modal */}
+      {entryModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleConfirmEntry(e)}
+            className="w-full max-w-lg rounded-2xl border border-[#254578] bg-[#0E2242] p-5 space-y-3.5 max-h-[92vh] overflow-y-auto"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  {entryModal.source === 'scan'
+                    ? entryModal.mode === 'in'
+                      ? 'Periksa Hasil Baca — Barang Masuk'
+                      : 'Periksa Hasil Baca — Barang Keluar'
+                    : entryModal.mode === 'in'
+                      ? 'Input Manual Barang Masuk'
+                      : 'Input Manual Barang Keluar'}
+                </h3>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  {entryModal.source === 'scan'
+                    ? 'Cek terlebih dahulu sebelum submit. Ubah jika nama, tanggal exp, atau qty salah terbaca.'
+                    : 'Masukkan nama barang, tanggal expired, dan jumlah stok.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEntryModal(null)}
+                className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {entryModal.source === 'manual' && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEntryModal({ ...entryModal, mode: 'in' })}
+                  className={`min-h-[36px] rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                    entryModal.mode === 'in'
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                      : 'border-[#254578] bg-[#0B1B36] text-slate-300'
+                  }`}
+                >
+                  Barang Masuk (+)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntryModal({ ...entryModal, mode: 'out' })}
+                  className={`min-h-[36px] rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                    entryModal.mode === 'out'
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                      : 'border-[#254578] bg-[#0B1B36] text-slate-300'
+                  }`}
+                >
+                  Barang Keluar (-)
+                </button>
+              </div>
+            )}
+
+            {entryModal.source === 'scan' && entryModal.photoDataUrl && (
+              <div className="flex items-center gap-3 rounded-xl border border-[#1E3A63] bg-[#0B1B36] p-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewImg({
+                      src: entryModal.photoDataUrl,
+                      title: entryModal.itemName || 'Foto Label',
+                    })
+                  }
+                  className="shrink-0 cursor-pointer"
+                  title="Perbesar foto"
+                >
+                  <img
+                    src={entryModal.photoDataUrl}
+                    alt="Preview label"
+                    className="w-16 h-16 rounded-lg object-cover border border-[#254578]"
+                  />
+                </button>
+                <div className="min-w-0 space-y-1 text-[11px]">
+                  <span
+                    className={`inline-block px-2 py-0.5 rounded border font-bold text-[10px] ${
+                      entryModal.confidence === 'high'
+                        ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                        : entryModal.confidence === 'medium'
+                          ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                          : 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+                    }`}
+                  >
+                    Akurasi Baca:{' '}
+                    {entryModal.confidence === 'high'
+                      ? 'Tinggi'
+                      : entryModal.confidence === 'medium'
+                        ? 'Sedang — Cek Ulang'
+                        : 'Rendah — Mohon Koreksi'}
+                  </span>
+                  {entryModal.rawExpiryText && (
+                    <p className="text-slate-300 truncate">
+                      Teks Exp terbaca: <strong className="text-white">{entryModal.rawExpiryText}</strong>
+                    </p>
+                  )}
+                  {entryModal.rawPrepText && (
+                    <p className="text-slate-400 truncate">
+                      Teks Prep terbaca: {entryModal.rawPrepText}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <label className="block space-y-1">
+              <span className="text-xs text-slate-300 font-semibold">Nama Barang *</span>
+              <input
+                type="text"
+                required
+                placeholder="contoh: Beef Rendang / Chicken Stock"
+                value={entryModal.itemName}
+                onChange={(e) => setEntryModal({ ...entryModal, itemName: e.target.value })}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-[#254578] bg-[#0B1B36] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4A853]"
+              />
+            </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-300 font-semibold">Exp Date (Use By)</span>
+                <input
+                  type="date"
+                  value={entryModal.expiryDate}
+                  onChange={(e) => setEntryModal({ ...entryModal, expiryDate: e.target.value })}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#254578] bg-[#0B1B36] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-300 font-semibold">Qty *</span>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={9999}
+                  value={entryModal.qty}
+                  onChange={(e) => setEntryModal({ ...entryModal, qty: e.target.value })}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#254578] bg-[#0B1B36] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                />
+              </label>
+            </div>
+
+            {entryModal.mode === 'in' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-300">Tanggal PREP (Opsional)</span>
+                  <input
+                    type="date"
+                    value={entryModal.prepDate}
+                    onChange={(e) => setEntryModal({ ...entryModal, prepDate: e.target.value })}
+                    className="w-full min-h-[38px] px-3 rounded-xl border border-[#254578] bg-[#0B1B36] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-300">Catatan (Opsional)</span>
+                  <input
+                    type="text"
+                    placeholder="contoh: Chiller 2"
+                    value={entryModal.notes}
+                    onChange={(e) => setEntryModal({ ...entryModal, notes: e.target.value })}
+                    className="w-full min-h-[38px] px-3 rounded-xl border border-[#254578] bg-[#0B1B36] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4A853]"
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEntryModal(null)}
+                className="min-h-[40px] px-4 rounded-xl border border-[#254578] bg-[#132B52] text-xs font-semibold text-slate-200 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingEntry || !entryModal.itemName.trim()}
+                className={`min-h-[40px] px-4 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5 ${
+                  entryModal.mode === 'in'
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-[#081428]'
+                    : 'bg-amber-400 hover:bg-amber-300 text-[#081428]'
+                }`}
+              >
+                {savingEntry && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {entryModal.mode === 'in' ? 'Simpan Barang Masuk' : 'Simpan Barang Keluar'}
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* Manual Edit Modal */}

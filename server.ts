@@ -77,7 +77,6 @@ import {
 } from './server/modStore.ts';
 import {
   buildHkRoomCaptureBlock,
-  getHkShiftCutoffInfo,
   getHkWitaDateAndTime,
   hkStore,
   type HkActorInfo,
@@ -3247,6 +3246,39 @@ async function startServer() {
       }
     };
 
+    const notifyAccessRequestApprovedWa = (
+      user: { displayName: string; username?: string; department?: string; whatsappNumber?: string },
+      requestPhone: string | undefined,
+      approvedBy: string
+    ) => {
+      const targetPhone = (user.whatsappNumber || requestPhone || '').trim();
+      if (!targetPhone) return;
+      const waGateway = foStore.getWaGatewayConfig();
+      const loginUrl = (baseUrl || 'https://astonim.my.id').replace(/\/+$/, '');
+      const lines = [
+        '*✅ Request Access Dashboard Disetujui*',
+        `Halo ${user.displayName || 'Rekan Aston Inn'},`,
+        '',
+        `Permintaan akses Anda ke *Aston Inn Mataram Dashboard* telah disetujui oleh *${approvedBy}*.`,
+        ...(user.username ? [`Username: *${user.username}*`] : []),
+        ...(user.department ? [`Departemen: ${user.department}`] : []),
+        '',
+        'Silakan login ke dashboard menggunakan akun yang sudah Anda daftarkan:',
+        loginUrl,
+      ];
+      void sendDirectWhatsAppText({
+        targetPhone,
+        message: lines.join('\n'),
+        gateway: waGateway,
+        envFallback: {
+          fonnteToken: process.env.FONNTE_TOKEN,
+          webhookUrl: process.env.WA_GATEWAY_URL,
+          webhookToken: process.env.WA_GATEWAY_TOKEN,
+        },
+        metadata: { event: 'access_request_approved', username: user.username },
+      }).catch(() => {});
+    };
+
     try {
       if (payload.type === 'access_request') {
         if (isReject) {
@@ -3276,6 +3308,11 @@ async function startServer() {
         );
         markPairUsed();
         autoSyncDashboardSheets();
+        notifyAccessRequestApprovedWa(
+          result.user,
+          result.request.whatsappNumber,
+          approverLabel
+        );
         res
           .status(200)
           .type('html')
@@ -3649,11 +3686,47 @@ async function startServer() {
       ).authUser;
       const id = String(req.params.id || '').trim();
       try {
-        const result = usersStore.approveAccessRequest(
-          id,
-          authUser?.name || authUser?.username || 'Admin'
-        );
+        const approverName = authUser?.name || authUser?.username || 'Admin';
+        const result = usersStore.approveAccessRequest(id, approverName);
         autoSyncDashboardSheets();
+        const targetPhone = (
+          result.user.whatsappNumber ||
+          result.request.whatsappNumber ||
+          ''
+        ).trim();
+        if (targetPhone) {
+          const cfg = usersStore.getApprovalEmailConfig();
+          const loginUrl = (
+            cfg.appBaseUrl ||
+            resolveRequestOrigin(req) ||
+            'https://astonim.my.id'
+          ).replace(/\/+$/, '');
+          const lines = [
+            '*✅ Request Access Dashboard Disetujui*',
+            `Halo ${result.user.displayName || 'Rekan Aston Inn'},`,
+            '',
+            `Permintaan akses Anda ke *Aston Inn Mataram Dashboard* telah disetujui oleh *${approverName}*.`,
+            ...(result.user.username ? [`Username: *${result.user.username}*`] : []),
+            ...(result.user.department ? [`Departemen: ${result.user.department}`] : []),
+            '',
+            'Silakan login ke dashboard menggunakan akun yang sudah Anda daftarkan:',
+            loginUrl,
+          ];
+          void sendDirectWhatsAppText({
+            targetPhone,
+            message: lines.join('\n'),
+            gateway: foStore.getWaGatewayConfig(),
+            envFallback: {
+              fonnteToken: process.env.FONNTE_TOKEN,
+              webhookUrl: process.env.WA_GATEWAY_URL,
+              webhookToken: process.env.WA_GATEWAY_TOKEN,
+            },
+            metadata: {
+              event: 'access_request_approved',
+              username: result.user.username,
+            },
+          }).catch(() => {});
+        }
         res.json({
           ok: true,
           request: result.request,
@@ -7298,6 +7371,32 @@ async function startServer() {
   );
 
   app.put(
+    '/api/hk/settings/shifts',
+    requireMenuPermission('hk-settings'),
+    (req, res) => {
+      const authUser = (
+        req as express.Request & { authUser: ResolvedSessionUser }
+      ).authUser;
+      try {
+        const shiftSchedule = hkStore.updateShiftSchedule(
+          req.body ?? {},
+          toHkActor(authUser)
+        );
+        res.json({
+          ok: true,
+          shiftSchedule,
+          state: hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error ? err.message : 'Gagal menyimpan jam shift HK PA.',
+        });
+      }
+    }
+  );
+
+  app.put(
     '/api/hk/settings/areas/:areaId',
     requireMenuPermission('hk-settings'),
     (req, res) => {
@@ -7666,6 +7765,7 @@ async function startServer() {
     ).authUser;
     const photoDataUrl =
       typeof req.body?.photoDataUrl === 'string' ? req.body.photoDataUrl.trim() : '';
+    const previewOnly = req.body?.previewOnly === true;
     if (!photoDataUrl) {
       res.status(400).json({ error: 'Foto label wajib disertakan.' });
       return;
@@ -7676,6 +7776,10 @@ async function startServer() {
         photoDataUrl,
         todayDateWita: getKitchenWitaNow().dateStr,
       });
+      if (previewOnly) {
+        res.json({ ok: true, previewOnly: true, scan });
+        return;
+      }
       const result = kitchenStore.processPhotoIn({
         photoDataUrl,
         scan,
@@ -7704,6 +7808,7 @@ async function startServer() {
     ).authUser;
     const photoDataUrl =
       typeof req.body?.photoDataUrl === 'string' ? req.body.photoDataUrl.trim() : '';
+    const previewOnly = req.body?.previewOnly === true;
     if (!photoDataUrl) {
       res.status(400).json({ error: 'Foto label wajib disertakan.' });
       return;
@@ -7714,6 +7819,10 @@ async function startServer() {
         photoDataUrl,
         todayDateWita: getKitchenWitaNow().dateStr,
       });
+      if (previewOnly) {
+        res.json({ ok: true, previewOnly: true, scan });
+        return;
+      }
       const result = kitchenStore.processPhotoOut({
         scan,
         actor: toFbActor(authUser),
@@ -7730,6 +7839,120 @@ async function startServer() {
           err instanceof Error
             ? err.message
             : 'Gagal membaca foto label barang keluar.',
+      });
+    }
+  });
+
+  app.post('/api/finance/kitchen/manual-in', financeAnyGuard, (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    try {
+      const itemName =
+        typeof req.body?.itemName === 'string' ? req.body.itemName.trim() : '';
+      if (!itemName) {
+        res.status(400).json({ error: 'Nama barang wajib diisi.' });
+        return;
+      }
+      const rawExp =
+        typeof req.body?.expiryDate === 'string' ? req.body.expiryDate.trim() : '';
+      const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test(rawExp) ? rawExp : null;
+      const rawPrep =
+        typeof req.body?.prepDate === 'string' ? req.body.prepDate.trim() : '';
+      const prepDate = /^\d{4}-\d{2}-\d{2}$/.test(rawPrep) ? rawPrep : null;
+      const qtyRaw = Number(req.body?.qty);
+      const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw) : 1;
+      const source = req.body?.source === 'scan' ? 'scan' : 'manual';
+      const photoDataUrl =
+        typeof req.body?.photoDataUrl === 'string' ? req.body.photoDataUrl.trim() : '';
+      const result = kitchenStore.processPhotoIn({
+        photoDataUrl,
+        qty,
+        notePrefix:
+          source === 'scan'
+            ? 'Scan label masuk (terverifikasi)'
+            : 'Input manual masuk',
+        scan: {
+          itemName,
+          prepDate,
+          prepTime: typeof req.body?.prepTime === 'string' ? req.body.prepTime.trim() : '',
+          rawPrepText:
+            typeof req.body?.rawPrepText === 'string' ? req.body.rawPrepText.trim() : '',
+          expiryDate,
+          rawExpiryText:
+            typeof req.body?.rawExpiryText === 'string' ? req.body.rawExpiryText.trim() : '',
+          notes: typeof req.body?.notes === 'string' ? req.body.notes.trim() : '',
+          confidence:
+            req.body?.confidence === 'high' ||
+            req.body?.confidence === 'medium' ||
+            req.body?.confidence === 'low'
+              ? req.body.confidence
+              : 'high',
+        },
+        actor: toFbActor(authUser),
+      });
+      res.status(201).json({
+        ok: true,
+        mode: result.mode,
+        item: result.item,
+        snapshot: result.snapshot,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan barang masuk Kitchen Store.',
+      });
+    }
+  });
+
+  app.post('/api/finance/kitchen/manual-out', financeAnyGuard, (req, res) => {
+    const authUser = (
+      req as express.Request & { authUser: ResolvedSessionUser }
+    ).authUser;
+    try {
+      const itemName =
+        typeof req.body?.itemName === 'string' ? req.body.itemName.trim() : '';
+      if (!itemName) {
+        res.status(400).json({ error: 'Nama barang wajib diisi.' });
+        return;
+      }
+      const rawExp =
+        typeof req.body?.expiryDate === 'string' ? req.body.expiryDate.trim() : '';
+      const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test(rawExp) ? rawExp : null;
+      const qtyRaw = Number(req.body?.qty);
+      const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw) : 1;
+      const source = req.body?.source === 'scan' ? 'scan' : 'manual';
+      const result = kitchenStore.processPhotoOut({
+        qty,
+        notePrefix:
+          source === 'scan'
+            ? 'Scan label keluar (terverifikasi)'
+            : 'Input manual keluar',
+        scan: {
+          itemName,
+          prepDate: null,
+          prepTime: '',
+          rawPrepText: '',
+          expiryDate,
+          rawExpiryText: '',
+          notes: '',
+          confidence: 'high',
+        },
+        actor: toFbActor(authUser),
+      });
+      res.json({
+        ok: true,
+        item: result.item,
+        snapshot: result.snapshot,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan barang keluar Kitchen Store.',
       });
     }
   });
@@ -11543,7 +11766,7 @@ async function startServer() {
     fleetStore.tickTelemetry();
   }, 4000);
 
-  // Auto-dispatch HK PA WA Approval at End Shift + 1 Hour (WITA) when >= 1 area filled
+  // Auto-dispatch HK PA WA Approval (or empty-workflow notice when 0 areas filled) at End Shift + 1 Hour (WITA)
   let hkAutoSweepRunning = false;
   const runHkPaAutoApprovalSweep = async () => {
     if (hkAutoSweepRunning) return;
@@ -11561,10 +11784,62 @@ async function startServer() {
         for (const shift of shifts) {
           const sentKey = `${reportDate}__${shift}`;
           if (hkStore.hasAutoApprovalBeenSent(sentKey)) continue;
-          const cutoff = getHkShiftCutoffInfo(reportDate, shift, now);
+          const cutoff = hkStore.getShiftCutoffInfo(reportDate, shift, now);
           if (!cutoff.isPastCutoff) continue;
           const summary = hkStore.computeShiftSummary(reportDate, shift);
-          if (summary.approval || summary.submittedCount < 1) continue;
+          if (summary.approval) continue;
+
+          if (summary.submittedCount < 1) {
+            const matcher = matchesWaRuleRecipient(
+              'hk_pa',
+              (u) => u.isOwner || u.permissions.includes('hk-leader')
+            );
+            const waLeaders = usersStore.findApprovalLeaderPhones(matcher);
+            if (waLeaders.length === 0) {
+              hkStore.markAutoApprovalSent(sentKey);
+              continue;
+            }
+            const cfg = usersStore.getApprovalEmailConfig();
+            const waGateway = foStore.getWaGatewayConfig();
+            const baseUrl = (cfg.appBaseUrl || 'https://astonim.my.id').replace(
+              /\/+$/,
+              ''
+            );
+            const envFallback = {
+              fonnteToken: process.env.FONNTE_TOKEN,
+              webhookUrl: process.env.WA_GATEWAY_URL,
+              webhookToken: process.env.WA_GATEWAY_TOKEN,
+            };
+            const message = [
+              '*⚠️ Info: Workflow HK PA Tidak Berjalan*',
+              `Tanggal Laporan: ${reportDate}`,
+              `Shift: ${summary.shiftLabel} (${cutoff.windowLabel})`,
+              `Progress: 0 / ${summary.totalAreas} area (0%)`,
+              `Batas Edit: ${cutoff.cutoffTimeWita} (Otomatis Terkunci)`,
+              '',
+              'Tidak ada checklist HK Public Area yang dikerjakan pada shift ini, sehingga *tidak ada permintaan approval* yang dikirim.',
+              'Mohon tindak lanjut tim Housekeeping.',
+              '',
+              `Buka Dashboard: ${baseUrl}`,
+            ].join('\n');
+            const results = await Promise.allSettled(
+              waLeaders.map((leader) =>
+                sendDirectWhatsAppText({
+                  targetPhone: leader.phone,
+                  message,
+                  gateway: waGateway,
+                  envFallback,
+                })
+              )
+            );
+            const anySent = results.some(
+              (r) => r.status === 'fulfilled' && r.value.ok
+            );
+            if (anySent) {
+              hkStore.markAutoApprovalSent(sentKey);
+            }
+            continue;
+          }
 
           // Mark sent first to guarantee single dispatch per shift+date
           hkStore.markAutoApprovalSent(sentKey);
@@ -11579,12 +11854,12 @@ async function startServer() {
             subject: `[Aston Inn] Approval HK PA ${summary.shiftLabel} · ${reportDate}`,
             rows: [
               { label: 'Tanggal Laporan', value: reportDate },
-              { label: 'Shift', value: summary.shiftLabel },
+              { label: 'Shift', value: `${summary.shiftLabel} (${cutoff.windowLabel})` },
               { label: 'Area Terisi', value: `${summary.submittedCount} / ${summary.totalAreas} area` },
               { label: 'Jam Berakhir + 1 Jam', value: `${cutoff.cutoffTimeWita} (Terkunci)` },
             ],
             captureBlock,
-            note: 'Section telah berakhir + 1 jam dan otomatis terkunci untuk staf. Hanya pemilik akses HK Approver yang dapat mengubah/approve.',
+            note: `Section berakhir pukul ${cutoff.endTimeWita} dan otomatis terkunci 1 jam kemudian (${cutoff.cutoffTimeWita}). Hanya pemilik akses HK Approver yang dapat mengubah/approve.`,
             matcher: matchesWaRuleRecipient(
               'hk_pa',
               (u) => u.isOwner || u.permissions.includes('hk-leader')

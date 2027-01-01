@@ -87,6 +87,13 @@ export interface HkShiftContributorSummary {
   lastSubmittedAt: string;
 }
 
+export interface HkShiftTimeRange {
+  start: string;
+  end: string;
+}
+
+export type HkShiftSchedule = Record<HkShiftKey, HkShiftTimeRange>;
+
 export interface HkShiftSummary {
   reportDate: string;
   shift: HkShiftKey;
@@ -102,7 +109,9 @@ export interface HkShiftSummary {
   lastSubmittedAt?: string;
   lastSubmittedTimeWita?: string;
   lastSubmittedBy?: string;
+  startTimeWita?: string;
   endTimeWita?: string;
+  windowLabel?: string;
   cutoffTimeWita?: string;
   cutoffIso?: string;
   isLockedByCutoff?: boolean;
@@ -124,6 +133,10 @@ export interface HkHistoryEntry {
 export interface HkSnapshot {
   todayDate: string;
   selectedDate: string;
+  defaultWorkDate?: string;
+  defaultShift?: HkShiftKey;
+  overnightPendingShift?: HkShiftSummary | null;
+  shiftSchedule?: HkShiftSchedule;
   currentTimeWita: string;
   areas: HkPaAreaTemplate[];
   submissions: HkPaAreaSubmission[];
@@ -416,6 +429,21 @@ export async function deleteHkPaArea(
     { method: 'DELETE' }
   );
   return parseJsonOrThrow(res, 'Gagal menghapus area PA.');
+}
+
+export async function updateHkShiftSchedule(
+  schedule: Partial<HkShiftSchedule>
+): Promise<{
+  ok: boolean;
+  shiftSchedule: HkShiftSchedule;
+  state: HkSnapshot;
+}> {
+  const res = await authFetch('/api/hk/settings/shifts', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(schedule),
+  });
+  return parseJsonOrThrow(res, 'Gagal menyimpan jam shift HK PA.');
 }
 
 export async function createHkPaQuestion(

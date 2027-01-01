@@ -27,7 +27,6 @@ import {
 import {
   HkStore,
   buildHkRoomCaptureBlock,
-  getHkShiftCutoffInfo,
   getHkWitaDateAndTime,
   type HkActorInfo,
   type HkDatabaseState,
@@ -2194,6 +2193,48 @@ export class AstonHubDO implements DurableObject {
     }
   }
 
+  private async notifyAccessRequestApprovedWa(
+    user: { displayName: string; username?: string; department?: string; whatsappNumber?: string },
+    requestPhone: string | undefined,
+    approvedBy: string,
+    fallbackOrigin?: string
+  ): Promise<void> {
+    try {
+      const targetPhone = (user.whatsappNumber || requestPhone || '').trim();
+      if (!targetPhone) return;
+      const cfg = this.getApprovalEmailConfig();
+      const loginUrl = (
+        cfg.appBaseUrl ||
+        fallbackOrigin ||
+        'https://astonim.my.id'
+      ).replace(/\/+$/, '');
+      const lines = [
+        '*✅ Request Access Dashboard Disetujui*',
+        `Halo ${user.displayName || 'Rekan Aston Inn'},`,
+        '',
+        `Permintaan akses Anda ke *Aston Inn Mataram Dashboard* telah disetujui oleh *${approvedBy}*.`,
+        ...(user.username ? [`Username: *${user.username}*`] : []),
+        ...(user.department ? [`Departemen: ${user.department}`] : []),
+        '',
+        'Silakan login ke dashboard menggunakan akun yang sudah Anda daftarkan:',
+        loginUrl,
+      ];
+      await sendDirectWhatsAppText({
+        targetPhone,
+        message: lines.join('\n'),
+        gateway: this.foStore.getWaGatewayConfig(),
+        envFallback: {
+          fonnteToken: this.env.FONNTE_TOKEN,
+          webhookUrl: this.env.WA_GATEWAY_URL,
+          webhookToken: this.env.WA_GATEWAY_TOKEN,
+        },
+        metadata: { event: 'access_request_approved', username: user.username },
+      });
+    } catch {
+      // Non-blocking
+    }
+  }
+
   private async runHkPaAutoApprovalSweep(): Promise<void> {
     try {
       const now = new Date();
@@ -2207,10 +2248,63 @@ export class AstonHubDO implements DurableObject {
         for (const shift of shifts) {
           const sentKey = `${reportDate}__${shift}`;
           if (this.hkStore.hasAutoApprovalBeenSent(sentKey)) continue;
-          const cutoff = getHkShiftCutoffInfo(reportDate, shift, now);
+          const cutoff = this.hkStore.getShiftCutoffInfo(reportDate, shift, now);
           if (!cutoff.isPastCutoff) continue;
           const summary = this.hkStore.computeShiftSummary(reportDate, shift);
-          if (summary.approval || summary.submittedCount < 1) continue;
+          if (summary.approval) continue;
+
+          if (summary.submittedCount < 1) {
+            const matcher = this.matchesWaRuleRecipient(
+              'hk_pa',
+              (u) => u.isOwner || u.permissions.includes('hk-leader')
+            );
+            const waLeaders = this.findApprovalLeaderPhones(matcher);
+            if (waLeaders.length === 0) {
+              this.hkStore.markAutoApprovalSent(sentKey);
+              continue;
+            }
+            const cfg = this.getApprovalEmailConfig();
+            const waGateway = this.foStore.getWaGatewayConfig();
+            const baseUrl = (cfg.appBaseUrl || 'https://astonim.my.id').replace(
+              /\/+$/,
+              ''
+            );
+            const envFallback = {
+              fonnteToken: this.env.FONNTE_TOKEN,
+              webhookUrl: this.env.WA_GATEWAY_URL,
+              webhookToken: this.env.WA_GATEWAY_TOKEN,
+            };
+            const message = [
+              '*⚠️ Info: Workflow HK PA Tidak Berjalan*',
+              `Tanggal Laporan: ${reportDate}`,
+              `Shift: ${summary.shiftLabel} (${cutoff.windowLabel})`,
+              `Progress: 0 / ${summary.totalAreas} area (0%)`,
+              `Batas Edit: ${cutoff.cutoffTimeWita} (Otomatis Terkunci)`,
+              '',
+              'Tidak ada checklist HK Public Area yang dikerjakan pada shift ini, sehingga *tidak ada permintaan approval* yang dikirim.',
+              'Mohon tindak lanjut tim Housekeeping.',
+              '',
+              `Buka Dashboard: ${baseUrl}`,
+            ].join('\n');
+            const results = await Promise.allSettled(
+              waLeaders.map((leader) =>
+                sendDirectWhatsAppText({
+                  targetPhone: leader.phone,
+                  message,
+                  gateway: waGateway,
+                  envFallback,
+                })
+              )
+            );
+            const anySent = results.some(
+              (r) => r.status === 'fulfilled' && r.value.ok
+            );
+            if (anySent) {
+              this.hkStore.markAutoApprovalSent(sentKey);
+            }
+            continue;
+          }
+
           this.hkStore.markAutoApprovalSent(sentKey);
           const captureBlock = this.hkStore.buildShiftCaptureBlock(reportDate, shift);
           await this.sendApprovalEmailForTarget({
@@ -2223,12 +2317,12 @@ export class AstonHubDO implements DurableObject {
             subject: `[Aston Inn] Approval HK PA ${summary.shiftLabel} · ${reportDate}`,
             rows: [
               { label: 'Tanggal Laporan', value: reportDate },
-              { label: 'Shift', value: summary.shiftLabel },
+              { label: 'Shift', value: `${summary.shiftLabel} (${cutoff.windowLabel})` },
               { label: 'Area Terisi', value: `${summary.submittedCount} / ${summary.totalAreas} area` },
               { label: 'Jam Berakhir + 1 Jam', value: `${cutoff.cutoffTimeWita} (Terkunci)` },
             ],
             captureBlock,
-            note: 'Section telah berakhir + 1 jam dan otomatis terkunci untuk staf. Hanya pemilik akses HK Approver yang dapat mengubah/approve.',
+            note: `Section berakhir pukul ${cutoff.endTimeWita} dan otomatis terkunci 1 jam kemudian (${cutoff.cutoffTimeWita}). Hanya pemilik akses HK Approver yang dapat mengubah/approve.`,
             matcher: this.matchesWaRuleRecipient(
               'hk_pa',
               (u) => u.isOwner || u.permissions.includes('hk-leader')
@@ -5367,6 +5461,14 @@ export class AstonHubDO implements DurableObject {
           );
           markPairUsed();
           this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+          this.ctx.waitUntil(
+            this.notifyAccessRequestApprovedWa(
+              result.user,
+              result.request.whatsappNumber,
+              approverLabel,
+              baseUrl
+            )
+          );
           return new Response(
             renderApprovalResultPage({
               ok: true,
@@ -5673,11 +5775,17 @@ export class AstonHubDO implements DurableObject {
         )
       ).trim();
       try {
-        const result = this.approveAccessRequest(
-          reqId,
-          authUser?.name || authUser?.username || 'Admin'
-        );
+        const approverName = authUser?.name || authUser?.username || 'Admin';
+        const result = this.approveAccessRequest(reqId, approverName);
         this.ctx.waitUntil(this.autoSyncDashboardSheetsIfEnabled());
+        this.ctx.waitUntil(
+          this.notifyAccessRequestApprovedWa(
+            result.user,
+            result.request.whatsappNumber,
+            approverName,
+            url.origin
+          )
+        );
         return jsonResponse({
           ok: true,
           request: result.request,
@@ -10589,6 +10697,37 @@ export class AstonHubDO implements DurableObject {
       }
     }
 
+    if (pathname === '/api/hk/settings/shifts' && method === 'PUT') {
+      const { user: authUser, errorResponse } =
+        await this.requireMenuPermission(request, 'hk-settings');
+      if (errorResponse || !authUser) return errorResponse!;
+      try {
+        const body = (await request.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        const shiftSchedule = this.hkStore.updateShiftSchedule(
+          body,
+          toHkActor(authUser)
+        );
+        return jsonResponse({
+          ok: true,
+          shiftSchedule,
+          state: this.hkStore.getSnapshot(undefined, true),
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyimpan jam shift HK PA.',
+          },
+          400
+        );
+      }
+    }
+
     if (pathname === '/api/hk/settings/areas' && method === 'POST') {
       const { user: authUser, errorResponse } =
         await this.requireMenuPermission(request, 'hk-settings');
@@ -11022,8 +11161,12 @@ export class AstonHubDO implements DurableObject {
         return jsonResponse({ ok: true, snapshot: this.kitchenStore.getSnapshot() });
       }
       if (pathname === '/api/finance/kitchen/scan-in' && method === 'POST') {
-        const body = (await request.json().catch(() => ({}))) as { photoDataUrl?: string };
+        const body = (await request.json().catch(() => ({}))) as {
+          photoDataUrl?: string;
+          previewOnly?: boolean;
+        };
         const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl.trim() : '';
+        const previewOnly = body.previewOnly === true;
         if (!photoDataUrl) {
           return jsonResponse({ error: 'Foto label wajib disertakan.' }, 400);
         }
@@ -11033,6 +11176,9 @@ export class AstonHubDO implements DurableObject {
             photoDataUrl,
             todayDateWita: getKitchenWitaNow().dateStr,
           });
+          if (previewOnly) {
+            return jsonResponse({ ok: true, previewOnly: true, scan });
+          }
           const result = this.kitchenStore.processPhotoIn({
             photoDataUrl,
             scan,
@@ -11053,8 +11199,12 @@ export class AstonHubDO implements DurableObject {
         }
       }
       if (pathname === '/api/finance/kitchen/scan-out' && method === 'POST') {
-        const body = (await request.json().catch(() => ({}))) as { photoDataUrl?: string };
+        const body = (await request.json().catch(() => ({}))) as {
+          photoDataUrl?: string;
+          previewOnly?: boolean;
+        };
         const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl.trim() : '';
+        const previewOnly = body.previewOnly === true;
         if (!photoDataUrl) {
           return jsonResponse({ error: 'Foto label wajib disertakan.' }, 400);
         }
@@ -11064,6 +11214,9 @@ export class AstonHubDO implements DurableObject {
             photoDataUrl,
             todayDateWita: getKitchenWitaNow().dateStr,
           });
+          if (previewOnly) {
+            return jsonResponse({ ok: true, previewOnly: true, scan });
+          }
           const result = this.kitchenStore.processPhotoOut({
             scan,
             actor: toKitchenActor(authUser),
@@ -11077,6 +11230,105 @@ export class AstonHubDO implements DurableObject {
         } catch (err) {
           return jsonResponse(
             { error: err instanceof Error ? err.message : 'Gagal membaca foto label barang keluar.' },
+            400
+          );
+        }
+      }
+      if (pathname === '/api/finance/kitchen/manual-in' && method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        try {
+          const itemName = typeof body.itemName === 'string' ? body.itemName.trim() : '';
+          if (!itemName) {
+            return jsonResponse({ error: 'Nama barang wajib diisi.' }, 400);
+          }
+          const rawExp = typeof body.expiryDate === 'string' ? body.expiryDate.trim() : '';
+          const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test(rawExp) ? rawExp : null;
+          const rawPrep = typeof body.prepDate === 'string' ? body.prepDate.trim() : '';
+          const prepDate = /^\d{4}-\d{2}-\d{2}$/.test(rawPrep) ? rawPrep : null;
+          const qtyRaw = Number(body.qty);
+          const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw) : 1;
+          const source = body.source === 'scan' ? 'scan' : 'manual';
+          const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl.trim() : '';
+          const result = this.kitchenStore.processPhotoIn({
+            photoDataUrl,
+            qty,
+            notePrefix:
+              source === 'scan'
+                ? 'Scan label masuk (terverifikasi)'
+                : 'Input manual masuk',
+            scan: {
+              itemName,
+              prepDate,
+              prepTime: typeof body.prepTime === 'string' ? body.prepTime.trim() : '',
+              rawPrepText: typeof body.rawPrepText === 'string' ? body.rawPrepText.trim() : '',
+              expiryDate,
+              rawExpiryText:
+                typeof body.rawExpiryText === 'string' ? body.rawExpiryText.trim() : '',
+              notes: typeof body.notes === 'string' ? body.notes.trim() : '',
+              confidence:
+                body.confidence === 'high' ||
+                body.confidence === 'medium' ||
+                body.confidence === 'low'
+                  ? body.confidence
+                  : 'high',
+            },
+            actor: toKitchenActor(authUser),
+          });
+          return jsonResponse(
+            { ok: true, mode: result.mode, item: result.item, snapshot: result.snapshot },
+            201
+          );
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menyimpan barang masuk Kitchen Store.',
+            },
+            400
+          );
+        }
+      }
+      if (pathname === '/api/finance/kitchen/manual-out' && method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        try {
+          const itemName = typeof body.itemName === 'string' ? body.itemName.trim() : '';
+          if (!itemName) {
+            return jsonResponse({ error: 'Nama barang wajib diisi.' }, 400);
+          }
+          const rawExp = typeof body.expiryDate === 'string' ? body.expiryDate.trim() : '';
+          const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test(rawExp) ? rawExp : null;
+          const qtyRaw = Number(body.qty);
+          const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw) : 1;
+          const source = body.source === 'scan' ? 'scan' : 'manual';
+          const result = this.kitchenStore.processPhotoOut({
+            qty,
+            notePrefix:
+              source === 'scan'
+                ? 'Scan label keluar (terverifikasi)'
+                : 'Input manual keluar',
+            scan: {
+              itemName,
+              prepDate: null,
+              prepTime: '',
+              rawPrepText: '',
+              expiryDate,
+              rawExpiryText: '',
+              notes: '',
+              confidence: 'high',
+            },
+            actor: toKitchenActor(authUser),
+          });
+          return jsonResponse({ ok: true, item: result.item, snapshot: result.snapshot });
+        } catch (err) {
+          return jsonResponse(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Gagal menyimpan barang keluar Kitchen Store.',
+            },
             400
           );
         }

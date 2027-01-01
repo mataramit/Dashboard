@@ -122,6 +122,12 @@ export async function fetchKitchenStoreState(): Promise<KitchenStoreSnapshot> {
   return json.snapshot;
 }
 
+export interface KitchenScanPreviewResponse {
+  ok: boolean;
+  previewOnly: true;
+  scan: KitchenScanResponse['scan'];
+}
+
 export async function scanKitchenLabelIn(photoDataUrl: string): Promise<KitchenScanResponse> {
   const res = await authFetch('/api/finance/kitchen/scan-in', {
     method: 'POST',
@@ -131,6 +137,17 @@ export async function scanKitchenLabelIn(photoDataUrl: string): Promise<KitchenS
   return parseKitchenJson<KitchenScanResponse>(res, 'Gagal memproses foto label masuk.');
 }
 
+export async function scanKitchenLabelInPreview(
+  photoDataUrl: string
+): Promise<KitchenScanPreviewResponse> {
+  const res = await authFetch('/api/finance/kitchen/scan-in', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ photoDataUrl, previewOnly: true }),
+  });
+  return parseKitchenJson<KitchenScanPreviewResponse>(res, 'Gagal membaca foto label masuk.');
+}
+
 export async function scanKitchenLabelOut(photoDataUrl: string): Promise<KitchenScanResponse> {
   const res = await authFetch('/api/finance/kitchen/scan-out', {
     method: 'POST',
@@ -138,6 +155,61 @@ export async function scanKitchenLabelOut(photoDataUrl: string): Promise<Kitchen
     body: JSON.stringify({ photoDataUrl }),
   });
   return parseKitchenJson<KitchenScanResponse>(res, 'Gagal memproses foto label keluar.');
+}
+
+export async function scanKitchenLabelOutPreview(
+  photoDataUrl: string
+): Promise<KitchenScanPreviewResponse> {
+  const res = await authFetch('/api/finance/kitchen/scan-out', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ photoDataUrl, previewOnly: true }),
+  });
+  return parseKitchenJson<KitchenScanPreviewResponse>(res, 'Gagal membaca foto label keluar.');
+}
+
+export async function submitKitchenManualIn(payload: {
+  itemName: string;
+  expiryDate?: string | null;
+  prepDate?: string | null;
+  prepTime?: string;
+  rawPrepText?: string;
+  rawExpiryText?: string;
+  qty: number;
+  notes?: string;
+  photoDataUrl?: string;
+  confidence?: 'high' | 'medium' | 'low';
+  source: 'manual' | 'scan';
+}): Promise<{
+  ok: boolean;
+  mode: 'created' | 'incremented';
+  item: KitchenStoreItemView;
+  snapshot: KitchenStoreSnapshot;
+}> {
+  const res = await authFetch('/api/finance/kitchen/manual-in', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseKitchenJson(res, 'Gagal menyimpan barang masuk Kitchen Store.');
+}
+
+export async function submitKitchenManualOut(payload: {
+  itemName: string;
+  expiryDate?: string | null;
+  qty: number;
+  source: 'manual' | 'scan';
+}): Promise<{
+  ok: boolean;
+  item: KitchenStoreItemView;
+  snapshot: KitchenStoreSnapshot;
+}> {
+  const res = await authFetch('/api/finance/kitchen/manual-out', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseKitchenJson(res, 'Gagal menyimpan barang keluar Kitchen Store.');
 }
 
 export async function updateKitchenItem(

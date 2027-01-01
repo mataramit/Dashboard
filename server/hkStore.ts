@@ -121,6 +121,19 @@ export interface HkShiftContributorSummary {
   lastSubmittedAt: string;
 }
 
+export interface HkShiftTimeRange {
+  start: string;
+  end: string;
+}
+
+export type HkShiftSchedule = Record<HkShiftKey, HkShiftTimeRange>;
+
+export const DEFAULT_HK_SHIFT_SCHEDULE: HkShiftSchedule = {
+  pagi: { start: '07:00', end: '15:00' },
+  sore: { start: '15:00', end: '23:00' },
+  malam: { start: '23:00', end: '07:00' },
+};
+
 export interface HkShiftSummary {
   reportDate: string;
   shift: HkShiftKey;
@@ -136,7 +149,9 @@ export interface HkShiftSummary {
   lastSubmittedAt?: string;
   lastSubmittedTimeWita?: string;
   lastSubmittedBy?: string;
+  startTimeWita?: string;
   endTimeWita?: string;
+  windowLabel?: string;
   cutoffTimeWita?: string;
   cutoffIso?: string;
   isLockedByCutoff?: boolean;
@@ -163,6 +178,7 @@ export interface HkDatabaseState {
   roomInspections?: HkRoomInspectionSubmission[];
   history: HkHistoryEntry[];
   autoApprovalSentKeys?: string[];
+  shiftSchedule?: HkShiftSchedule;
   sheetsSync?: SheetsSyncStoredConfig;
 }
 
@@ -182,6 +198,10 @@ export interface HkPendingPhotoUpload {
 export interface HkSnapshot {
   todayDate: string;
   selectedDate: string;
+  defaultWorkDate: string;
+  defaultShift: HkShiftKey;
+  overnightPendingShift: HkShiftSummary | null;
+  shiftSchedule: HkShiftSchedule;
   currentTimeWita: string;
   areas: HkPaAreaTemplate[];
   submissions: HkPaAreaSubmission[];
@@ -276,16 +296,109 @@ export function sanitizeHkShift(raw: unknown): HkShiftKey | null {
   return null;
 }
 
+function normalizeShiftTimeHHMM(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const m = raw.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return fallback;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return fallback;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return fallback;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function parseHHMMToMinutes(hhmm: string): number {
+  const m = String(hhmm || '').match(/^(\d{2}):(\d{2})$/);
+  if (!m) return 0;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function shiftDateStringWita(dateStr: string, deltaDays: number): string {
+  const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return dateStr;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function cloneDefaultHkShiftSchedule(): HkShiftSchedule {
+  return {
+    pagi: { ...DEFAULT_HK_SHIFT_SCHEDULE.pagi },
+    sore: { ...DEFAULT_HK_SHIFT_SCHEDULE.sore },
+    malam: { ...DEFAULT_HK_SHIFT_SCHEDULE.malam },
+  };
+}
+
+export function sanitizeHkShiftSchedule(raw: unknown): HkShiftSchedule {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const result = cloneDefaultHkShiftSchedule();
+  for (const key of HK_SHIFT_KEYS) {
+    const entry = obj[key];
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const start = normalizeShiftTimeHHMM(rec.start, result[key].start);
+    const end = normalizeShiftTimeHHMM(rec.end, result[key].end);
+    if (start !== end) {
+      result[key] = { start, end };
+    }
+  }
+  return result;
+}
+
+export function getDefaultHkDateAndShiftByWita(
+  now: Date = new Date(),
+  schedule?: HkShiftSchedule
+): { reportDate: string; shift: HkShiftKey; todayDate: string } {
+  const sched = sanitizeHkShiftSchedule(schedule);
+  const witaMs = now.getTime() + 8 * 60 * 60 * 1000;
+  const wita = new Date(witaMs);
+  const todayDate = getHkWitaDateAndTime(now).hkDate;
+  const nowMinutes = wita.getUTCHours() * 60 + wita.getUTCMinutes();
+
+  // Overnight shift (e.g. malam 23:00-07:00): between 00:00 and endTime, default to YESTERDAY's night shift
+  for (const key of HK_SHIFT_KEYS) {
+    const startMin = parseHHMMToMinutes(sched[key].start);
+    const endMin = parseHHMMToMinutes(sched[key].end);
+    if (endMin <= startMin && nowMinutes < endMin) {
+      return {
+        reportDate: shiftDateStringWita(todayDate, -1),
+        shift: key,
+        todayDate,
+      };
+    }
+  }
+
+  for (const key of HK_SHIFT_KEYS) {
+    const startMin = parseHHMMToMinutes(sched[key].start);
+    const endMin = parseHHMMToMinutes(sched[key].end);
+    if (endMin > startMin) {
+      if (nowMinutes >= startMin && nowMinutes < endMin) {
+        return { reportDate: todayDate, shift: key, todayDate };
+      }
+    } else if (nowMinutes >= startMin) {
+      return { reportDate: todayDate, shift: key, todayDate };
+    }
+  }
+
+  return { reportDate: todayDate, shift: 'pagi', todayDate };
+}
+
 export interface HkShiftCutoffInfo {
+  startTimeWita: string;
   endTimeWita: string;
+  windowLabel: string;
   cutoffTimeWita: string;
   cutoffIso: string;
   cutoffMs: number;
   isPastCutoff: boolean;
+  isOvernight: boolean;
 }
 
 /**
- * Shift end time + 1 hour cutoff in WITA (UTC+8, no DST):
+ * Shift end time + 1 hour cutoff in WITA (UTC+8, no DST) using configurable shift schedule.
+ * Defaults:
  * - pagi  (07:00 - 15:00) => cutoff 16:00 WITA on reportDate
  * - sore  (15:00 - 23:00) => cutoff 00:00 WITA on reportDate + 1 day
  * - malam (23:00 - 07:00) => cutoff 08:00 WITA on reportDate + 1 day
@@ -293,41 +406,56 @@ export interface HkShiftCutoffInfo {
 export function getHkShiftCutoffInfo(
   reportDate: string,
   shift: HkShiftKey,
-  now: Date = new Date()
+  now: Date = new Date(),
+  schedule?: HkShiftSchedule
 ): HkShiftCutoffInfo {
   const m = String(reportDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
   const year = m ? Number(m[1]) : 2026;
   const month = m ? Number(m[2]) : 1;
   const day = m ? Number(m[3]) : 1;
 
-  let endTimeWita = '15:00 WITA';
-  let cutoffHourWita = 16;
-  let dayOffset = 0;
-  if (shift === 'sore') {
-    endTimeWita = '23:00 WITA';
-    cutoffHourWita = 0;
-    dayOffset = 1;
-  } else if (shift === 'malam') {
-    endTimeWita = '07:00 WITA';
-    cutoffHourWita = 8;
-    dayOffset = 1;
-  }
+  const sched = sanitizeHkShiftSchedule(schedule);
+  const range = sched[shift];
+  const startMin = parseHHMMToMinutes(range.start);
+  const endMin = parseHHMMToMinutes(range.end);
+  const endDayOffset = endMin <= startMin ? 1 : 0;
+  const endHourWita = Math.floor(endMin / 60);
+  const endMinuteWita = endMin % 60;
 
-  // Convert WITA (UTC+8) to UTC epoch ms
-  const cutoffMs = Date.UTC(year, month - 1, day + dayOffset, cutoffHourWita - 8, 0, 0, 0);
+  // Convert WITA (UTC+8) end + 1 hour to UTC epoch ms
+  const cutoffMs = Date.UTC(
+    year,
+    month - 1,
+    day + endDayOffset,
+    endHourWita - 8,
+    endMinuteWita + 60,
+    0,
+    0
+  );
   const cutoffWitaDate = new Date(cutoffMs + 8 * 60 * 60 * 1000);
+  const cY = cutoffWitaDate.getUTCFullYear();
+  const cMo = String(cutoffWitaDate.getUTCMonth() + 1).padStart(2, '0');
   const cDd = String(cutoffWitaDate.getUTCDate()).padStart(2, '0');
-  const cMm = String(cutoffWitaDate.getUTCMonth() + 1).padStart(2, '0');
   const cHh = String(cutoffWitaDate.getUTCHours()).padStart(2, '0');
-  const cutoffTimeWita =
-    dayOffset > 0 ? `${cDd}/${cMm} ${cHh}:00 WITA` : `${cHh}:00 WITA`;
+  const cMi = String(cutoffWitaDate.getUTCMinutes()).padStart(2, '0');
+  const cutoffDateStr = `${cY}-${cMo}-${cDd}`;
+  const isDifferentDay = cutoffDateStr !== reportDate;
+  const cutoffTimeWita = isDifferentDay
+    ? `${cDd}/${cMo} ${cHh}:${cMi} WITA`
+    : `${cHh}:${cMi} WITA`;
 
   return {
-    endTimeWita,
+    startTimeWita: `${range.start} WITA`,
+    endTimeWita: `${range.end} WITA`,
+    windowLabel:
+      endDayOffset > 0
+        ? `${range.start} – ${range.end} WITA (+1 hari)`
+        : `${range.start} – ${range.end} WITA`,
     cutoffTimeWita,
     cutoffIso: new Date(cutoffMs).toISOString(),
     cutoffMs,
     isPastCutoff: now.getTime() >= cutoffMs,
+    isOvernight: endDayOffset > 0,
   };
 }
 
@@ -659,6 +787,7 @@ export class HkStore {
       autoApprovalSentKeys: Array.isArray(obj.autoApprovalSentKeys)
         ? obj.autoApprovalSentKeys.filter((k): k is string => typeof k === 'string').slice(0, 400)
         : [],
+      shiftSchedule: sanitizeHkShiftSchedule(obj.shiftSchedule),
       sheetsSync: (() => {
         const cleaned = sanitizeStoredSheetsSync(obj.sheetsSync);
         return cleaned.scriptUrl
@@ -689,6 +818,7 @@ export class HkStore {
       roomSections: cloneDefaultHkRoomSections(),
       roomInspections: [],
       history: [],
+      shiftSchedule: cloneDefaultHkShiftSchedule(),
       sheetsSync: defaultHkSheetsConfig(),
     };
     this.saveToDisk(fresh);
@@ -887,6 +1017,60 @@ export class HkStore {
     return this.state;
   }
 
+  getShiftSchedule(): HkShiftSchedule {
+    return sanitizeHkShiftSchedule(this.state.shiftSchedule);
+  }
+
+  getShiftCutoffInfo(
+    reportDate: string,
+    shift: HkShiftKey,
+    now: Date = new Date()
+  ): HkShiftCutoffInfo {
+    return getHkShiftCutoffInfo(reportDate, shift, now, this.getShiftSchedule());
+  }
+
+  updateShiftSchedule(
+    input: Partial<Record<HkShiftKey, Partial<HkShiftTimeRange>>>,
+    actor: HkActorInfo
+  ): HkShiftSchedule {
+    const current = this.getShiftSchedule();
+    const next: HkShiftSchedule = {
+      pagi: { ...current.pagi },
+      sore: { ...current.sore },
+      malam: { ...current.malam },
+    };
+
+    for (const key of HK_SHIFT_KEYS) {
+      const incoming = input?.[key];
+      if (!incoming || typeof incoming !== 'object') continue;
+      const start = normalizeShiftTimeHHMM(incoming.start, '');
+      const end = normalizeShiftTimeHHMM(incoming.end, '');
+      if (!start || !end) {
+        throw new Error(
+          `Format jam shift ${getHkShiftMeta(key).shortLabel} tidak valid. Gunakan format JJ:MM (contoh 07:00).`
+        );
+      }
+      if (start === end) {
+        throw new Error(
+          `Jam mulai dan jam selesai shift ${getHkShiftMeta(key).shortLabel} tidak boleh sama.`
+        );
+      }
+      next[key] = { start, end };
+    }
+
+    this.state.shiftSchedule = next;
+    this.pushHistory({
+      category: 'pa_settings',
+      action: 'Ubah Jam Shift HK PA',
+      summary: `${actor.displayName} memperbarui jam shift: Pagi ${next.pagi.start}–${next.pagi.end}, Sore ${next.sore.start}–${next.sore.end}, Malam ${next.malam.start}–${next.malam.end} WITA`,
+      actorKey: actor.userKey,
+      actorName: actor.displayName,
+      actorDepartment: actor.department || 'Housekeeping',
+    });
+    this.commit();
+    return next;
+  }
+
   computeShiftSummary(reportDate: string, shift: HkShiftKey): HkShiftSummary {
     const meta = getHkShiftMeta(shift);
     const activeAreas = this.getActiveAreasForShift(shift);
@@ -967,7 +1151,12 @@ export class HkStore {
       .map(({ firstIso: _ignored, ...rest }) => rest)
       .sort((a, b) => b.lastSubmittedAt.localeCompare(a.lastSubmittedAt));
 
-    const cutoff = getHkShiftCutoffInfo(reportDate, shift);
+    const cutoff = getHkShiftCutoffInfo(
+      reportDate,
+      shift,
+      new Date(),
+      this.getShiftSchedule()
+    );
 
     return {
       reportDate,
@@ -988,7 +1177,9 @@ export class HkStore {
             lastSubmittedBy: lastSub.staffName,
           }
         : {}),
+      startTimeWita: cutoff.startTimeWita,
       endTimeWita: cutoff.endTimeWita,
+      windowLabel: cutoff.windowLabel,
       cutoffTimeWita: cutoff.cutoffTimeWita,
       cutoffIso: cutoff.cutoffIso,
       isLockedByCutoff: cutoff.isPastCutoff,
@@ -1090,9 +1281,16 @@ export class HkStore {
   ): HkSnapshot {
     const includePa = rangeOpts?.includePa !== false;
     const includeRoom = rangeOpts?.includeRoom !== false;
-    const now = getHkWitaDateAndTime();
+    const nowDate = new Date();
+    const now = getHkWitaDateAndTime(nowDate);
     const todayDate = now.hkDate;
-    const selectedDate = sanitizeDateString(selectedDateParam, todayDate);
+    const shiftSchedule = this.getShiftSchedule();
+    const defaultWork = getDefaultHkDateAndShiftByWita(nowDate, shiftSchedule);
+    const selectedDate = sanitizeDateString(
+      selectedDateParam,
+      defaultWork.reportDate
+    );
+    const yesterdayDate = shiftDateStringWita(todayDate, -1);
 
     const submissions = this.state.submissions
       .filter((s) => s.reportDate === selectedDate)
@@ -1112,6 +1310,10 @@ export class HkStore {
     dateShiftPairs.set(`${todayDate}__pagi`, { date: todayDate, shift: 'pagi' });
     dateShiftPairs.set(`${todayDate}__sore`, { date: todayDate, shift: 'sore' });
     dateShiftPairs.set(`${todayDate}__malam`, { date: todayDate, shift: 'malam' });
+    dateShiftPairs.set(`${yesterdayDate}__malam`, {
+      date: yesterdayDate,
+      shift: 'malam',
+    });
     for (const sub of this.state.submissions.slice(0, 600)) {
       const k = `${sub.reportDate}__${sub.shift}`;
       if (!dateShiftPairs.has(k)) {
@@ -1208,9 +1410,32 @@ export class HkStore {
       ? allRooms.filter((r) => r.status === 'pending_approval').length
       : 0;
 
+    // Surface yesterday's overnight shift (e.g. malam 23:00-07:00) reminder during overnight & morning hours
+    let overnightPendingShift: HkShiftSummary | null = null;
+    if (includePa) {
+      const malamStartMin = parseHHMMToMinutes(shiftSchedule.malam.start);
+      const malamEndMin = parseHHMMToMinutes(shiftSchedule.malam.end);
+      if (malamEndMin <= malamStartMin) {
+        const witaNow = new Date(nowDate.getTime() + 8 * 60 * 60 * 1000);
+        const nowMin = witaNow.getUTCHours() * 60 + witaNow.getUTCMinutes();
+        const yesterdayMalam = this.computeShiftSummary(yesterdayDate, 'malam');
+        const stillNeedsAttention =
+          yesterdayMalam.status !== 'approved' &&
+          (!yesterdayMalam.isLockedByCutoff ||
+            yesterdayMalam.submittedCount < yesterdayMalam.totalAreas);
+        if (stillNeedsAttention && nowMin < malamEndMin + 180) {
+          overnightPendingShift = yesterdayMalam;
+        }
+      }
+    }
+
     return {
       todayDate,
       selectedDate,
+      defaultWorkDate: defaultWork.reportDate,
+      defaultShift: defaultWork.shift,
+      overnightPendingShift,
+      shiftSchedule,
       currentTimeWita: now.hkTimeFull,
       areas: includePa
         ? this.state.areas.map((a) => ({
@@ -1304,7 +1529,12 @@ export class HkStore {
       );
     }
 
-    const cutoffInfo = getHkShiftCutoffInfo(reportDate, shift);
+    const cutoffInfo = getHkShiftCutoffInfo(
+      reportDate,
+      shift,
+      new Date(),
+      this.getShiftSchedule()
+    );
     if (cutoffInfo.isPastCutoff && !opts?.canBypassCutoff) {
       throw new Error(
         `Shift ${getHkShiftMeta(shift).shortLabel} tanggal ${reportDate} sudah terkunci otomatis sejak ${cutoffInfo.cutoffTimeWita} (1 jam setelah jam berakhir shift ${cutoffInfo.endTimeWita}). Hanya pemilik akses HK Approver yang dapat mengubah data.`
@@ -1514,7 +1744,12 @@ export class HkStore {
         'Batalkan approval shift terlebih dahulu sebelum menghapus item area ini.'
       );
     }
-    const cutoffInfo = getHkShiftCutoffInfo(existing.reportDate, existing.shift);
+    const cutoffInfo = getHkShiftCutoffInfo(
+      existing.reportDate,
+      existing.shift,
+      new Date(),
+      this.getShiftSchedule()
+    );
     if (cutoffInfo.isPastCutoff && !opts.canOverride) {
       throw new Error(
         `Shift ${getHkShiftMeta(existing.shift).shortLabel} tanggal ${existing.reportDate} sudah terkunci otomatis sejak ${cutoffInfo.cutoffTimeWita}. Hanya pemilik akses HK Approver yang dapat menghapus data.`

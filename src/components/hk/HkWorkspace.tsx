@@ -72,8 +72,10 @@ import {
   updateHkPaArea,
   updateHkPaQuestion,
   updateHkSheetsConfig,
+  updateHkShiftSchedule,
   type HkAnswerDraft,
   type HkPaAreaSubmission,
+  type HkShiftSchedule,
   type HkShiftSummary,
   type HkSnapshot,
 } from '../../services/hkClient';
@@ -104,6 +106,32 @@ function detectDefaultShiftByWita(): HkShiftKey {
   if (hour >= 7 && hour < 15) return 'pagi';
   if (hour >= 15 && hour < 23) return 'sore';
   return 'malam';
+}
+
+const DEFAULT_SHIFT_SCHEDULE_UI: HkShiftSchedule = {
+  pagi: { start: '07:00', end: '15:00' },
+  sore: { start: '15:00', end: '23:00' },
+  malam: { start: '23:00', end: '07:00' },
+};
+
+function computeShiftCutoffPreview(
+  start: string,
+  end: string
+): { cutoffLabel: string; isOvernight: boolean } {
+  const sm = start.match(/^(\d{2}):(\d{2})$/);
+  const em = end.match(/^(\d{2}):(\d{2})$/);
+  if (!sm || !em) return { cutoffLabel: '-', isOvernight: false };
+  const startMin = Number(sm[1]) * 60 + Number(sm[2]);
+  const endMin = Number(em[1]) * 60 + Number(em[2]);
+  const isOvernight = endMin <= startMin;
+  const cutoffTotal = (endMin + 60) % 1440;
+  const cHh = String(Math.floor(cutoffTotal / 60)).padStart(2, '0');
+  const cMm = String(cutoffTotal % 60).padStart(2, '0');
+  const cutoffNextDay = isOvernight || endMin + 60 >= 1440;
+  return {
+    cutoffLabel: cutoffNextDay ? `${cHh}:${cMm} WITA (+1 hari)` : `${cHh}:${cMm} WITA`,
+    isOvernight,
+  };
 }
 
 function getPreviousDateStr(dateStr: string): string {
@@ -279,10 +307,23 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
   const [syncingSheets, setSyncingSheets] = useState<boolean>(false);
   const [pullingSheets, setPullingSheets] = useState<boolean>(false);
 
+  // Shift schedule settings state
+  const [shiftScheduleDraft, setShiftScheduleDraft] = useState<HkShiftSchedule>(
+    DEFAULT_SHIFT_SCHEDULE_UI
+  );
+  const [savingShiftSchedule, setSavingShiftSchedule] = useState<boolean>(false);
+
   const syncSheetsStateFromSnapshot = useCallback((snap: HkSnapshot) => {
     if (snap.sheetsSync) {
       setSheetsEnabled(Boolean(snap.sheetsSync.enabled));
       setSheetsUrl(snap.sheetsSync.scriptUrl || '');
+    }
+    if (snap.shiftSchedule) {
+      setShiftScheduleDraft({
+        pagi: { ...snap.shiftSchedule.pagi },
+        sore: { ...snap.shiftSchedule.sore },
+        malam: { ...snap.shiftSchedule.malam },
+      });
     }
   }, []);
 
@@ -334,6 +375,9 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
         setSnapshot(data);
         syncSheetsStateFromSnapshot(data);
         setSelectedDate(data.selectedDate);
+        if (!dateOverride && data.defaultShift) {
+          setActiveShift(data.defaultShift);
+        }
         setError(null);
       } catch (err) {
         setError(
@@ -348,6 +392,29 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
     },
     [syncSheetsStateFromSnapshot]
   );
+
+  const handleSaveShiftSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingShiftSchedule(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await updateHkShiftSchedule(shiftScheduleDraft);
+      setSnapshot(res.state);
+      syncSheetsStateFromSnapshot(res.state);
+      setNotice(
+        'Jam shift HK PA berhasil disimpan. Batas edit & jadwal notifikasi otomatis mengikuti jam baru (+1 jam setelah selesai).'
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan jam shift HK PA.'
+      );
+    } finally {
+      setSavingShiftSchedule(false);
+    }
+  };
 
   useEffect(() => {
     void loadState(undefined, false);
@@ -1401,6 +1468,49 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
               </div>
             </div>
 
+            {/* Reminder Banner: finish yesterday's overnight Night shift first before morning shift */}
+            {snapshot.overnightPendingShift &&
+              !(
+                effectiveDate === snapshot.overnightPendingShift.reportDate &&
+                activeShift === 'malam'
+              ) && (
+                <div className="rounded-2xl border border-amber-400/50 bg-amber-500/15 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+                    <div className="text-xs space-y-0.5">
+                      <p className="font-bold text-amber-200">
+                        Prioritaskan Shift Malam Tanggal{' '}
+                        {snapshot.overnightPendingShift.reportDate} Terlebih Dahulu
+                      </p>
+                      <p className="text-amber-100/90">
+                        Progress saat ini:{' '}
+                        <span className="font-semibold">
+                          {snapshot.overnightPendingShift.submittedCount} /{' '}
+                          {snapshot.overnightPendingShift.totalAreas} area
+                        </span>
+                        {snapshot.overnightPendingShift.cutoffTimeWita
+                          ? ` · Batas edit hingga ${snapshot.overnightPendingShift.cutoffTimeWita}`
+                          : ''}
+                        . Selesaikan shift malam sebelum mengisi Shift Pagi.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetDate =
+                        snapshot.overnightPendingShift!.reportDate;
+                      setActiveShift('malam');
+                      setExpandedAreaId(null);
+                      void loadState(targetDate, true);
+                    }}
+                    className="min-h-[38px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#081428] text-xs font-bold shrink-0 cursor-pointer"
+                  >
+                    Buka Night Shift {snapshot.overnightPendingShift.reportDate}
+                  </button>
+                </div>
+              )}
+
             {/* 3 Section Shift Cards: Pagi, Sore, Malam */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {HK_SHIFTS.map((shiftMeta) => {
@@ -1438,9 +1548,14 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
                         {statusMeta.label}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-300">
-                      {shiftMeta.windowLabel}
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-300">
+                      <span>{sum.windowLabel || shiftMeta.windowLabel}</span>
+                      {sum.cutoffTimeWita && (
+                        <span className="text-amber-300/90 tabular-nums">
+                          Terkunci: {sum.cutoffTimeWita}
+                        </span>
+                      )}
+                    </div>
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-xs tabular-nums">
                         <span className="text-slate-300">
@@ -2806,6 +2921,114 @@ export const HkWorkspace: React.FC<HkWorkspaceProps> = ({
       {/* ==================================================================== */}
       {activeSubTab === 'settings' && canSettings && snapshot && (
         <div className="space-y-4">
+          <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <Clock className="w-5 h-5 text-[#E7C675]" />
+                <span>Pengaturan Jam Shift HK PA</span>
+              </h2>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Atur jam mulai dan selesai tiap shift (WITA). Checklist staf terkunci otomatis 1 jam setelah shift selesai, lalu notifikasi otomatis terkirim ke HK Leader (termasuk peringatan jika progress 0 area / workflow tidak berjalan).
+              </p>
+            </div>
+            <form
+              onSubmit={(e) => void handleSaveShiftSchedule(e)}
+              className="space-y-3"
+            >
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {HK_SHIFTS.map((shiftMeta) => {
+                  const range = shiftScheduleDraft[shiftMeta.key];
+                  const preview = computeShiftCutoffPreview(
+                    range.start,
+                    range.end
+                  );
+                  return (
+                    <div
+                      key={shiftMeta.key}
+                      className="rounded-xl border border-[#254578] bg-[#0B1B36] p-3.5 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#E7C675]">
+                          {shiftMeta.label}
+                        </span>
+                        {preview.isOvernight && (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200">
+                            Lintas Hari
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="space-y-1">
+                          <span className="block text-[11px] text-slate-300">
+                            Mulai (WITA)
+                          </span>
+                          <input
+                            type="time"
+                            required
+                            value={range.start}
+                            onChange={(e) =>
+                              setShiftScheduleDraft((prev) => ({
+                                ...prev,
+                                [shiftMeta.key]: {
+                                  ...prev[shiftMeta.key],
+                                  start: e.target.value,
+                                },
+                              }))
+                            }
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#0E2242] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[11px] text-slate-300">
+                            Selesai (WITA)
+                          </span>
+                          <input
+                            type="time"
+                            required
+                            value={range.end}
+                            onChange={(e) =>
+                              setShiftScheduleDraft((prev) => ({
+                                ...prev,
+                                [shiftMeta.key]: {
+                                  ...prev[shiftMeta.key],
+                                  end: e.target.value,
+                                },
+                              }))
+                            }
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#0E2242] border border-[#254578] text-xs text-white focus:outline-none focus:border-[#D4A853]"
+                          />
+                        </label>
+                      </div>
+                      <p className="text-[11px] text-slate-300">
+                        Kunci &amp; Notif (+1 jam):{' '}
+                        <span className="font-semibold text-amber-300 tabular-nums">
+                          {preview.cutoffLabel}
+                        </span>
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-[11px] text-slate-400">
+                  Untuk shift lintas hari (mis. Malam 23:00–07:00), pada jam 00:00–07:00 sistem otomatis membuka tanggal hari sebelumnya agar tim menyelesaikan Shift Malam lebih dulu sebelum Shift Pagi.
+                </p>
+                <button
+                  type="submit"
+                  disabled={savingShiftSchedule}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#081428] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {savingShiftSchedule ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Save className="w-4 h-4" />
+                  )}
+                  <span>Simpan Jam Shift</span>
+                </button>
+              </div>
+            </form>
+          </section>
+
           <section className="bg-[#0E2242] border border-[#1E3A63] rounded-2xl p-4 sm:p-5 space-y-4">
             <div>
               <h2 className="text-base font-bold text-white flex items-center gap-2">

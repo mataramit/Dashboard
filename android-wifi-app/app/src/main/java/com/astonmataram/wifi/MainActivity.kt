@@ -150,6 +150,7 @@ class MainActivity : Activity() {
 
         NotificationHelper.ensureChannel(this)
         captureNotificationIntent(intent)
+        captureAppLinkIntent(intent)
         if (NotificationHelper.isEnabled(this) && NotificationHelper.hasNotificationPermission(this)) {
             NotificationPollReceiver.scheduleNext(this, 30_000L)
         }
@@ -167,7 +168,18 @@ class MainActivity : Activity() {
             setIntent(intent)
         }
         captureNotificationIntent(intent)
+        captureAppLinkIntent(intent)
         flushPendingNotificationTarget()
+    }
+
+    private fun captureAppLinkIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val data = intent.data ?: return
+        val scheme = data.scheme?.lowercase().orEmpty()
+        if (scheme == "astonmataram" || (scheme == "https" && data.host.equals("astonim.my.id", ignoreCase = true))) {
+            intent.data = null
+            intent.action = Intent.ACTION_MAIN
+        }
     }
 
     private fun captureNotificationIntent(intent: Intent?) {

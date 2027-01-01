@@ -492,9 +492,30 @@ export default {
         : new Request(url.toString(), request);
     const method = request.method.toUpperCase();
 
-    // 1. Edge Stateless Health, PMS & Speedtest Check
+    // 1. Edge Stateless Health, AssetLinks, PMS & Speedtest Check
     if (pathname === '/api/health' && method === 'GET') {
       return jsonResponse({ ok: true, runtime: 'cloudflare-workers' });
+    }
+    if (pathname === '/.well-known/assetlinks.json' && method === 'GET') {
+      const raw = String(env.ANDROID_APP_SHA256_FINGERPRINTS || '').trim();
+      const fingerprints = raw
+        .split(/[\s,;]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(s));
+      const payload =
+        fingerprints.length > 0
+          ? [
+              {
+                relation: ['delegate_permission/common.handle_all_urls'],
+                target: {
+                  namespace: 'android_app',
+                  package_name: 'com.astonmataram.wifi',
+                  sha256_cert_fingerprints: fingerprints,
+                },
+              },
+            ]
+          : [];
+      return jsonResponse(payload, 200, { 'Cache-Control': 'public, max-age=300' });
     }
     if (pathname === '/api/pms-status' && method === 'GET') {
       return handlePmsStatus();

@@ -1162,6 +1162,30 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const raw = String(process.env.ANDROID_APP_SHA256_FINGERPRINTS || '').trim();
+    const fingerprints = raw
+      .split(/[\s,;]+/)
+      .map((s) => s.trim().toUpperCase())
+      .filter((s) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(s));
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json(
+      fingerprints.length > 0
+        ? [
+            {
+              relation: ['delegate_permission/common.handle_all_urls'],
+              target: {
+                namespace: 'android_app',
+                package_name: 'com.astonmataram.wifi',
+                sha256_cert_fingerprints: fingerprints,
+              },
+            },
+          ]
+        : []
+    );
+  });
+
   // Stateless Speedtest endpoints (zero storage/logging)
   const SPEEDTEST_MAX_BYTES = 25 * 1024 * 1024;
   const speedtestChunk = (() => {

@@ -356,6 +356,48 @@ export function buildApprovalWaMessage(params: {
   return `${headerText}${captureSection}\n${footerText}`;
 }
 
+function buildOpenDashboardBlock(rawAppUrl: string): string {
+  const safeFallbackUrl =
+    rawAppUrl && /^https?:\/\//i.test(rawAppUrl) ? rawAppUrl : DEFAULT_BASE_URL;
+  let androidIntentUrl = '';
+  try {
+    const parsed = new URL(safeFallbackUrl);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      const scheme = parsed.protocol.slice(0, -1);
+      const pathAndQuery = `${parsed.pathname || '/'}${parsed.search || ''}`;
+      androidIntentUrl = `intent://${parsed.host}${pathAndQuery}#Intent;scheme=${scheme};package=com.astonmataram.wifi;S.browser_fallback_url=${encodeURIComponent(safeFallbackUrl)};end`;
+    }
+  } catch {
+    androidIntentUrl = '';
+  }
+  const safeAppUrl = escapeHtml(safeFallbackUrl);
+  const safeIntentAttr = escapeHtml(androidIntentUrl);
+  return `
+    <div style="margin-top:20px;">
+      <a id="open-dashboard-link" href="${safeAppUrl}" data-android-intent="${safeIntentAttr}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#132B52;border:1px solid #254578;color:#e2e8f0;text-decoration:none;font-size:12px;font-weight:600;">
+        Buka Dashboard Aplikasi
+      </a>
+      <p id="open-dashboard-hint" style="display:none;margin:8px 0 0;font-size:11px;color:#94a3b8;">
+        Di HP Android, tombol ini otomatis membuka aplikasi terpasang (jika ada).
+      </p>
+    </div>
+    <script>
+      (function () {
+        var el = document.getElementById('open-dashboard-link');
+        if (!el) return;
+        var ua = navigator.userAgent || '';
+        var isAndroid = /Android/i.test(ua);
+        var isInsideApk = Boolean(window.AstonWifiBridge) || /; wv\\)/i.test(ua);
+        var intentUrl = el.getAttribute('data-android-intent') || '';
+        if (isAndroid && !isInsideApk && intentUrl.indexOf('intent://') === 0) {
+          el.setAttribute('href', intentUrl);
+          var hint = document.getElementById('open-dashboard-hint');
+          if (hint) hint.style.display = 'block';
+        }
+      })();
+    </script>`;
+}
+
 export function renderApprovalResultPage(params: {
   ok: boolean;
   title: string;
@@ -368,7 +410,6 @@ export function renderApprovalResultPage(params: {
 }): string {
   const safeTitle = escapeHtml(params.title);
   const safeMsg = escapeHtml(params.message);
-  const safeAppUrl = escapeHtml(params.appUrl || DEFAULT_BASE_URL);
   const isReject = params.decision === 'reject';
   const btnBg = isReject ? '#dc2626' : '#D4A853';
   const btnColor = isReject ? '#ffffff' : '#081428';
@@ -410,11 +451,7 @@ export function renderApprovalResultPage(params: {
     <h1 style="font-size:20px;font-weight:700;margin:10px 0 8px;color:${accent};">${safeTitle}</h1>
     <p style="font-size:13px;color:#cbd5e1;line-height:1.6;margin:0;">${safeMsg}</p>
     ${confirmForm}
-    <div style="margin-top:20px;">
-      <a href="${safeAppUrl}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#132B52;border:1px solid #254578;color:#e2e8f0;text-decoration:none;font-size:12px;font-weight:600;">
-        Buka Dashboard Aplikasi
-      </a>
-    </div>
+    ${buildOpenDashboardBlock(params.appUrl || DEFAULT_BASE_URL)}
   </div>
 </body>
 </html>`;
@@ -429,11 +466,6 @@ export function renderKitchenUsedConfirmPage(params: {
   const safeName = escapeHtml(params.itemName || 'Item Kitchen Store');
   const safeExp = escapeHtml(params.expiryDate || '-');
   const safeToken = escapeHtml(params.actionToken);
-  const safeAppUrl = escapeHtml(
-    params.appUrl && /^https?:\/\//i.test(params.appUrl)
-      ? params.appUrl
-      : DEFAULT_BASE_URL
-  );
   return `<!doctype html>
 <html lang="id">
 <head>
@@ -456,11 +488,7 @@ export function renderKitchenUsedConfirmPage(params: {
         Ya, Tandai Sudah Digunakan (Stok = 0)
       </button>
     </form>
-    <div style="margin-top:18px;">
-      <a href="${safeAppUrl}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#132B52;border:1px solid #254578;color:#e2e8f0;text-decoration:none;font-size:12px;font-weight:600;">
-        Buka Dashboard Aplikasi
-      </a>
-    </div>
+    ${buildOpenDashboardBlock(params.appUrl || DEFAULT_BASE_URL)}
   </div>
 </body>
 </html>`;

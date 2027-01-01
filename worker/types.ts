@@ -16,6 +16,7 @@ export interface Env {
   WA_GATEWAY_URL?: string;
   WA_GATEWAY_TOKEN?: string;
   HOTEL_IP_ALLOWLIST?: string;
+  ANDROID_APP_SHA256_FINGERPRINTS?: string;
 }
 
 export interface SessionTokenPayload {

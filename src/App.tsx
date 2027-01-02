@@ -387,11 +387,13 @@ function AdminApp() {
   const canHk = canHkPa || canHkRoom || canHkApproval || canHkSettings;
   const canSales =
     hasMenuAccess('sales-call') || hasMenuAccess('sales-admin');
-  const canFinance =
+  const canFbStore =
     hasMenuAccess('finance-fb-in') ||
     hasMenuAccess('finance-fb-out') ||
     hasMenuAccess('finance-fb-adjust') ||
     hasMenuAccess('finance-fb-settings');
+  const canKitchenStore = hasMenuAccess('kitchen-store');
+  const canFinance = canFbStore || canKitchenStore;
   const canGStoreIn = hasMenuAccess('finance-gstore-in');
   const canGStoreOut = hasMenuAccess('finance-gstore-out');
   const canGStoreAdjust = hasMenuAccess('finance-gstore-adjust');
@@ -961,10 +963,11 @@ function AdminApp() {
       ];
     }
 
-    // F&B sub-menus
+    // F&B sub-menus (separated permissions: FB Store vs Kitchen Store)
     if (canFinance) {
-      map.finance = [
-        {
+      const fbItems: typeof map.finance = [];
+      if (canFbStore) {
+        fbItems.push({
           id: 'fb-store',
           label: 'FB Store',
           icon: Package,
@@ -973,8 +976,10 @@ function AdminApp() {
             setFbSubMenu('fb-store');
             saveFbSubMenu('fb-store');
           },
-        },
-        {
+        });
+      }
+      if (canKitchenStore) {
+        fbItems.push({
           id: 'kitchen-store',
           label: 'Kitchen Store',
           icon: Camera,
@@ -984,8 +989,9 @@ function AdminApp() {
             setFbSubMenu('kitchen-store');
             saveFbSubMenu('kitchen-store');
           },
-        },
-      ];
+        });
+      }
+      map.finance = fbItems;
     }
 
     // Finance sub-menus (GStore)
@@ -1085,8 +1091,10 @@ function AdminApp() {
     appT.nav.signage,
     appT.nav.users,
     canDashboardTv,
+    canFbStore,
     canFinance,
     canFinanceDept,
+    canKitchenStore,
     canFo,
     canFoCarChecklist,
     canFoCarLog,
@@ -1334,12 +1342,18 @@ function AdminApp() {
       }
       if (targetTab === 'finance') {
         const nextSub: FbSubMenuKey =
-          targetSubTab === 'kitchen-store' ? 'kitchen-store' : 'fb-store';
+          targetSubTab === 'kitchen-store'
+            ? canKitchenStore
+              ? 'kitchen-store'
+              : 'fb-store'
+            : canFbStore
+              ? 'fb-store'
+              : 'kitchen-store';
         setFbSubMenu(nextSub);
         saveFbSubMenu(nextSub);
       }
     },
-    [closeAllMenus, navigateToTab, visibleNavTabs]
+    [canFbStore, canKitchenStore, closeAllMenus, navigateToTab, visibleNavTabs]
   );
 
   const handleAstonNavigate = useCallback(
@@ -2112,7 +2126,7 @@ function AdminApp() {
         )}
 
         {!(pendingQrGStore && isRegisteredActiveUser) && activeTab === 'finance' && canFinance && (
-          fbSubMenu === 'kitchen-store' ? (
+          ((fbSubMenu === 'kitchen-store' && canKitchenStore) || !canFbStore) ? (
             <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-4 pb-8">
               <div className="rounded-2xl border border-[#1E3A63] bg-[#0E2242] p-4 sm:p-5">
                 <div className="flex items-center gap-2.5">

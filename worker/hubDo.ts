@@ -240,6 +240,7 @@ const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'finance-fb-out',
   'finance-fb-adjust',
   'finance-fb-settings',
+  'kitchen-store',
   'finance-gstore-in',
   'finance-gstore-out',
   'finance-gstore-adjust',
@@ -11140,21 +11141,15 @@ export class AstonHubDO implements DurableObject {
     // Finance -> FB Store Endpoints
     // ------------------------------------------------------------------------
     if (pathname.startsWith('/api/finance/kitchen/')) {
-      const KITCHEN_PERMS: MenuPermissionKey[] = [
-        'finance-fb-in',
-        'finance-fb-out',
-        'finance-fb-adjust',
-        'finance-fb-settings',
-      ];
       const toKitchenActor = (user: ResolvedSessionUser): FbActorInfo => ({
         userKey: user.username?.trim()
           ? `staff:${user.username.trim().toLowerCase()}`
           : `staff:${(user.email || '').trim().toLowerCase()}`,
         displayName: user.name || user.username || user.email || 'Staff',
-        department: user.department || 'Finance',
+        department: user.department || 'Kitchen',
       });
       const { user: authUser, errorResponse } =
-        await this.requireAnyMenuPermission(request, KITCHEN_PERMS);
+        await this.requireMenuPermission(request, 'kitchen-store');
       if (errorResponse || !authUser) return errorResponse!;
 
       if (pathname === '/api/finance/kitchen/state' && method === 'GET') {

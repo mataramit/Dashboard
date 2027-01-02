@@ -125,10 +125,7 @@ export function isKitchenReminderLeader(user: {
   permissions: string[];
 }): boolean {
   if (user.isOwner) return true;
-  if (
-    user.permissions.includes('finance-fb-settings') ||
-    user.permissions.includes('finance-fb-adjust')
-  ) {
+  if (user.permissions.includes('kitchen-store')) {
     return true;
   }
   if (

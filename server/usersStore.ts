@@ -61,6 +61,7 @@ export type MenuPermissionKey =
   | 'finance-fb-out'
   | 'finance-fb-adjust'
   | 'finance-fb-settings'
+  | 'kitchen-store'
   | 'finance-gstore-in'
   | 'finance-gstore-out'
   | 'finance-gstore-adjust'
@@ -99,6 +100,7 @@ export const ALL_MENU_PERMISSIONS: MenuPermissionKey[] = [
   'finance-fb-out',
   'finance-fb-adjust',
   'finance-fb-settings',
+  'kitchen-store',
   'finance-gstore-in',
   'finance-gstore-out',
   'finance-gstore-adjust',

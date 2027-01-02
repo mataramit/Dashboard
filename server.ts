@@ -7753,13 +7753,15 @@ async function startServer() {
   });
 
   // --------------------------------------------------------------------------
-  // Kitchen Store (Zero-Typing AI Label Scan + H-7 Expiry Reminder)
+  // Kitchen Store (Zero-Typing AI Label Scan + Manual Input + H-7 Expiry Reminder)
   // --------------------------------------------------------------------------
-  app.get('/api/finance/kitchen/state', financeAnyGuard, (_req, res) => {
+  const kitchenStoreGuard = requireMenuPermission('kitchen-store');
+
+  app.get('/api/finance/kitchen/state', kitchenStoreGuard, (_req, res) => {
     res.json({ ok: true, snapshot: kitchenStore.getSnapshot() });
   });
 
-  app.post('/api/finance/kitchen/scan-in', financeAnyGuard, async (req, res) => {
+  app.post('/api/finance/kitchen/scan-in', kitchenStoreGuard, async (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;
@@ -7802,7 +7804,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/finance/kitchen/scan-out', financeAnyGuard, async (req, res) => {
+  app.post('/api/finance/kitchen/scan-out', kitchenStoreGuard, async (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;
@@ -7843,7 +7845,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/finance/kitchen/manual-in', financeAnyGuard, (req, res) => {
+  app.post('/api/finance/kitchen/manual-in', kitchenStoreGuard, (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;
@@ -7907,7 +7909,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/finance/kitchen/manual-out', financeAnyGuard, (req, res) => {
+  app.post('/api/finance/kitchen/manual-out', kitchenStoreGuard, (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;
@@ -7957,7 +7959,7 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/finance/kitchen/items/:id', financeAnyGuard, (req, res) => {
+  app.patch('/api/finance/kitchen/items/:id', kitchenStoreGuard, (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;
@@ -7992,7 +7994,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/finance/kitchen/items/:id', financeAnyGuard, (req, res) => {
+  app.delete('/api/finance/kitchen/items/:id', kitchenStoreGuard, (req, res) => {
     const authUser = (
       req as express.Request & { authUser: ResolvedSessionUser }
     ).authUser;

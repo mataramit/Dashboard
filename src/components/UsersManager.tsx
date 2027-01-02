@@ -229,6 +229,11 @@ const MENU_OPTIONS: Array<{
     desc: 'Tambah/ubah/hapus artikel FB, download/upload CSV & sync Google Sheets',
   },
   {
+    key: 'kitchen-store',
+    label: 'Kitchen · Kitchen Store',
+    desc: 'Akses terpisah Kitchen Store: foto scan label, input manual, koreksi stok, reminder expired & laporan cetak',
+  },
+  {
     key: 'finance-gstore-in',
     label: 'Finance · GStore Masuk',
     desc: 'Input barang masuk General Store via foto/PDF PR/PO (preview & koreksi) atau manual',

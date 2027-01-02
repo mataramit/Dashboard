@@ -123,12 +123,8 @@ export function buildUserNotifications(params: {
   const canHkRoomLeader = Boolean(actor.isOwner || perms.has('hk-room-leader'));
   const canSalesAdmin = Boolean(actor.isOwner || perms.has('sales-admin'));
   const canDashboardTv = Boolean(actor.isOwner || perms.has('dashboard-tv'));
-  const canFinance = Boolean(
-    actor.isOwner ||
-      perms.has('finance-fb-in') ||
-      perms.has('finance-fb-out') ||
-      perms.has('finance-fb-adjust') ||
-      perms.has('finance-fb-settings')
+  const canKitchenStore = Boolean(
+    actor.isOwner || perms.has('kitchen-store')
   );
 
   const readIdSet = new Set(readState?.readIds ?? []);
@@ -487,7 +483,7 @@ export function buildUserNotifications(params: {
   }
 
   // 8. Kitchen Store H-7 Expiry Reminders
-  if (canFinance && kitchenSnapshot?.items?.length) {
+  if (canKitchenStore && kitchenSnapshot?.items?.length) {
     const expiringItems = kitchenSnapshot.items
       .filter(
         (it) =>
